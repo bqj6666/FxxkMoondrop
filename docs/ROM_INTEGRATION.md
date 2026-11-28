@@ -1,163 +1,132 @@
-# ROM 原生集成：把水月雨耳机做成系统自带的设备详情页
+# 让 ROM 原生支持水月雨耳机
 
-> 面向 ROM 构建者。目标不是"装一个 App"，而是像截图那样 —— 设备详情页里直接出现
-> 三路电量圆环、噪声控制胶囊、音效预设、设备功能开关，全部由系统 Settings 渲染。
->
-> 本文基于对本机 **Android 17（SDK 37）Settings.apk** 的符号分析写成，所有类名均取自实际 APK。
-> 协议细节见 [`ADAPTATION.md`](ADAPTATION.md)，连接策略见 [`ARCHITECTURE.md`](ARCHITECTURE.md)。
+这份笔记写给 ROM 构建者和系统 App 开发者。目标是把设备详情页做成系统自带的样子：三路电量、噪声控制、音效预设、设备功能开关都在蓝牙详情页里，而不是再装一个第三方 App。
+
+下面的类名不是凭印象写的，取自本机 Android 17（SDK 37）的 `Settings.apk` 符号表。
 
 ---
 
-## 0. 先说清楚：原生页面是怎么来的
+## 先说清楚页面是怎么来的
 
-AOSP 的蓝牙设备详情页是 **一组 Controller 拼出来的**，每个块由一个 controller 负责。本机 Settings 里实际存在这些（符号来自 `Settings.apk`）：
-
-```
-com.android.settings.bluetooth.BluetoothDeviceDetailsFragment          页面宿主
-  ├─ AdvancedBluetoothDetailsHeaderController                          顶部头部 + 电量圆环
-  ├─ BluetoothDetailsBannerController                                  状态提示条
-  ├─ BluetoothDetailsProfilesController                                通话/媒体音频等 profile 行
-  ├─ BluetoothDetailsSpatialAudioController                            空间音频
-  ├─ BluetoothDetailsHearingDeviceController                           LE Audio / 助听设备
-  ├─ BluetoothDetailsHearingDeviceSettingsController                   HEARING_DEVICE 设置
-  ├─ BluetoothDetailsCompanionAppsController                           伴侣应用入口
-  ├─ BluetoothDetailsButtonsController                                 断开/忘记
-  ├─ BluetoothDetailsConfigurableFragment                              可配置项容器
-  └─ BlockingPrefWithSliceController + HEARABLE_CONTROL_SLICE_WITH_WIDTH   ← 关键
-```
-
-另外还有 Fast Pair 一侧的扩展点：
+AOSP 的蓝牙设备详情页没有"整块自绘"这回事，它是一组 controller 拼起来的，每个块由一个 controller 负责：
 
 ```
-com.android.settings.connecteddevice.fastpair.FastPairDeviceDashboardFragment
+BluetoothDeviceDetailsFragment
+  AdvancedBluetoothDetailsHeaderController      顶部标题与电量
+  BluetoothDetailsBannerController              状态提示
+  BluetoothDetailsProfilesController            通话、媒体音频这些 profile 行
+  BluetoothDetailsSpatialAudioController        空间音频
+  BluetoothDetailsHearingDeviceController       LE Audio / 助听设备
+  BluetoothDetailsCompanionAppsController       伴侣应用入口
+  BluetoothDetailsButtonsController             断开、忘记设备
+  BlockingPrefWithSliceController               渲染外部 Slice
+```
+
+SettingsLib 里另有一套蓝牙基础件，值得单独看一眼：
+
+```
+com.android.settingslib.bluetooth.BatteryLevelsInfo        // 左右耳电量载体
+        getBatteryLevelsInfo / getMinBatteryLevels
+        leftBatteryLevel= ... rightBatteryLevel= ...
+com.android.settingslib.bluetooth.CachedBluetoothDevice    // 设备缓存
+com.android.settingslib.bluetooth.HearingAidInfo           // 助听/LE Audio 分类
+```
+
+Settings 里还有这些和耳机切片相关的符号：
+
+```
+HEARABLE_CONTROL_SLICE_WITH_WIDTH
+isHearableDevice / isLeHearableDevice
 com.android.settings.connecteddevice.fastpair.FastPairFeatureProvider(Impl)
 com.android.settings.bluetooth.BluetoothFeatureProvider(Impl)
 com.android.settings.bluetooth.BluetoothSliceBuilder
 ```
 
-**结论**：截图里那种富交互耳机页 = **Hearable Controls Slice** 被 `BlockingPrefWithSliceController` 渲染。
-官方机型由 GMS 的 Fast Pair 提供该 slice；ROM 想原生支持第三方耳机，就要**自己提供这个 slice**，
-或者替换 `FastPairFeatureProvider` / `BluetoothFeatureProvider` 决定 slice 来源。
+串起来看就是：设备详情页里的富交互耳机区域，是 `BlockingPrefWithSliceController` 渲染的一个 Slice。官方机型上这个 slice 由 GMS 的 Fast Pair 提供；AOSP 本身不生产内容，只负责显示。
 
-这也是为什么我们的 LSPosed 模块一直在 hook `HearableControlHook` —— 那是同一套链路的旁路注入。
+所以要让第三方耳机也有这个区域，只有两条实质性的路：给系统一个 slice，或者改掉 Settings 决定"去问谁要 slice"的那一步。
 
 ---
 
-## 1. 三条落地路线（按"原生程度"排序）
+## 三种做法
 
-### 路线 1：只提供 Slice（不改 Settings 源码）★最推荐
+### 一、提供 SliceProvider，不动 Settings
 
-```
-priv-app/MoonEarSlice/
-  ├─ SliceProvider（导出，authority: com.moondrop.headset.slice）
-  ├─ GAIA/SPP 客户端（直接复用本仓库实现）
-  └─ 通过 Fast Pair 元数据 / BluetoothFeatureProvider 让 Settings 发现 slice URI
-```
+我们自己实现一个 `SliceProvider`，返回耳机相关的行。系统侧只要拿到这个 URI，就能按原生样式渲染。
 
-- Settings 侧的 `BlockingPrefWithSliceController` 会自动把 slice 渲染成原生卡片（圆环、chips、开关都支持）
-- 样式由系统 Slice 模板决定，**天然与系统一致**，随 Android 版本自动升级
-- 需要让 Settings 知道 URI：优先走 `BluetoothFeatureProvider` 的返回（路线 2 的最小改法，见下）
+成本最低，样式天然跟系统一致，Android 版本升级时不用跟着改 UI。
 
-### 路线 2：替换 `BluetoothFeatureProvider` / `FastPairFeatureProvider`（改一处实现类）
+难点在于：Settings 并不会主动来问任意 provider。它要么通过 Fast Pair 拿到 URI，要么通过 `BluetoothFeatureProvider` 实现类拿到。第一步得先解决"被发现"。
 
-ROM 在 Settings 的 overlay 里把 provider 实现换掉：
+本仓库的 `HearableSliceProvider` 目前走的是另一条更绕的路：等 GMS 的 `bind_slice` 返回空，再由 Settings 的兜底逻辑读到我们的切片。能用，但依赖宿主先失败。
+
+### 二、替换 `BluetoothFeatureProvider` / `FastPairFeatureProvider`
+
+ROM 里把 provider 实现类换掉，由它告诉 Settings：这个设备的 slice URI 是什么。
 
 ```xml
-<!-- packages/apps/Settings/res/values/config.xml（或 device overlay） -->
 <string name="config_bluetoothFeatureProvider">com.android.settings.bluetooth.MoonEarBluetoothFeatureProvider</string>
 ```
 
-实现里对外声明：该设备的 slice URI、是否算 hearable、设备仪表盘入口。
+改动是一个类和一行配置，页面结构完全不动。配合第一种做法就能做到"只提供内容，不重画界面"。
 
-- 改动量：一个类 + 一处配置，不动页面结构
-- 与路线 1 配合即得到"完全原生、无自绘"的效果
+这也是唯一比较稳定的接口，跨版本改动小。
 
-### 路线 3：新增 `BluetoothDetailsController`（自绘卡片）
+### 三、自己写 `BluetoothDetailsController`
 
-在 `BluetoothDeviceDetailsFragment` 的 controller 列表里插入自己的 controller，用 Preferences 自绘。
+在这条 controller 链里插一个自己的块，用 Preference 自绘。
 
-- **不推荐**：你会重新实现一遍圆环/chips/开关，且每代 Material 规范变化都要跟
-- 仅当需要的控件 slice 模板表达不了时才用（例如需要波形图/EQ 曲线编辑）
+不太建议。等于把电量圆环、档位胶囊、开关重新实现一遍，Material 规范一变就要返工。只有当 slice 模板表达不了的时候才值得，比如需要 EQ 曲线编辑器。
 
-> 截图里 OPPO 耳机那页的"均衡器预设 → 子页面"部分，确实超出了标准 slice 能力，
-> 通常做法是：主页面用 slice，点进去跳转自家 Activity。
+截图里 OPPO 那个"均衡器预设"点进去的子页面，就超出了标准 slice 的能力，通常是主页面用 slice、点开跳转到自家 Activity。
 
 ---
 
-## 2. Slice 结构设计（对应截图每个区块）
+## Slice 里放什么
 
-Settings 的 Slice 模板（`SliceTemplate` 家族）能覆盖这些行：
-
-| 截图区块 | Slice 模板 | 数据 | 动作 |
+| 区块 | 用什么 | 数据来源 | 动作 |
 |---|---|---|---|
-| 三路电量圆环 | 自定义 `Slice`（`GridRow` + `ProgressBar` 子项） | GAIA 电量 id 1/2/3 | 只读 |
-| 噪声控制四档胶囊 | `GridRow` + 4×`Cell`（Toggle） | 型号档案 `supportedUiModes()` | `ACTION TOGGLE` → 写档位 |
-| 均衡器预设 | `Header` + `List` 项 | SPP `0A 01/0A 02` | 点击进 Activity 选择 |
-| 佩戴检测 / 低延迟 / 双设备 | `Switch` 行 | 私有协议（未全部验证） | `TOGGLE` |
-| HD 音频：LHDC / LDAC | `Switch` 行 | **系统 A2DP codec**（见 §4） | 切 codec，会触发耳机重启 |
-| 通话 / 媒体音频 | 由 `BluetoothDetailsProfilesController` 原生渲染 | `BluetoothHeadset` / `BluetoothA2dp` | 无需我们做 |
+| 三路电量 | GridRow + ProgressBar | GAIA 电量回包 id 1/2/3 | 只读 |
+| 噪声控制 | GridRow + Cell（Toggle） | 型号档案里的档位表 | 写档位 |
+| 均衡器预设 | Header + List | SPP `0A 01` / `0A 02` | 点开进 Activity |
+| 佩戴检测、低延迟、双设备 | Switch 行 | 私有协议（部分未验证） | 写命令 |
+| HD 音频 LHDC / LDAC | Switch 行 | 系统 A2DP codec | 切 codec，部分耳机会重启 |
+| 通话、媒体音频 | 不用做 | 系统 profile | 由 `BluetoothDetailsProfilesController` 负责 |
 
-要点：
+两个坑要提前处理：
 
-- **档位必须按能力收敛**：只渲染设备真正支持的档位，否则出现"点了没反应"的死按钮（我们在知更鸟上踩过）
-- 电量某一路为 0 且另一路 >0 → 显示"未连接"，不要显示 0%
-- codec 切换会让部分耳机**重启**，UI 上要给出说明，不要在连接瞬间自动切
+一是档位必须按设备能力裁剪。全部摆出来就会出现点了没反应的按钮，我们在知更鸟上遇到过，用户会以为是 bug。
+
+二是电量某一路为 0 而另一路有值时，显示"未连接"比显示 0% 更准确。耳机留在仓里就是这个状态。
 
 ---
 
-## 3. 数据层怎么放
+## 数据层放在哪
 
-| 方案 | 说明 | 评价 |
-|---|---|---|
-| SliceProvider 直接持有 GAIA 连接 | 简单，但 slice 进程生命周期短，长期连接容易断 | 适合原型 |
-| **priv-app 常驻 Service + SliceProvider 读它** | 连接由 Service 持有，slice 只做渲染 | ✅ 推荐 |
-| 塞进 `system_server` | 像 `BluetoothA2dp` 那样 | ❌ 私有协议异常会拖垮系统进程，不建议 |
-
-推荐结构：
+SliceProvider 的进程生命周期很短，不适合长期持有 BLE 连接。比较稳的做法是拆成两半：
 
 ```
 priv-app/MoonEarSystem/
-  ├─ MoonEarService（前台 Service，持 GAIA/SPP 连接、能力表、状态缓存）
-  ├─ MoonEarSliceProvider（读 Service 缓存，产出 Slice）
-  └─ MoonEarActivity（EQ 编辑、设置页）
+  MoonEarService          前台服务，持有 GAIA / SPP 连接、能力表、状态缓存
+  MoonEarSliceProvider    只读 Service 缓存，组装 Slice
+  MoonEarActivity         EQ 编辑和设置
 ```
+
+不建议把私有协议塞进 `system_server`。协议来自逆向，行为随固件变化，一旦抛异常就是整机级别的后果。
 
 ---
 
-## 4. 系统侧能力：只有 ROM 才做得到的两件事
+## 只有 ROM 才做得到的两件事
 
-1. **切换 A2DP 编解码器（LDAC / LHDC）**
-   需要 `BLUETOOTH_PRIVILEGED`，第三方应用拿不到。ROM 预装为 priv-app 后即可调用
-   `BluetoothCodecStatus` / `BluetoothA2dp.setCodecConfigPreference()`。
-   部分耳机切换后会重启并自动重连，需要容忍一次断连。
+切换 A2DP 编解码器需要 `BLUETOOTH_PRIVILEGED`，普通应用申请不到。预装成特权应用后就能调 `BluetoothA2dp.setCodecConfigPreference()`。注意部分耳机切完会重启并自动重连，UI 上要说明，不要在连接瞬间自动切。
 
-2. **主动建立 BLE 连接不被后台限制**
-   系统应用可豁免后台连接限制，不需要 Fast Pair 的 GMS 扫描推送。
+另一件是主动建立 BLE 连接不受后台限制，不用再依赖 Fast Pair 的扫描推送。
 
 ---
 
-## 5. 协议速查（与本文档配套）
-
-```
-传输      BLE GATT（GA2 / 太空漫游2）或 经典蓝牙 SPP（布丁等纯经典设备）
-帧格式    [vendor 0x001D][feature<<9 | type<<7 | cmd][payload]
-写特征    ATT handle 0x0013
-电量      feature 0x0D, cmd 1，payload [1,2] = 左右耳；回包 (id, level) 成对
-噪声控制  feature 32 (ANC_V2) / 8 (AudioCuration) / 2 (ANC V1)，按能力位图选路径
-增益      feature 15（默认）/ 0x1E（布丁），cmd 1 读 / 2 写
-指示灯    feature 19（默认）/ 0x26（布丁），cmd 1 读 / 2 写
-EQ(SPP)   0A 01 预设表 / 0A 02 当前索引 / 0A 03 切档 / 0A 05 读曲线 / 0A 06 写曲线
-```
-
-⚠️ 能力探测注意：部分机型（如 Golden Ages 2）**不回应** `00 1D 00 04`（支持列表查询）。
-能力表必须以**本地型号档案**为主、设备自证为辅，否则新机型会全空白。
-
----
-
-## 6. 权限、SELinux 与打包
+## 权限与打包
 
 ```xml
-<!-- AndroidManifest.xml -->
 <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 <uses-permission android:name="android.permission.BLUETOOTH_PRIVILEGED" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
@@ -178,23 +147,39 @@ PRODUCT_COPY_FILES += \
   $(LOCAL_PATH)/prebuilt/privapp-permissions-moonear.xml:$(TARGET_COPY_OUT_SYSTEM)/etc/permissions/privapp-permissions-moonear.xml
 ```
 
-SELinux：`MoonEarService` 需要 `bluetooth_socket`、`netlink_kobject_uevent`（蓝牙广播）与 `system_app` 域；
-若走 Slice，还需 `slice` 相关权限。未加规则时会静默失败（连接建立不起来）。
+SELinux 这边需要 `bluetooth_socket`、`netlink_kobject_uevent`，运行在 `system_app` 域；走 Slice 还要补 slice 相关权限。漏了不会报错，只是连接建不起来或者切片不显示，排查起来比较费时间。
 
 ---
 
-## 7. 落地顺序
+## 协议速查
 
-1. priv-app 形态跑通 GAIA（验证系统权限下的 codec 切换）
-2. 提供 SliceProvider，先让 Settings 能渲染出"电量 + 降噪"两块
-3. 替换 `BluetoothFeatureProvider` 让 Settings 发现我们的 slice
-4. 补 EQ 子页面（Activity 跳转）
-5. 最后处理未验证项：佩戴检测、低延迟 —— 需要抓官方 App 帧确认命令
+```
+传输      BLE GATT（GA2、太空漫游2）或经典蓝牙 SPP（布丁这类纯经典设备）
+帧格式    [vendor 0x001D][feature<<9 | type<<7 | cmd][payload]
+写特征    ATT handle 0x0013
+电量      feature 0x0D, cmd 1，payload [1,2] 表示左右耳，回包按 (id, level) 成对
+噪声控制  feature 32 (ANC_V2) / 8 (AudioCuration) / 2 (ANC V1)，按能力位图选路径
+增益      feature 15，布丁是 0x1E；cmd 1 读，2 写
+指示灯    feature 19，布丁是 0x26；cmd 1 读，2 写
+EQ(SPP)   0A 01 预设表 / 0A 02 当前索引 / 0A 03 切档 / 0A 05 读曲线 / 0A 06 写曲线
+```
 
-## 8. 未验证与风险
+有一点要注意：部分机型不回应能力查询。Golden Ages 2 收到 `00 1D 00 04` 就是不给回包。所以能力表要以本地型号档案为主，设备自证只能当补充，否则新机型接上来会是一片空白。
 
-- **佩戴检测 / 低延迟模式**：命令未确认，规格未知，不要提前在 UI 上放出开关
-- 协议为逆向所得，非厂商公开接口；固件更新可能改变行为，需要保留"只读降级"路径
-- 本仓库为 **GPL-3.0**：并入 ROM 分发时需履行源码义务
-- `HEARABLE_CONTROL_SLICE_WITH_WIDTH` 属于 Settings 内部常量，跨版本可能改名；
-  路线 2 的 provider 替换是唯一稳定接口，路径依赖要收在这里
+---
+
+## 建议的推进顺序
+
+先把 priv-app 形态跑通，确认在系统权限下 GAIA 能正常连、codec 能切。然后写 SliceProvider，让详情页先显示电量和降噪两块。第三步再换 provider 解决"被发现"的问题。EQ 子页面和未验证的开关放最后。
+
+佩戴检测和低延迟这两个开关，命令还没确认，别急着在 UI 上放出来。
+
+---
+
+## 风险
+
+协议是对官方 App 逆向得到的，不是厂商公开接口。固件更新可能改变行为，最好保留只读降级路径：连不上就当普通蓝牙耳机用，别把功能页做成白屏。
+
+本仓库是 GPL-3.0，并进 ROM 分发时要一并履行源码义务。
+
+`HEARABLE_CONTROL_SLICE_WITH_WIDTH` 是 Settings 内部常量，跨版本可能改名。把这个依赖收在 provider 替换那一层，别散落在各处。
