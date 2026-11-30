@@ -39,7 +39,8 @@ object EqPresetStore {
                 bands.put(JSONObject()
                         .put("f", b.freq)
                         .put("g", b.gainDb.toDouble())
-                        .put("q", b.q.toDouble()))
+                        .put("q", b.q.toDouble())
+                        .put("t", b.filterType))
             }
             arr.put(JSONObject()
                     .put("id", p.id)
@@ -61,9 +62,11 @@ object EqPresetStore {
                 val bandsJson = o.optJSONArray("bands") ?: return@mapNotNull null
                 val bands = (0 until bandsJson.length()).mapNotNull { j ->
                     val b = bandsJson.optJSONObject(j) ?: return@mapNotNull null
+                    val ft = b.optInt("t", 0).let { if (it in 0..MoondropEq.MAX_FILTER_TYPE) it else 0 }
                     MoondropEq.Band(b.optInt("f", 1000),
                             b.optDouble("g", 0.0).toFloat(),
-                            b.optDouble("q", 1.0).toFloat())
+                            b.optDouble("q", 1.0).toFloat(),
+                            ft)
                 }
                 if (bands.isEmpty()) return@mapNotNull null
                 Preset(o.optString("id", ""), o.optString("name", ""),
@@ -93,12 +96,13 @@ object EqPresetStore {
     }
 
     fun fromProfile(name: String, id: String, pr: MoondropEq.Profile, now: Long): Preset =
-            Preset(id, name, pr.preampDb, pr.bands.map { MoondropEq.Band(it.freq, it.gainDb, it.q) }, now)
+            Preset(id, name, pr.preampDb,
+                    pr.bands.map { MoondropEq.Band(it.freq, it.gainDb, it.q, it.filterType) }, now)
 
     /** 每次都给一份深拷贝：编辑器里拖滑块会直接改 Band 对象，共享引用会污染存档。 */
     fun toProfile(p: Preset): MoondropEq.Profile =
             MoondropEq.Profile(p.preampDb,
-                    p.bands.map { MoondropEq.Band(it.freq, it.gainDb, it.q) }.toMutableList())
+                    p.bands.map { MoondropEq.Band(it.freq, it.gainDb, it.q, it.filterType) }.toMutableList())
 
     // ───────────────────────── 存储 ─────────────────────────
 
