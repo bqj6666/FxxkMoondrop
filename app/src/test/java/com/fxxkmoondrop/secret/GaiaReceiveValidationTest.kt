@@ -178,4 +178,61 @@ class GaiaReceiveValidationTest {
         (timeoutField.get(probe) as Runnable).run()
         assertTrue(probe.probeDone)
     }
+
+    @Test fun `codec GET responses validate payload update state and confirm feature`() {
+        CodecState.clear()
+        try {
+            // Malformed, empty, non-response, or SET ACK packets provide no codec evidence.
+            receive(GaiaConstants.FEATURE_CODEC_TYPE, GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf())
+            receive(GaiaConstants.FEATURE_CODEC_TYPE, GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(2))
+            receive(GaiaConstants.FEATURE_CODEC_TYPE, GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(1, 0))
+            receive(GaiaConstants.FEATURE_CODEC_TYPE, GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(1), GaiaCommands.TYPE_NOTIFICATION)
+            receive(GaiaConstants.FEATURE_CODEC_TYPE, GaiaConstants.CMD_CODEC_SET_LDAC_STATE, byteArrayOf(1))
+            assertFalse(CodecState.isKnown(CodecState.LDAC))
+            assertFalse(probe.hasFeature(GaiaConstants.FEATURE_CODEC_TYPE))
+
+            // Valid GET_LDAC_STATE response (cmd=2) maps to CodecState.LDAC and confirms FEATURE_CODEC_TYPE.
+            receive(GaiaConstants.FEATURE_CODEC_TYPE, GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(1))
+            assertTrue(CodecState.isKnown(CodecState.LDAC))
+            assertTrue(CodecState.isOn(CodecState.LDAC))
+            assertTrue(probe.hasFeature(GaiaConstants.FEATURE_CODEC_TYPE))
+
+            receive(GaiaConstants.FEATURE_CODEC_TYPE, GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(0))
+            assertTrue(CodecState.isKnown(CodecState.LDAC))
+            assertFalse(CodecState.isOn(CodecState.LDAC))
+        } finally {
+            CodecState.clear()
+        }
+    }
+
+    @Test fun `only validated LDAC GET responses publish state and SET ACKs trigger a read`() {
+        val states = mutableListOf<Int>()
+        var acknowledgements = 0
+        val handler = GaiaPacketHandler(Handler(), { null }, { null }, probe,
+                { AncProfileLib.DEFAULT_MAP }, { null }, { _, _ -> }, { null },
+                { states.add(it) }, { acknowledgements++ })
+        fun reply(command: Int, payload: ByteArray, type: Int = GaiaCommands.TYPE_RESPONSE) {
+            handler.handlePacket(GaiaCommands.v3PacketVendor(GaiaConstants.GAIA_VENDOR,
+                    GaiaConstants.FEATURE_CODEC_TYPE, type, command, payload))
+        }
+        CodecState.clear()
+        try {
+            for (command in listOf(GaiaConstants.CMD_CODEC_GET_LC3_STATE,
+                    GaiaConstants.CMD_CODEC_GET_LHDC_STATE)) reply(command, byteArrayOf(1))
+            reply(GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(-1))
+            reply(GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(1), GaiaCommands.TYPE_NOTIFICATION)
+            reply(GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(1), 3)
+            reply(GaiaConstants.CMD_CODEC_SET_LDAC_STATE, byteArrayOf())
+            assertEquals(1, acknowledgements)
+            assertTrue(states.isEmpty())
+            assertFalse(CodecState.isKnown(CodecState.LDAC))
+            reply(GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(1))
+            reply(GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(0))
+            assertEquals(listOf(1, 0), states)
+            assertTrue(CodecState.isKnown(CodecState.LC3))
+            assertTrue(CodecState.isKnown(CodecState.LHDC))
+        } finally {
+            CodecState.clear()
+        }
+    }
 }

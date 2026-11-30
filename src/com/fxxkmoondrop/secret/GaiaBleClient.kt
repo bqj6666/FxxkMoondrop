@@ -61,12 +61,14 @@ class GaiaBleClient private constructor(
         fun onAncError(message: String)
     }
 
-    /** alpha2.31: 扩展设备控制回调（增益/LED/空间音频） */
+    /** alpha2.31: 扩展设备控制回调（增益/LED/空间音频/LDAC） */
     interface DeviceControlCallback {
         fun onGainResult(level: Int) {}
         fun onLedResult(state: Int) {}
         fun onSpatialResult(state: Int) {}
         fun onHeadTrackingResult(state: Int) {}
+        fun onLdacResult(state: Int) {}
+        fun onLdacPending(pending: Boolean) {}
         fun onDeviceControlError(message: String) {}
     }
 
@@ -113,6 +115,8 @@ class GaiaBleClient private constructor(
     @Volatile private var connectionGeneration = 0L
     private var ancCallback: AncControlCallback? = null
     private var dcBridge: DeviceControlCallback? = null
+    private var ldacTarget: Int? = null
+    private var ldacChangeTimeout: Runnable? = null
 
     fun setDcBridge(cb: DeviceControlCallback?) { this.dcBridge = cb }  // alpha2.31
     private val handler = Handler(Looper.getMainLooper())
@@ -142,7 +146,9 @@ class GaiaBleClient private constructor(
         { readAncMap() },
         { readAncGetMap() },
         { left, right -> sendBatteryBroadcast(left, right) },
-        { dcBridge }
+        { dcBridge },
+        { state -> postSessionDelayed({ onLdacResult(state) }, 0) },
+        { postSessionDelayed({ if (isGaiaReady()) fetchLdac() }, 500) }
     )
 
     // BLE 扫描
@@ -338,6 +344,8 @@ class GaiaBleClient private constructor(
      * 还没发现完，按钮点了没反应」的窗口期问题。模拟连接视为就绪，便于预览。
      */
     fun isGaiaReady(): Boolean = simConnected || (gaiaReady && isConnected())
+
+    fun getConnectionGeneration(): Long = connectionGeneration
 
     /**
      * 是否「已有活跃 gatt 且尚未连上」= 正在连接 / 等待中。
@@ -1075,6 +1083,8 @@ class GaiaBleClient private constructor(
         connected = false
         gaiaReady = false
         pendingDeadline = null
+        ldacTarget = null
+        ldacChangeTimeout = null
         handler.removeCallbacksAndMessages(null)
         gattOperations.close()
         try { DeviceControlBridge.reset() } catch (_: Exception) { }
@@ -1271,6 +1281,7 @@ class GaiaBleClient private constructor(
     fun hasGainSupport(): Boolean = probe.hasFeature(GaiaCommands.F_DAC_GAIN)
     fun hasLedSupport(): Boolean = probe.hasFeature(GaiaCommands.F_LED)
     fun hasSpatialSupport(): Boolean = probe.hasFeature(GaiaCommands.F_SPATIAL_AUDIO)
+    fun hasCodecSupport(): Boolean = probe.hasFeature(GaiaCommands.F_CODEC_TYPE)
 
     fun fetchGain() {
         if (simConnected) { dcBridge?.onGainResult(1); return }
@@ -1316,20 +1327,93 @@ class GaiaBleClient private constructor(
         writeCommand(GaiaConstants.FEATURE_SPATIAL_AUDIO, GaiaConstants.CMD_SPATIAL_SET_HEAD_TRACKING, byteArrayOf(state.toByte()))
     }
 
-    // ── Codec（feature 0x10）：开关与状态读取，命令号 3=LC3 / 4=LDAC / 6=LHDC ──
+    // ── Codec（feature 0x10，V3CodecPlugin$COMMANDS：GET=1/2/5, SET=3/4/6）──
 
     /**
      * 设置某个 codec 开关。
-     * ⚠️ 实测切换 codec 会让耳机重启并自动重连，因此调用方需容忍随后的一次断连。
+     * 切换 codec 通常会让耳机重启并自动重连，调用方需容忍随后的一次断连。
      */
+    @Synchronized
     fun setCodec(codec: Int, on: Boolean) {
-        writeCommand(GaiaCommands.F_CODEC, codec, byteArrayOf(if (on) 1 else 0))
-        AppLog.i(GaiaConstants.TAG, "codec set cmd=" + codec + " on=" + on)
+        val cmd = GaiaCommands.codecSetCommand(codec)
+        if (cmd < 0) {
+            AppLog.w(GaiaConstants.TAG, "codec set unknown codec=" + codec)
+            return
+        }
+        if (cmd == GaiaConstants.CMD_CODEC_SET_LDAC_STATE) {
+            setLdac(on)
+            return
+        }
+        if (!isGaiaReady() || !CodecState.isKnown(cmd)) return
+        writeCommand(GaiaConstants.FEATURE_CODEC_TYPE, cmd, byteArrayOf(if (on) 1 else 0))
+        AppLog.i(GaiaConstants.TAG, "codec set cmd=" + cmd + " on=" + on)
     }
 
-    /** 读某个 codec 当前状态（同一命令号，无载荷）。 */
+    /** 读某个 codec 当前状态（GET 命令号：1=LC3 / 2=LDAC / 5=LHDC，无载荷）。 */
+    @Synchronized
     fun fetchCodec(codec: Int) {
-        writeCommand(GaiaCommands.F_CODEC, codec, ByteArray(0))
+        val cmd = GaiaCommands.codecGetCommand(codec)
+        if (cmd < 0) {
+            AppLog.w(GaiaConstants.TAG, "codec fetch unknown codec=" + codec)
+            return
+        }
+        if (cmd == GaiaConstants.CMD_CODEC_GET_LDAC_STATE) {
+            fetchLdac()
+            return
+        }
+        writeCommand(GaiaConstants.FEATURE_CODEC_TYPE, cmd, ByteArray(0))
+    }
+
+    @Synchronized
+    fun fetchLdac() {
+        if (simConnected) {
+            val state = if (CodecState.isOn(CodecState.LDAC)) 1 else 0
+            CodecState.onResponse(GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(state.toByte()))
+            dcBridge?.onLdacResult(state)
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_CODEC_TYPE, GaiaConstants.CMD_CODEC_GET_LDAC_STATE, ByteArray(0))
+    }
+
+    @Synchronized
+    fun setLdac(enabled: Boolean, generation: Long? = null) {
+        if (generation != null && generation != connectionGeneration) return
+        if (!isGaiaReady() || !CodecState.isKnown(CodecState.LDAC) || ldacTarget != null) return
+        val target = if (enabled) 1 else 0
+        if (CodecState.isOn(CodecState.LDAC) == enabled) return
+        if (simConnected) {
+            CodecState.onResponse(GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(target.toByte()))
+            dcBridge?.onLdacResult(target)
+            return
+        }
+        ldacTarget = target
+        val currentGeneration = connectionGeneration
+        lateinit var timeout: Runnable
+        timeout = Runnable { synchronized(this) {
+            if (currentGeneration == connectionGeneration && ldacChangeTimeout === timeout) {
+                ldacTarget = null
+                ldacChangeTimeout = null
+                dcBridge?.onLdacPending(false)
+                fetchLdac()
+            }
+        } }
+        ldacChangeTimeout = timeout
+        handler.postDelayed(timeout, 10_000)
+        dcBridge?.onLdacPending(true)
+        writeCommand(GaiaConstants.FEATURE_CODEC_TYPE, GaiaConstants.CMD_CODEC_SET_LDAC_STATE,
+                byteArrayOf(if (enabled) 1 else 0))
+        AppLog.i(GaiaConstants.TAG, "ldac set enabled=" + enabled)
+    }
+
+    private fun onLdacResult(state: Int) {
+        if (state == ldacTarget) {
+            ldacChangeTimeout?.let { handler.removeCallbacks(it) }
+            ldacChangeTimeout = null
+            ldacTarget = null
+            dcBridge?.onLdacPending(false)
+        }
+        dcBridge?.onLdacResult(state)
     }
 
     // ── 支持列表（feature 0x00 / cmd 0x04）：每次连接只请求一次，刷新时强制重取 ──

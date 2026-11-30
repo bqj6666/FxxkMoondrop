@@ -99,6 +99,11 @@ class GaiaRfcommFramer {
                 val fixedSize = bareFixedSize()
                 if (fixedSize != null) {
                     if (buf.size < fixedSize) break
+                    if (fixedSize == PDU_HEADER_SIZE) {
+                        out.add(ByteArray(fixedSize) { buf[it] })
+                        consume(fixedSize)
+                        continue
+                    }
                     // An empty probe reply must not steal the next frame's first byte.
                     val next = buf[PDU_HEADER_SIZE].toInt() and 0xFF
                     // shortcut: an empty reply plus a split 00 header is indistinguishable from state 0; prefer complete replies, use transport framing to disambiguate.
@@ -147,7 +152,7 @@ class GaiaRfcommFramer {
         return out
     }
 
-    /** Expected size of known one-byte state replies, excluding empty replies. */
+    /** Expected size of state replies and empty codec SET acknowledgements. */
     private fun bareFixedSize(): Int? {
         val commandValue = ((buf[2].toInt() and 0xFF) shl 8) or (buf[3].toInt() and 0xFF)
         val feature = commandValue shr 9
@@ -156,9 +161,17 @@ class GaiaRfcommFramer {
         val anc = feature == GaiaConstants.FEATURE_ANC_V2 || feature == GaiaConstants.F_AUDIO_CURATION
         if (type == GaiaConstants.TYPE_NOTIFICATION && anc && command == 1) return 5
         if (type != GaiaConstants.TYPE_RESPONSE) return null
+        if (feature == GaiaConstants.FEATURE_CODEC_TYPE &&
+                (command == GaiaConstants.CMD_CODEC_SET_LC3_STATE ||
+                        command == GaiaConstants.CMD_CODEC_SET_LDAC_STATE ||
+                        command == GaiaConstants.CMD_CODEC_SET_LHDC_STATE)) return PDU_HEADER_SIZE
         return if ((anc && command == GaiaConstants.CMD_GET_CURRENT_MODE) ||
                 (feature == GaiaConstants.FEATURE_ANC_V1 && command == GaiaConstants.CMD_ANC1_GET_ANC_STATE) ||
                 (feature == GaiaConstants.FEATURE_DAC_GAIN && command == GaiaConstants.CMD_DAC_GET_GAIN) ||
+                (feature == GaiaConstants.FEATURE_CODEC_TYPE &&
+                        (command == GaiaConstants.CMD_CODEC_GET_LC3_STATE ||
+                                command == GaiaConstants.CMD_CODEC_GET_LDAC_STATE ||
+                                command == GaiaConstants.CMD_CODEC_GET_LHDC_STATE)) ||
                 (feature == GaiaConstants.FEATURE_LED && command == GaiaConstants.CMD_LED_GET_STATE) ||
                 (feature == GaiaConstants.FEATURE_SPATIAL_AUDIO &&
                         (command == GaiaConstants.CMD_SPATIAL_GET_STATE || command == GaiaConstants.CMD_SPATIAL_GET_HEAD_TRACKING))) 5 else null

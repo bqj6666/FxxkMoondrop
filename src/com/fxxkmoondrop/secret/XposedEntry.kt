@@ -1443,6 +1443,11 @@ class XposedEntry : XposedModule() {
                     b.appendQueryParameter("action", "set_led")
                     b.appendQueryParameter("state", cmd.state.toString())
                 }
+                is DeviceDetailsPanel.Command.SetLdacEnabled -> {
+                    b.appendQueryParameter("action", "set_ldac")
+                    b.appendQueryParameter("enabled", cmd.enabled.toString())
+                    b.appendQueryParameter("generation", cmd.generation.toString())
+                }
             }
             ctx.contentResolver.query(b.build(), null, null, null, null)?.close()
             Log.d(TAG, "device command sent: ${cmd::class.simpleName}")
@@ -1477,11 +1482,16 @@ class XposedEntry : XposedModule() {
             val b = android.net.Uri.parse("content://com.fxxkmoondrop.secret.prefs/dc_cmd")
                 .buildUpon().appendQueryParameter("action", "fetch")
             val cur = ctx.contentResolver.query(b.build(), null, null, null, null) ?: return null
-            var anc = 0; var spatial = 0; var headTracking = -1; var gain = 0; var led = 0; var connected = 0
+            var anc = 0; var spatial = 0; var headTracking = -1; var gain = 0; var led = 0; var ldac = -1; var connected = 0
             var gaia = 0; var modes = IntArray(0); var showWind = true
+            var ldacPending = false; var generation = 0L
             cur.use {
                 while (it.moveToNext()) {
                     val k = it.getString(0)
+                    if (k == "generation") {
+                        generation = it.getLong(1)
+                        continue
+                    }
                     if (k == "modes") {
                         // 第 1 项：设备实际支持的档位（逗号分隔）；空串 = 能力未知
                         modes = it.getString(1)?.split(',')
@@ -1495,6 +1505,8 @@ class XposedEntry : XposedModule() {
                         "headTracking" -> headTracking = v
                         "gain" -> gain = v
                         "led" -> led = v
+                        "ldac" -> ldac = v
+                        "ldacPending" -> ldacPending = v == 1
                         "connected" -> connected = v
                         "gaia" -> gaia = v
                         "showWind" -> showWind = v == 1
@@ -1514,7 +1526,10 @@ class XposedEntry : XposedModule() {
                 ledOn = led == 1,
                 hasSpatial = profile.hasSpatial,
                 hasGain = profile.hasGain,
-                hasLed = profile.hasLed
+                hasLed = profile.hasLed,
+                ldacState = ldac,
+                ldacPending = ldacPending,
+                connectionGeneration = generation
             )
             lastDcState = st
             return st
@@ -1673,6 +1688,10 @@ class XposedEntry : XposedModule() {
                             Log.d(TAG, "set_led state=" + stateExtra)
                             DeviceControlBridge.setLed(stateExtra)
                             DeviceControlBridge.fetchLed()
+                        }
+                        "set_ldac" -> {
+                            Log.d(TAG, "set_ldac enabled=" + boolExtra)
+                            DeviceControlBridge.setLdacEnabled(boolExtra)
                         }
                         "ping" -> {
                             Log.d(TAG, "ping received")

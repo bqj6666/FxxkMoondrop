@@ -53,7 +53,11 @@ object ControlPanel {
         val ledOn: Boolean,
         val hasSpatial: Boolean,
         val hasGain: Boolean,
-        val hasLed: Boolean
+        val hasLed: Boolean,
+        /** 耳机端 LDAC 状态（feature 0x10 GET_LDAC_STATE）：-1 未知/不支持，0 关闭，1 开启。 */
+        val ldacState: Int = -1,
+        val ldacPending: Boolean = false,
+        val connectionGeneration: Long = 0
     )
 
     /** 抗风档的 UI 档位号（[AncProfileLib.modeNamesFull] 顺序固定：0 关 / 1 降噪 / 2 透传 / 3 抗风）。 */
@@ -66,6 +70,11 @@ object ControlPanel {
     const val ROW_WIND = "fxxk_wind_row"
 
     private const val SWITCH_WIND = "fxxk_wind_switch"
+
+    /** LDAC 开关行标记（详情页面板按它找行）。 */
+    const val ROW_LDAC = "fxxk_ldac_row"
+
+    private const val SWITCH_LDAC = "fxxk_ldac_switch"
 
     /** 程序化 setChecked 时用它挡住回调，避免把界面回填当成用户操作又发一条命令。 */
     private val syncing = java.util.WeakHashMap<android.widget.CompoundButton, Boolean>()
@@ -153,6 +162,36 @@ object ControlPanel {
         setCheckedSilently(sw, state.ancMode == WIND_UI_MODE)
     }
 
+    /** LDAC 开关行（与抗风行同款样式，仅在耳机响应 GET_LDAC_STATE 后显示）。 */
+    fun buildLdacRow(ctx: Context, pal: ThemeUtil.Palette, onToggle: (Boolean) -> Unit): LinearLayout {
+        val row = buildSwitchRow(ctx, pal, ROW_LDAC + "_inner", SWITCH_LDAC,
+                Lang.t(ctx, "LDAC 高清音频", "LDAC Audio"))
+        row.findViewWithTag<android.widget.CompoundButton>(SWITCH_LDAC)?.setOnCheckedChangeListener { v, checked ->
+            if (syncing.containsKey(v)) return@setOnCheckedChangeListener
+            onToggle(checked)
+        }
+        val unit = LinearLayout(ctx)
+        unit.orientation = LinearLayout.VERTICAL
+        unit.tag = ROW_LDAC
+        unit.addView(row, LinearLayout.LayoutParams(-1, -2))
+        unit.addView(spacer(ctx, (4 * ctx.resources.displayMetrics.density).toInt()))
+        unit.visibility = View.GONE
+        return unit
+    }
+
+    /** 刷新 LDAC 开关：ldacState 0/1 显示，-1 隐藏；未就绪置灰。 */
+    fun refreshLdacRow(row: LinearLayout, state: State) {
+        val supported = state.ldacState in 0..1
+        row.visibility = if (state.connected && supported) View.VISIBLE else View.GONE
+        val sw = row.findViewWithTag<android.widget.CompoundButton>(SWITCH_LDAC) ?: return
+        val enabled = state.connected && state.gaiaReady && supported && !state.ldacPending
+        sw.isEnabled = enabled
+        sw.isClickable = enabled
+        sw.isFocusable = enabled
+        sw.alpha = if (enabled) 1f else 0.4f
+        setCheckedSilently(sw, state.ldacState == 1)
+    }
+
     /** 设置页原版开关；[buildSettingsSwitch] 拿不到时退回平台 Switch + 动态色。 */
     private fun buildSwitch(ctx: Context, pal: ThemeUtil.Palette, tag: String): android.widget.CompoundButton =
             buildSettingsSwitch(ctx, tag) ?: android.widget.Switch(ctx).apply {
@@ -172,14 +211,16 @@ object ControlPanel {
         try { sw.isChecked = checked } finally { syncing.remove(sw) }
     }
 
-    /** 构建功能控制面板卡片（增益 / 指示灯；空间音频与头部追踪由官方详情页自己那两行承担）。 */
+    /** 构建功能控制面板卡片（增益 / 指示灯 / LDAC；空间音频与头部追踪由官方详情页自己那两行承担）。 */
     fun buildDcCard(
         ctx: Context,
         pal: ThemeUtil.Palette,
         callbacks: Callbacks,
         cardBg: Int? = null,
         /** 可选的开关式快捷行（如抗风），排在本卡片最上面，与其它行同一套边距。 */
-        windRow: View? = null
+        windRow: View? = null,
+        /** 可选的 LDAC 开关行，排在抗风行下方。 */
+        ldacRow: View? = null
     ): LinearLayout {
         val dp = { px: Int -> (px * ctx.resources.displayMetrics.density).toInt() }
         val containerCol = pal.container
@@ -193,6 +234,9 @@ object ControlPanel {
         if (windRow != null) {
             // 行后间距由 [buildWindRow] 的整块自带：整块隐藏时不会残留一段空白。
             card.addView(windRow, LinearLayout.LayoutParams(-1, -2))
+        }
+        if (ldacRow != null) {
+            card.addView(ldacRow, LinearLayout.LayoutParams(-1, -2))
         }
         val bg = GradientDrawable()
         bg.shape = GradientDrawable.RECTANGLE
@@ -315,9 +359,10 @@ object ControlPanel {
         gainRow?.visibility = if (profile.hasGain) View.VISIBLE else View.GONE
         ledRow?.visibility = if (profile.hasLed) View.VISIBLE else View.GONE
 
-        // 抗风那一行也在这个卡里：它可见时整卡就得在（例如只支持抗风、不支持空间音频的机型）。
+        // 抗风 / LDAC 开关行也在这个卡里：任一可见时整卡就得在。
         val windVisible = card.findViewWithTag<LinearLayout>(ROW_WIND)?.visibility == View.VISIBLE
-        val anyVisible = profile.hasGain || profile.hasLed || windVisible
+        val ldacVisible = card.findViewWithTag<LinearLayout>(ROW_LDAC)?.visibility == View.VISIBLE
+        val anyVisible = profile.hasGain || profile.hasLed || windVisible || ldacVisible
         card.visibility = if (anyVisible) View.VISIBLE else View.GONE
 
         // alpha2.39.1: 禁用态用暗中性灰（dark 下 onVariant 偏浅会发白），不发白

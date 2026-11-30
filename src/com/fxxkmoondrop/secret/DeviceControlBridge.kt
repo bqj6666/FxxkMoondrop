@@ -24,6 +24,8 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     @Volatile private var headTracking = -1
     @Volatile private var gainDeviceLevel = -1
     @Volatile private var ledState = -1
+    @Volatile private var ldacState = -1
+    @Volatile private var ldacPending = false
     @Volatile private var version = 0
     @Volatile private var stateListener: (() -> Unit)? = null
 
@@ -83,6 +85,10 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
             userClosedTracking = userClosedTrackingPref())
     fun getGainLevel(): Int = if (gainDeviceLevel >= 0) gainMap.indexOf(gainDeviceLevel) else -1
     fun getLedState(): Int = ledState
+    fun getLdacState(): Int = ldacState
+    fun isLdacKnown(): Boolean = ldacState in 0..1
+    fun isLdacOn(): Boolean = ldacState == 1
+    fun isLdacPending(): Boolean = ldacPending
 
     override fun onSpatialResult(state: Int) {
         spatialState = state
@@ -110,6 +116,16 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
         notifyStateChanged()
     }
 
+    override fun onLdacResult(state: Int) {
+        ldacState = if (state in 0..1) state else -1
+        notifyStateChanged()
+    }
+
+    override fun onLdacPending(pending: Boolean) {
+        ldacPending = pending
+        notifyStateChanged()
+    }
+
     override fun onDeviceControlError(message: String) {
         Log.w(TAG, "DC error: " + message)
     }
@@ -132,6 +148,11 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     @JvmStatic
     fun fetchLed() {
         GaiaBleClient.getInstance().fetchLed()
+    }
+
+    @JvmStatic
+    fun fetchLdac() {
+        GaiaBleClient.getInstance().fetchLdac()
     }
 
     @JvmStatic
@@ -210,6 +231,12 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     }
 
     @JvmStatic
+    fun setLdacEnabled(enabled: Boolean, generation: Long? = null) {
+        Log.d(TAG, "setLdacEnabled=" + enabled)
+        GaiaBleClient.getInstance().setLdac(enabled, generation)
+    }
+
+    @JvmStatic
     fun fetchAll() {
         Log.d("DeviceControlBridge", "fetchAll called")
         try {
@@ -218,13 +245,15 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
             c.fetchGain()
             c.fetchLed()
             c.fetchHeadTracking()
+            c.fetchLdac()
         } catch (e: Exception) { Log.w(TAG, "fetchAll error", e) }
     }
 
     @JvmStatic
     fun reset() {
-        spatialState = -1; headTracking = -1; gainDeviceLevel = -1; ledState = -1
-        stateListener?.invoke()
-        CtrlBus.postDcChanged()
+        spatialState = -1; headTracking = -1; gainDeviceLevel = -1; ledState = -1; ldacState = -1
+        ldacPending = false
+        CodecState.clear()
+        notifyStateChanged()
     }
 }

@@ -13,6 +13,9 @@ class GaiaRfcommFramerTest {
             GaiaConstants.FEATURE_ANC_V2 to GaiaConstants.CMD_GET_CURRENT_MODE,
             GaiaConstants.FEATURE_LED to GaiaConstants.CMD_LED_GET_STATE,
             GaiaConstants.FEATURE_DAC_GAIN to GaiaConstants.CMD_DAC_GET_GAIN,
+            GaiaConstants.FEATURE_CODEC_TYPE to GaiaConstants.CMD_CODEC_GET_LC3_STATE,
+            GaiaConstants.FEATURE_CODEC_TYPE to GaiaConstants.CMD_CODEC_GET_LDAC_STATE,
+            GaiaConstants.FEATURE_CODEC_TYPE to GaiaConstants.CMD_CODEC_GET_LHDC_STATE,
             GaiaConstants.FEATURE_SPATIAL_AUDIO to GaiaConstants.CMD_SPATIAL_GET_STATE,
             GaiaConstants.FEATURE_SPATIAL_AUDIO to GaiaConstants.CMD_SPATIAL_GET_HEAD_TRACKING
         ).map { (feature, command) ->
@@ -99,5 +102,27 @@ class GaiaRfcommFramerTest {
         assertArrayEquals(mode, bare[0])
         assertArrayEquals(gain, bare[1])
         assertEquals(0, framer.pendingSize())
+    }
+
+    @Test fun `codec SET ACKs preserve fragmented and coalesced GET replies`() {
+        for ((get, set) in listOf(1 to 3, 2 to 4, 5 to 6)) {
+            val ack = GaiaCommands.v3PacketVendor(0x1d, GaiaConstants.FEATURE_CODEC_TYPE,
+                    GaiaConstants.TYPE_RESPONSE, set, byteArrayOf())
+            for (state in 0..1) {
+                val reply = GaiaCommands.v3PacketVendor(0x1d, GaiaConstants.FEATURE_CODEC_TYPE,
+                        GaiaConstants.TYPE_RESPONSE, get, byteArrayOf(state.toByte()))
+                val stream = ack + reply + ack + reply
+                for (split in 1 until stream.size) {
+                    val framer = GaiaRfcommFramer()
+                    val packets = framer.feed(stream.copyOfRange(0, split), true) +
+                            framer.feed(stream.copyOfRange(split, stream.size), true)
+                    assertEquals(4, packets.size)
+                    listOf(ack, reply, ack, reply).zip(packets).forEach { (expected, actual) ->
+                        assertArrayEquals(expected, actual)
+                    }
+                    assertEquals(0, framer.pendingSize())
+                }
+            }
+        }
     }
 }
