@@ -41,8 +41,13 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     fun setStateListener(l: (() -> Unit)?) { stateListener = l }
     private fun notifyStateChanged() { bumpVersion(); stateListener?.invoke(); CtrlBus.postDcChanged() }
 
+    /** 取应用上下文用于标签本地化；拿不到就按中文原样显示（不阻断流程）。 */
+    private fun appCtx(): android.content.Context? =
+            try { GaiaBleClient.getInstance().getContext() } catch (_: Exception) { null }
+
     @JvmStatic
     fun applyProfile(profile: AncProfileLib.DcProfile, prefs: SharedPreferences? = cfg()) {
+        val lctx = appCtx()
         if (prefs != null) {
             // 增益映射
             val customGain = IntArray(profile.gainCount) { i ->
@@ -50,17 +55,20 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
             }
             gainMap = customGain
             gainCount = profile.gainCount
-            gainLabels = profile.gainLabels
+            gainLabels = profile.gainLabels.map { AncProfileLib.localizeLabel(lctx, it) }
             // 追踪标签
             val customLabels = Array(profile.trackingLabels.size) { i ->
-                prefs.getString("track_label_" + i, profile.trackingLabels[i]) ?: profile.trackingLabels[i]
+                val def = profile.trackingLabels[i]
+                val stored = prefs.getString("track_label_" + i, def) ?: def
+                // 存量数据里可能存的就是默认中文名，英文界面下同样要翻译
+                AncProfileLib.localizeLabel(lctx, stored)
             }
             trackingLabels = customLabels
         } else {
             gainMap = profile.gainMap
-            gainLabels = profile.gainLabels
+            gainLabels = profile.gainLabels.map { AncProfileLib.localizeLabel(lctx, it) }
             gainCount = profile.gainCount
-            trackingLabels = profile.trackingLabels
+            trackingLabels = profile.trackingLabels.map { AncProfileLib.localizeLabel(lctx, it) }.toTypedArray()
         }
         notifyStateChanged()
     }

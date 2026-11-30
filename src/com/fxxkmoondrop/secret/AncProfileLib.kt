@@ -33,6 +33,21 @@ object AncProfileLib {
     fun modeNamesFull(ctx: android.content.Context): Array<String> =
         if (Lang.isZh(ctx)) ANC_MODE_NAMES_FULL else arrayOf("Off", "ANC", "Transparency", "Wind", "Adaptive", "Live")
 
+    /**
+     * 档案里的默认标签是中文（低 / 中 / 高、关闭追踪 / 30° / 全方位）。
+     * 英文界面下需要就地翻译：只翻「与默认值完全相同」的字符串，
+     * 用户自定义过的标签原样保留。
+     */
+    private val EN_LABELS = mapOf(
+            "低" to "Low", "中" to "Mid", "高" to "High",
+            "关闭追踪" to "Off", "全方位" to "Surround", "30°" to "30°")
+
+    @JvmStatic
+    fun localizeLabel(ctx: android.content.Context?, label: String): String {
+        if (ctx == null) return label          // 无上下文时不做翻译，保持原样
+        return if (Lang.isZh(ctx)) label else EN_LABELS[label] ?: label
+    }
+
     /** 按当前语言返回档位增益标签（低/中/高）。 */
     fun gainLabels(ctx: android.content.Context): List<String> =
         if (Lang.isZh(ctx)) listOf("低", "中", "高") else listOf("Low", "Mid", "High")

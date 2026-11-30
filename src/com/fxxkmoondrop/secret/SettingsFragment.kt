@@ -594,7 +594,10 @@ class SettingsFragment : Fragment() {
         trackHint.setTextColor(pal.onVariant)
         trackHint.setPadding(dp(4), 0, dp(4), dp(6))
         box.addView(trackHint, LinearLayout.LayoutParams(-1, -2))
+        // 档案默认标签是中文；英文界面下要就地翻译（自定义过的标签保持原样）
         val trackLabels = AncProfileLib.resolveDc(ancProfileDevice).trackingLabels
+                .map { AncProfileLib.localizeLabel(requireContext(), it) }
+                .toTypedArray()
         val trackRows = ArrayList<View>()
         for (i in trackLabels.indices) {
             val def = trackLabels[i]
