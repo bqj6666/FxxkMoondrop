@@ -23,6 +23,13 @@ object MoondropSpp {
 
     private const val TAG = "MoondropSpp"
     private val SPP: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+    private val GAIA_LEGACY: UUID = UUID.fromString("00001107-D102-11E1-9B23-00025B00A5A5")
+
+    /** Official PreSetType.USER = 63 (0x3F) for custom EQ slot. */
+    const val CUSTOM_PRESET_ID = 0x3F
+    private const val FLAG_CHECKSUM = 0x01
+    private const val FLAG_LENGTH_EXTENSION = 0x02
+    private const val MAX_BANDS_PER_WRITE = 7
 
     private var socket: BluetoothSocket? = null
     private var ins: InputStream? = null
@@ -42,8 +49,10 @@ object MoondropSpp {
         val dev = try { adapter.getRemoteDevice(address) } catch (_: Throwable) { return false }
         // 只试两种正规建链方式：反复用反射强行通道 1 会把耳机当异常连接处理，得不偿失
         val attempts = listOf<Pair<String, () -> BluetoothSocket>>(
-                "secure" to { dev.createRfcommSocketToServiceRecord(SPP) },
-                "insecure" to { dev.createInsecureRfcommSocketToServiceRecord(SPP) }
+                "secure-spp" to { dev.createRfcommSocketToServiceRecord(SPP) },
+                "insecure-spp" to { dev.createInsecureRfcommSocketToServiceRecord(SPP) },
+                "secure-gaia-legacy" to { dev.createRfcommSocketToServiceRecord(GAIA_LEGACY) },
+                "insecure-gaia-legacy" to { dev.createInsecureRfcommSocketToServiceRecord(GAIA_LEGACY) }
         )
         for ((name, make) in attempts) {
             try {
@@ -69,10 +78,20 @@ object MoondropSpp {
         socket = null; ins = null; outs = null
     }
 
-    /** 组帧：FF 04 len(u16be) + payload（payload = 00 1D cmd data…，len 只数 cmd 之后的 data） */
-    private fun frame(payload: ByteArray): ByteArray {
-        val n = payload.size - 4
-        val head = byteArrayOf(0xFF.toByte(), 0x04, ((n shr 8) and 0xFF).toByte(), (n and 0xFF).toByte())
+    /**
+     * GAIA v4 RFCOMM framing (TransportProtocol.Rfcomm):
+     *   FF | 04 | flags | len(1B, or 2B BE when flags & 0x02) | payload(00 1D cmdValue data...)
+     * where len = payload.size - 4.
+     */
+    internal fun frame(payload: ByteArray): ByteArray {
+        val n = (payload.size - 4).coerceAtLeast(0)
+        val ext = n > 255
+        val head = if (ext) {
+            byteArrayOf(0xFF.toByte(), 0x04, FLAG_LENGTH_EXTENSION.toByte(),
+                    ((n shr 8) and 0xFF).toByte(), (n and 0xFF).toByte())
+        } else {
+            byteArrayOf(0xFF.toByte(), 0x04, 0x00, (n and 0xFF).toByte())
+        }
         return head + payload
     }
 
@@ -80,43 +99,82 @@ object MoondropSpp {
      * 收包缓冲。设备会在同一次 read 里塞进多帧（实测：
      * `ff040001001d0b0301` 后面直接跟着 `ff040001001d0a8101`），
      * 也会把一帧拆成两次到（实测读到 37/39 字节的半包），
-     * 所以必须自己按 FF 04 <len> 分帧，不能「读一次就当一帧」。
+     * 所以必须自己按 GAIA v4 RFCOMM 帧头（flags + len + 可选校验和）分帧。
      */
     private val rx = java.io.ByteArrayOutputStream()
 
     private fun hex(b: ByteArray): String = b.joinToString("") { String.format("%02x", it) }
 
-    /** 从残留 + 新数据里切出一整帧；不足一帧返回 null（继续等） */
-    private fun nextFrame(): ByteArray? {
-        val b = rx.toByteArray()
+    /** 从缓冲切出一整帧；不足一帧返回 null（继续等） */
+    internal fun nextFrameFrom(buf: java.io.ByteArrayOutputStream): ByteArray? {
+        val b = buf.toByteArray()
         var i = 0
-        while (i + 8 <= b.size) {
-            if ((b[i].toInt() and 0xFF) == 0xFF && (b[i + 1].toInt() and 0xFF) == 0x04) {
-                val len = ((b[i + 2].toInt() and 0xFF) shl 8) or (b[i + 3].toInt() and 0xFF)
-                val total = 8 + len            // 4 头 + 4 (00 1D cmd…) + len
+        while (i + 4 <= b.size) {
+            if ((b[i].toInt() and 0xFF) == 0xFF &&
+                    ((b[i + 1].toInt() and 0xFF) == 0x04 || (b[i + 1].toInt() and 0xFF) == 0x03)) {
+                val version = b[i + 1].toInt() and 0xFF
+                val flags = b[i + 2].toInt() and 0xFF
+                val hasLenExt = version >= 4 && (flags and FLAG_LENGTH_EXTENSION) != 0
+                val hasChecksum = (flags and FLAG_CHECKSUM) != 0
+                val headerLen = if (hasLenExt) 5 else 4
+                if (b.size - i < headerLen) return null
+                val len = if (hasLenExt) {
+                    ((b[i + 3].toInt() and 0xFF) shl 8) or (b[i + 4].toInt() and 0xFF)
+                } else {
+                    b[i + 3].toInt() and 0xFF
+                }
+                val total = headerLen + 4 + len + (if (hasChecksum) 1 else 0)
                 if (b.size - i >= total) {
                     val f = b.copyOfRange(i, i + total)
-                    rx.reset(); rx.write(b, i + total, b.size - (i + total))
+                    buf.reset(); buf.write(b, i + total, b.size - (i + total))
                     return f
                 }
                 return null                    // 头齐了但数据没齐，等下一块
             }
             i++
         }
-        if (b.size > 512) rx.reset()           // 全是垃圾就丢掉，防止无限增长
+        if (b.size > 1024) buf.reset()         // 全是垃圾就丢掉，防止无限增长
         return null
     }
 
+    private fun nextFrame(): ByteArray? = nextFrameFrom(rx)
+
+    /** 判断收到的一整帧是否为目标请求的指定响应类型（严格匹配 feature + type + command）。 */
+    private fun matchesReplyType(frame: ByteArray, requestPayload: ByteArray, expectedType: Int): Boolean {
+        if (requestPayload.size < 4 || frame.size < 8) return false
+        val version = frame[1].toInt() and 0xFF
+        val flags = frame[2].toInt() and 0xFF
+        val headerLen = if (version >= 4 && (flags and FLAG_LENGTH_EXTENSION) != 0) 5 else 4
+        if (frame.size < headerLen + 4) return false
+        val vendor = ((frame[headerLen].toInt() and 0xFF) shl 8) or (frame[headerLen + 1].toInt() and 0xFF)
+        if (vendor != GaiaConstants.GAIA_VENDOR) return false
+        val reqCmdVal = ((requestPayload[2].toInt() and 0xFF) shl 8) or (requestPayload[3].toInt() and 0xFF)
+        val reqFeature = (reqCmdVal shr 9) and 0x7F
+        val reqCmd = reqCmdVal and 0x7F
+        val respCmdVal = ((frame[headerLen + 2].toInt() and 0xFF) shl 8) or (frame[headerLen + 3].toInt() and 0xFF)
+        val respFeature = (respCmdVal shr 9) and 0x7F
+        val respType = (respCmdVal shr 7) and 0x03
+        val respCmd = respCmdVal and 0x7F
+        return respFeature == reqFeature && respType == expectedType && respCmd == reqCmd
+    }
+
+    /** 判断收到的一整帧是否为目标请求的 RESPONSE（严格匹配 feature + TYPE_RESPONSE + command）。 */
+    internal fun matchesResponse(frame: ByteArray, requestPayload: ByteArray): Boolean =
+        matchesReplyType(frame, requestPayload, GaiaConstants.TYPE_RESPONSE)
+
+    /** 判断收到的一整帧是否为目标请求的 GAIA ERROR（匹配 feature + TYPE_ERROR + command）。 */
+    internal fun matchesError(frame: ByteArray, requestPayload: ByteArray): Boolean =
+        matchesReplyType(frame, requestPayload, GaiaConstants.TYPE_ERROR)
+
     /**
-     * 发一条命令并等一整帧回包（超时返回 null）。
+     * 发一条命令并等一整帧 RESPONSE 回包（超时或收到对应命令的 GAIA ERROR 返回 null）。
      *
-     * 设备会主动推事件帧（实测 `ff040001001d0a8101` 会紧跟在应答后面），
-     * 所以按命令字过滤：应答命令字 = 请求命令字 | 0x01（实测 0A05 → 0B05）。
+     * 过滤掉设备主动推的 NOTIFICATION（type=1）以及其他命令的回包，
+     * 收到对应命令的 ERROR（type=3）立即返回 null 而非等待超时。
      */
-    fun request(payload: ByteArray, timeoutMs: Int = 1500, expectCmd: Int = -1): ByteArray? {
+    fun request(payload: ByteArray, timeoutMs: Int = 1500): ByteArray? {
         val o = outs ?: return null
         val i = ins ?: return null
-        val want = if (expectCmd >= 0) expectCmd else (payload[2].toInt() and 0xFF)
         return try {
             synchronized(this) {
                 val tx = frame(payload)
@@ -128,10 +186,13 @@ object MoondropSpp {
                 while (System.currentTimeMillis() < deadline) {
                     while (true) {
                         val f = nextFrame() ?: break
-                        val cmd = f[6].toInt() and 0xFF
-                        if ((cmd and 0xFE) == (want and 0xFE)) {
+                        if (matchesResponse(f, payload)) {
                             Log.i(TAG, "rx " + hex(f))
                             return f
+                        }
+                        if (matchesError(f, payload)) {
+                            Log.w(TAG, "rx error " + hex(f))
+                            return null
                         }
                         Log.i(TAG, "event(ignored) " + hex(f))
                     }
@@ -154,17 +215,28 @@ object MoondropSpp {
     /** 读当前预设：00 1D 0A 02 */
     fun readPreset(): ByteArray? = request(byteArrayOf(0x00, 0x1D, 0x0A, 0x02))
 
+    /** 根据设备上报的预设列表计算自定义档位候选，避免覆盖已知真实预设。 */
+    internal fun customPresetCandidates(knownPresetIds: IntArray?): IntArray {
+        if (knownPresetIds != null && knownPresetIds.isNotEmpty()) {
+            if (knownPresetIds.contains(CUSTOM_PRESET_ID)) return intArrayOf(CUSTOM_PRESET_ID)
+            val list = ArrayList<Int>(3)
+            list.add(CUSTOM_PRESET_ID)
+            if (!knownPresetIds.contains(0x03)) list.add(0x03)
+            if (!knownPresetIds.contains(0xFF)) list.add(0xFF)
+            return list.toIntArray()
+        }
+        return intArrayOf(CUSTOM_PRESET_ID, 0x03, 0xFF)
+    }
+
     /**
      * 切到「自定义曲线」档位。
      *
-     * 现象依据：三个官方预设激活时，写 0A 06 的曲线会被固件忽略（听起来仍是预设）。
-     * 官方 App 应用自定义曲线时三档全部取消选中 —— 说明它先发了一条「切到自定义」的
-     * 0A 03，索引不是 0/1/2。这里按最可能的两个候选探测：3 与 0xFF。
-     *
-     * 返回实际生效的索引；两个候选都不被接受时返回 -1（调用方照常写曲线，行为与旧版一致）。
+     * 官方 PreSetType.USER 为 0x3F (63)。当设备预设列表已声明 0x3F 时仅尝试 0x3F；
+     * 仅在未声明 0x3F 且不与已有预设冲突时才尝试旧固件回退槽位（0x03 / 0xFF）。
      */
-    fun selectCustomPreset(): Int {
-        for (candidate in intArrayOf(0x03, 0xFF)) {
+    fun selectCustomPreset(knownPresetIds: IntArray? = null): Int {
+        val ids = knownPresetIds ?: readPresetIds()
+        for (candidate in customPresetCandidates(ids)) {
             request(byteArrayOf(0x00, 0x1D, 0x0A, 0x03, candidate.toByte())) ?: continue
             val now = readCurrentPreset()
             AppLog.i(TAG, "custom preset probe: sent " + candidate + ", readback " + now)
@@ -173,13 +245,13 @@ object MoondropSpp {
         return -1
     }
 
-    /** 切预设：0=流行 1=标准 2=监听 */
+    /** 切预设：0=流行 1=标准 2=监听 63(0x3F)=自定义 */
     fun setPreset(index: Int): ByteArray? =
         request(byteArrayOf(0x00, 0x1D, 0x0A, 0x03, index.toByte()))
 
     /**
-     * 读当前 EQ 曲线 —— 实测命令是 **0A 05**（探测得出，不是猜的）。
-     * 回包：FF 04 <len> 00 1D 0B 05 00 04 <len 字节曲线数据>
+     * 读当前 EQ 曲线（0A 05）。
+     * 回包：FF 04 <flags> <len> 00 1D 0B 05 <data...> [checksum]
      */
     fun readCurve(): ByteArray? {
         val r = request(byteArrayOf(0x00, 0x1D, 0x0A, 0x05)) ?: return null
@@ -189,40 +261,50 @@ object MoondropSpp {
     }
 
     /**
-     * 从回包里取业务数据：跳过 FF 04 <len:2> 00 1D <cmd> 以及可选的 2 字节子参数。
-     * 规则按实测回包的通用形态推导（长度字段即数据长度），不做型号假设。
+     * 从 GAIA v3/v4 RFCOMM 帧提取业务数据（兼容 flags 扩展长度与尾随校验和字节）。
      */
-    private fun extractData(raw: ByteArray): ByteArray? {
-        if (raw.size < 6) return null
-        // 找 00 1D 同步头
+    internal fun extractData(raw: ByteArray): ByteArray? {
+        if (raw.size < 8) return null
+        if ((raw[0].toInt() and 0xFF) == 0xFF) {
+            val version = raw[1].toInt() and 0xFF
+            val flags = raw[2].toInt() and 0xFF
+            val hasLenExt = version >= 4 && (flags and FLAG_LENGTH_EXTENSION) != 0
+            val hasChecksum = (flags and FLAG_CHECKSUM) != 0
+            val headerLen = if (hasLenExt) 5 else 4
+            if (raw.size < headerLen + 4) return null
+            val lenField = if (hasLenExt) {
+                ((raw[3].toInt() and 0xFF) shl 8) or (raw[4].toInt() and 0xFF)
+            } else {
+                raw[3].toInt() and 0xFF
+            }
+            val start = headerLen + 4
+            val endLimit = raw.size - (if (hasChecksum) 1 else 0)
+            if (start > endLimit) return null
+            val n = lenField.coerceAtMost(endLimit - start)
+            return if (n > 0) raw.copyOfRange(start, start + n) else ByteArray(0)
+        }
         var i = 0
-        while (i + 4 < raw.size && !(raw[i] == 0.toByte() && raw[i + 1] == 0x1D.toByte())) i++
-        if (i + 4 >= raw.size) return null
-        val lenField = ((raw[2].toInt() and 0xFF) shl 8) or (raw[3].toInt() and 0xFF)
-        // 实测形态：FF 04 <len> 00 1D <cmd> <data…>，data 直接从 cmd 之后开始、长度为 len
-        // （读曲线 0A05 的 data 就是 "00 04 + 37B"，写回时原样带回，不做二次拆分）
+        while (i + 4 <= raw.size && !(raw[i] == 0.toByte() && raw[i + 1] == 0x1D.toByte())) i++
+        if (i + 4 > raw.size) return null
         val start = i + 4
-        if (start >= raw.size) return null
-        val n = if (lenField in 1..(raw.size - start)) lenField else raw.size - start
-        return raw.copyOfRange(start, start + n)
+        return if (start < raw.size) raw.copyOfRange(start, raw.size) else ByteArray(0)
     }
 
-    /**
-     * 预设列表（0A 01）。
-     *
-     * 实测回包：`ff04 0007 001d 0b01 | 06 00 01 02 03 04 3f`
-     * 第一字节 = 其后字节数（含末尾那个不是 id 的尾字节），中间才是各档 id。
-     * 所以按「首字节 == size-1 时砍掉尾字节」解析，并只保留 0..31 的值当 id，
-     * 解析不出就返回 null（上层退化成只显示已知的三档），不瞎猜。
-     */
+    /** 解析预设列表载荷：[count, id0, id1, ...]，保留官方自定义档位 0x3F (63)。 */
+    internal fun parsePresetIds(d: ByteArray): IntArray? {
+        if (d.size < 2) return null
+        val count = d[0].toInt() and 0xFF
+        if (count == 0) return null
+        val avail = minOf(count, d.size - 1)
+        val ids = IntArray(avail) { d[1 + it].toInt() and 0xFF }
+        return if (ids.isEmpty()) null else ids
+    }
+
+    /** 预设列表（0A 01）：`[count, id0, id1, ..., 0x3F]` */
     fun readPresetIds(): IntArray? {
         val r = request(byteArrayOf(0x00, 0x1D, 0x0A, 0x01)) ?: return null
         val d = extractData(r) ?: return null
-        if (d.size < 3) return null
-        val n = d[0].toInt() and 0xFF
-        val body = if (n == d.size - 1) d.copyOfRange(1, d.size - 1) else d.copyOfRange(1, d.size)
-        val ids = body.map { it.toInt() and 0xFF }.filter { it in 0..31 }
-        return if (ids.isEmpty()) null else ids.toIntArray()
+        return parsePresetIds(d)
     }
 
     /** 当前预设下标（0A 02），读不到返回 -1 */
@@ -232,21 +314,34 @@ object MoondropSpp {
         return if (d.isEmpty()) -1 else d[0].toInt() and 0xFF
     }
 
+    /** 将超过 7 段的 EQ 载荷按官方 V3MusicProcessingPlugin.sendBluetrumSetGainsChunk 拆分（每包 <= 7 段）。 */
+    internal fun splitWriteChunks(params: ByteArray): List<ByteArray> {
+        val bands = MoondropEq.bandsFor(params.size)
+        if (bands == null || bands <= MAX_BANDS_PER_WRITE ||
+                (params[0].toInt() and 0xFF) != 0 || (params[1].toInt() and 0xFF) != bands - 1) {
+            return listOf(params)
+        }
+        val chunks = ArrayList<ByteArray>((bands + MAX_BANDS_PER_WRITE - 1) / MAX_BANDS_PER_WRITE)
+        var start = 0
+        while (start < bands) {
+            val count = minOf(MAX_BANDS_PER_WRITE, bands - start)
+            val end = start + count - 1
+            val chunk = ByteArray(4 + count * 7)
+            chunk[0] = start.toByte()
+            chunk[1] = end.toByte()
+            chunk[2] = params[2]
+            chunk[3] = params[3]
+            System.arraycopy(params, 4 + start * 7, chunk, 4, count * 7)
+            chunks.add(chunk)
+            start += count
+        }
+        return chunks
+    }
+
     /**
-     * 写 EQ 曲线：把参数原样下发。
+     * 写 EQ 曲线：<=7 段整包下发，>7 段按官方 Bluetrum 协议分块（每块 <=7 段）下发。
      *
-     * ⚠️ 不写死 39 字节：不同型号的频点数量/参数长度可能不同，
-     * 一律以「读回来多少就写回多少」为准，保证同一套协议的各型号都能用。
-     */
-    /**
-     * 写 EQ 曲线：把参数原样下发。
-     *
-     * ⚠️ 设备对 0A 06 **不回 ACK**（实测：写入后 2.5s 内无 0B 06 回包，
-     * 用 0A 05 回读才看到内容已经变了），所以这里只判「帧是否成功写出」，
-     * 不判回包；要确认效果用 [writeCurveVerified]。
-     *
-     * ⚠️ 不写死 39 字节：不同型号的频点数量/参数长度可能不同，
-     * 一律以「读回来多少就写回多少」为准，保证同一套协议的各型号都能用。
+     * 设备对 0A 06 不一定回 ACK，要确认效果用 [writeCurveVerified]。
      */
     fun writeCurve(params: ByteArray): Boolean {
         if (params.isEmpty()) return false
@@ -256,9 +351,11 @@ object MoondropSpp {
             return false
         }
         return try {
-            val tx = frame(byteArrayOf(0x00, 0x1D, 0x0A, 0x06) + params)
-            o.write(tx); o.flush()
-            Log.i(TAG, "tx " + hex(tx))
+            for (chunk in splitWriteChunks(params)) {
+                val tx = frame(byteArrayOf(0x00, 0x1D, 0x0A, 0x06) + chunk)
+                o.write(tx); o.flush()
+                Log.i(TAG, "tx " + hex(tx))
+            }
             true
         } catch (t: Throwable) {
             Log.w(TAG, "writeCurve fail: $t")

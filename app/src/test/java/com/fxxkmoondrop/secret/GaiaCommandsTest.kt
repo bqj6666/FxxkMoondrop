@@ -65,38 +65,74 @@ class GaiaCommandsTest {
         assertEquals(42, f[3].toInt())
     }
 
-    // ==================== 9ECA BleSourceSwitch 帧构造 ====================
+    // ==================== 9ECA BleSourceSwitch 帧构造（2.25.0c 4 字节头） ====================
 
-    /** 帧头固定：A5 01 01 + cmd + seq + len */
+    /** 帧头固定：A5 01 + msgId + len */
     @Test
     fun srcFrame_headerAndLength() {
         assertArrayEquals(
-            byteArrayOf(0xA5.toByte(), 0x01, 0x01, 0x01, 0x00, 0x00),
-            GaiaCommands.srcGetAudioSource(0)
+            byteArrayOf(0xA5.toByte(), 0x01, 0x01, 0x00),
+            GaiaCommands.srcGetAudioSource()
         )
-    }
-
-    @Test
-    fun srcPing_usesCommand127() {
         assertArrayEquals(
-            byteArrayOf(0xA5.toByte(), 0x01, 0x01, 0x7F, 0x00, 0x00),
-            GaiaCommands.srcPing(0)
+            byteArrayOf(0xA5.toByte(), 0x01, 0x00, 0x00),
+            GaiaCommands.srcGetFirmwareVersion()
+        )
+        assertArrayEquals(
+            byteArrayOf(0xA5.toByte(), 0x01, 0x04, 0x00),
+            GaiaCommands.srcPowerOff()
+        )
+        assertArrayEquals(
+            byteArrayOf(0xA5.toByte(), 0x01, 0x02, 0x01, 0x01),
+            GaiaCommands.srcSetAudioSource(BleSourceProtocol.SRC_USB_AUDIO)
+        )
+        assertArrayEquals(
+            byteArrayOf(0xA5.toByte(), 0x01, 0x06, 0x01, 0x40),
+            GaiaCommands.srcSetDeviceVolume(64)
+        )
+        assertArrayEquals(
+            byteArrayOf(0xA5.toByte(), 0x01, 0x11, 0x00),
+            GaiaCommands.srcGetEarbudColor()
+        )
+        assertArrayEquals(
+            byteArrayOf(0xA5.toByte(), 0x01, 0x13, 0x00),
+            GaiaCommands.srcGetEarbudLanguage()
+        )
+        assertArrayEquals(
+            byteArrayOf(0xA5.toByte(), 0x01, 0x15, 0x01, 0x0A),
+            GaiaCommands.srcGetEarbudSnLeft(10)
+        )
+        assertArrayEquals(
+            byteArrayOf(0xA5.toByte(), 0x01, 0x17, 0x01, 0x00),
+            GaiaCommands.srcGetEarbudSnRight(0)
         )
     }
 
-    /** payload 上限 14 字节契约 */
+    /** payload 上限 255 字节契约（2.25.0c） */
     @Test
-    fun srcCommand_rejectsPayloadOver14Bytes() {
+    fun srcCommand_rejectsPayloadOver255Bytes() {
         assertThrows(IllegalArgumentException::class.java) {
-            GaiaCommands.srcCommand(1, 0, ByteArray(15))
+            GaiaCommands.srcCommand(1, ByteArray(256))
         }
     }
 
     @Test
-    fun srcCommand_acceptsExactly14Bytes() {
-        val f = GaiaCommands.srcCommand(1, 0, ByteArray(14))
-        assertEquals(6 + 14, f.size)
-        assertEquals(14, f[5].toInt())
+    fun srcCommand_acceptsUpTo255Bytes() {
+        val f = GaiaCommands.srcCommand(1, ByteArray(255))
+        assertEquals(4 + 255, f.size)
+        assertEquals(255, f[3].toInt() and 0xFF)
+    }
+
+    /** 官方 V3PowerControlPlugin.powerOff 发送 1 字节载荷，且 ANC2_SWITCH_CONF_FIELDS 顺序匹配官方。 */
+    @Test
+    fun powerOffAndSwitchConfFields_matchOfficialApp() {
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x30, 0x01, 0x01), GaiaCommands.powerOff())
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x30, 0x01, 0x02), GaiaCommands.powerOff(2))
+        assertArrayEquals(
+            arrayOf("STATE", "ANC_ON", "ANC_OFF", "TP", "ORDER"),
+            GaiaCommands.ANC2_SWITCH_CONF_FIELDS
+        )
+        assertEquals(31, GaiaCommands.F_TOUCHV4)
     }
 
     // ==================== 能力位图解析 ====================

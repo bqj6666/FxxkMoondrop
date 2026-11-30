@@ -342,9 +342,9 @@ object AncProfileLib {
         val gainMap: IntArray = intArrayOf(2, 1, 0),
         val gainLabels: List<String> = listOf("低", "中", "高"),
         val trackingLabels: Array<String> = arrayOf("关闭追踪", "30°", "全方位"),
-        /** 增益所属 feature（默认 15 = DAC_GAIN；布丁为 0x1E）。 */
+        /** 增益所属 feature（默认 15 = DAC_GAIN）。 */
         val gainFeature: Int = 15,
-        /** 指示灯所属 feature（默认 19 = LED；布丁为 0x26）。 */
+        /** 指示灯所属 feature（默认 19 = LED）。 */
         val ledFeature: Int = 19
     )
 
@@ -355,10 +355,9 @@ object AncProfileLib {
 
         // 布丁 PUDDING (MD-TWS-056): 增益+指示灯, 无空间音频
         // GAIA V4 over RFCOMM/SPP; ANC 走 ANC_V2，档位映射见 [ANC_V2_PROFILES]（非恒等）
-        // 协议来源: https://github.com/lingbai-rong/PuddingPods
-        // 增益 0x00=低/0x01=中/0x02=高（恒等映射）; 指示灯 0x00=关/0x01=开
+        // 协议来源: 官方 App V3GainPlugin(feature=15) / V3LedPlugin(feature=19) + DeviceV3.dart
+        // 增益 0x00=高/0x01=中/0x02=低（与官方 App 全部 GAIA V3 设备一致）; 指示灯 0x00=关/0x01=开
         DcProfile("PUDDING", hasSpatial = false, hasGain = true, hasLed = true, gainCount = 3, gainMap = intArrayOf(2, 1, 0), gainLabels = listOf("低", "中", "高"),
-                gainFeature = 0x1E, ledFeature = 0x26,
         trackingLabels = arrayOf("关闭追踪", "30°", "全方位")),
 
         // 太空漫游2 / Space Travel 2 (BT8932F, 中科蓝讯): 无空间音频, 三档增益
@@ -368,17 +367,17 @@ object AncProfileLib {
         trackingLabels = arrayOf("关闭追踪", "30°", "全方位")),
 
         // 猫饼 Nekocake (9ECA 蓝讯系): 【预置，待实测】空间音频=否, 三档增益, 无 LED
-        // 与 SPACE TRAVEL 2 同为 9ECA0000 BleSourceSwitch 蓝讯主控, 增益恒等 0/1/2 = 低/中/高
-        DcProfile("NEKOCAKE", hasSpatial = false, hasGain = true, hasLed = false, gainCount = 3, gainMap = intArrayOf(0, 1, 2), gainLabels = listOf("低", "中", "高"),
+        // 官方 DeviceV3.dart 全部 GAIA V3 设备统一 0=高/1=中/2=低，gainMap[低,中,高]=[2,1,0]
+        DcProfile("NEKOCAKE", hasSpatial = false, hasGain = true, hasLed = false, gainCount = 3, gainMap = intArrayOf(2, 1, 0), gainLabels = listOf("低", "中", "高"),
         trackingLabels = arrayOf("关闭追踪", "30°", "全方位")),
 
         // 音乐胶囊 Pill (9ECA 蓝讯系): 【预置，待实测】空间音频=否, 三档增益, 无 LED
-        DcProfile("PILL", hasSpatial = false, hasGain = true, hasLed = false, gainCount = 3, gainMap = intArrayOf(0, 1, 2), gainLabels = listOf("低", "中", "高"),
+        DcProfile("PILL", hasSpatial = false, hasGain = true, hasLed = false, gainCount = 3, gainMap = intArrayOf(2, 1, 0), gainLabels = listOf("低", "中", "高"),
         trackingLabels = arrayOf("关闭追踪", "30°", "全方位")),
 
         // 猫咖 MOCA (独立新品, 2026-08-31 真机日志+用户确认): 无空间音频, 三档增益, 有 LED, 支持抗风噪
-        // DcProfile 暂无入耳检测字段(架构不支持, 未实现); gainMap 恒等 0/1/2 = 低/中/高 【预置，待实测】
-        DcProfile("MOCA", hasSpatial = false, hasGain = true, hasLed = true, gainCount = 3, gainMap = intArrayOf(0, 1, 2), gainLabels = listOf("低", "中", "高"),
+        // DcProfile 暂无入耳检测字段(架构不支持, 未实现); gainMap 对齐官方 DeviceV3.dart [2,1,0]
+        DcProfile("MOCA", hasSpatial = false, hasGain = true, hasLed = true, gainCount = 3, gainMap = intArrayOf(2, 1, 0), gainLabels = listOf("低", "中", "高"),
         trackingLabels = arrayOf("关闭追踪", "30°", "全方位")),
     )
 
