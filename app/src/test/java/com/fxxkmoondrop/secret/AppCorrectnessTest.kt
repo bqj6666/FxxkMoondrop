@@ -59,4 +59,30 @@ class AppCorrectnessTest {
         DeviceControlBridge.onGainResult(-1)
         assertEquals(-1, DeviceControlBridge.getGainLevel())
     }
+
+    @Test fun ldacStateUpdatesAndResetsCleanly() {
+        assertFalse(DeviceControlBridge.isLdacKnown())
+        assertFalse(DeviceControlBridge.isLdacOn())
+        assertEquals(-1, DeviceControlBridge.getLdacState())
+
+        DeviceControlBridge.onLdacResult(1)
+        assertTrue(DeviceControlBridge.isLdacKnown())
+        assertTrue(DeviceControlBridge.isLdacOn())
+        assertEquals(1, DeviceControlBridge.getLdacState())
+
+        DeviceControlBridge.onLdacResult(0)
+        assertTrue(DeviceControlBridge.isLdacKnown())
+        assertFalse(DeviceControlBridge.isLdacOn())
+        assertEquals(0, DeviceControlBridge.getLdacState())
+
+        DeviceControlBridge.onLdacResult(2)
+        assertFalse(DeviceControlBridge.isLdacKnown())
+        assertEquals(-1, DeviceControlBridge.getLdacState())
+
+        CodecState.onResponse(GaiaCommands.C_CODEC_GET_LDAC_STATE, byteArrayOf(1))
+        DeviceControlBridge.onLdacResult(1)
+        DeviceControlBridge.reset()
+        assertFalse(DeviceControlBridge.isLdacKnown())
+        assertFalse(CodecState.isKnown(CodecState.LDAC))
+    }
 }

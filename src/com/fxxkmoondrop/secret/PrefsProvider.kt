@@ -141,6 +141,13 @@ class PrefsProvider : ContentProvider() {
                     val state = uri.getQueryParameter("state")?.toIntOrNull() ?: -1
                     DeviceControlBridge.setLed(state)
                 }
+                "set_ldac" -> {
+                    val enabled = uri.getQueryParameter("enabled")?.toBooleanStrictOrNull()
+                    val generation = uri.getQueryParameter("generation")?.toLongOrNull()
+                    if (enabled != null && generation != null) {
+                        DeviceControlBridge.setLdacEnabled(enabled, generation)
+                    }
+                }
             }
         } catch (th: Throwable) { Log.e("PrefsProvider", "dc_cmd err", th) }
         val c = MatrixCursor(arrayOf("_key", "_value"))
@@ -149,6 +156,9 @@ class PrefsProvider : ContentProvider() {
         c.addRow(arrayOf<Any>("headTracking", DeviceControlBridge.spatialUiMode()))
         c.addRow(arrayOf<Any>("gain", DeviceControlBridge.getGainLevel()))
         c.addRow(arrayOf<Any>("led", DeviceControlBridge.getLedState()))
+        c.addRow(arrayOf<Any>("ldac", DeviceControlBridge.getLdacState()))
+        c.addRow(arrayOf<Any>("ldacPending", if (DeviceControlBridge.isLdacPending()) 1 else 0))
+        c.addRow(arrayOf<Any>("generation", g.getConnectionGeneration()))
         c.addRow(arrayOf<Any>("connected", if (g.isConnected()) 1 else 0))
         // 第 2 项：GAIA 就绪（服务发现完成，命令真的发得出去）。面板可交互判据用它。
         c.addRow(arrayOf<Any>("gaia", if (g.isGaiaReady()) 1 else 0))

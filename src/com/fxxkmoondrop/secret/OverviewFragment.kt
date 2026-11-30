@@ -90,6 +90,7 @@ class OverviewFragment : Fragment() {
     /** 3.0.5: 自适应(4) 列。只有设备能力确证支持时显示（与设备详情页同规则）。 */
     private var ancAdaptCol: View? = null
     private var dcSwitchSyncing = false
+    private var ldacDialog: Dialog? = null
     @Volatile private var lastRefreshAncMs = 0L  // alpha2.28: refreshAnc 节流 // alpha2.26.2: 抗风按钮列（用户可选隐藏）
     private var ancMode = -1
     private var dcControlCard: LinearLayout? = null  // alpha2.31
@@ -561,6 +562,31 @@ class OverviewFragment : Fragment() {
         }
         dcCard.addView(dcLedRow, LinearLayout.LayoutParams(-1, -2))
 
+        // LDAC 开关行（GAIA feature 0x10 GET/SET_LDAC_STATE，仅在耳机回应 GET_LDAC_STATE 后显示）
+        val dcLdacSpacer = spacer(dp(8))
+        dcLdacSpacer.tag = "dc_ldac_spacer"
+        dcCard.addView(dcLdacSpacer)
+        val dcLdacRow = LinearLayout(requireContext())
+        dcLdacRow.orientation = LinearLayout.HORIZONTAL
+        dcLdacRow.gravity = Gravity.CENTER_VERTICAL
+        dcLdacRow.tag = "dc_ldac_row"
+        val ldacLabel = TextView(requireContext())
+        ldacLabel.text = Lang.t("LDAC 高清音频", "LDAC Audio")
+        ldacLabel.textSize = 12f
+        ldacLabel.setTextColor(onContainerColor)
+        dcLdacRow.addView(ldacLabel, LinearLayout.LayoutParams(-2, -2))
+        dcLdacRow.addView(View(requireContext()), LinearLayout.LayoutParams(0, 1, 1f))
+        val ldacSwitch = com.google.android.material.materialswitch.MaterialSwitch(requireContext())
+        ldacSwitch.tag = "dc_ldac_switch"
+        M3Ui.standardSwitch(ldacSwitch, pal0)
+        ldacSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (!dcSwitchSyncing) {
+                confirmLdacToggle(isChecked)
+            }
+        }
+        dcLdacRow.addView(ldacSwitch, LinearLayout.LayoutParams(-2, -2))
+        dcCard.addView(dcLdacRow, LinearLayout.LayoutParams(-1, -2))
+
         root.addView(M3Ui.wrapInCard(requireContext(), ThemeUtil.Palette(requireContext()), dcCard), lp(false))
         dcControlCard = dcCard
         root.addView(spacer(dp(8)))
@@ -695,12 +721,18 @@ class OverviewFragment : Fragment() {
         val sMode = DeviceControlBridge.spatialUiMode()
         val gLevel = DeviceControlBridge.getGainLevel()
         val ledOn = DeviceControlBridge.getLedState() == 1
+        val hasLdac = DeviceControlBridge.isLdacKnown()
+        val ldacOn = DeviceControlBridge.isLdacOn()
+        val gaiaReady = try { gaia.isGaiaReady() } catch (_: Exception) { false }
+        if (!connected || !gaiaReady || !hasLdac) ldacDialog?.dismiss()
         val greyColor = onVariantColor
 
         val spatialRow = card.findViewWithTag<LinearLayout>("dc_spatial_row")
         val trackingRow = card.findViewWithTag<LinearLayout>("dc_tracking_row")
         val gainRow = card.findViewWithTag<LinearLayout>("dc_gain_row")
         val ledRow = card.findViewWithTag<LinearLayout>("dc_led_row")
+        val ldacSpacer = card.findViewWithTag<View>("dc_ldac_spacer")
+        val ldacRow = card.findViewWithTag<LinearLayout>("dc_ldac_row")
         spatialRow?.visibility = if (connected && profile.hasSpatial) View.VISIBLE else View.GONE
         trackingRow?.visibility = if (connected && profile.hasSpatial) View.VISIBLE else View.GONE
         val hasGain = profile.hasGain && (0 until DeviceControlBridge.gainCount()).any {
@@ -708,9 +740,11 @@ class OverviewFragment : Fragment() {
         }
         gainRow?.visibility = if (connected && hasGain) View.VISIBLE else View.GONE
         ledRow?.visibility = if (connected && profile.hasLed) View.VISIBLE else View.GONE
+        ldacRow?.visibility = if (connected && hasLdac) View.VISIBLE else View.GONE
+        ldacSpacer?.visibility = if (connected && hasLdac && (profile.hasSpatial || hasGain || profile.hasLed)) View.VISIBLE else View.GONE
 
         // alpha2.38.8: 未连接或无 DC 功能时隐藏整个卡片，避免空背景残留
-        val anyDcVisible = connected && (profile.hasSpatial || hasGain || profile.hasLed)
+        val anyDcVisible = connected && (profile.hasSpatial || hasGain || profile.hasLed || hasLdac)
         card.visibility = if (anyDcVisible) View.VISIBLE else View.GONE
 
         val spSwitch = card.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("dc_spatial_switch")
@@ -718,8 +752,7 @@ class OverviewFragment : Fragment() {
             sw.isEnabled = connected
             if (sw.isChecked != spatialOn) {
                 dcSwitchSyncing = true
-                sw.isChecked = spatialOn
-                dcSwitchSyncing = false
+                try { sw.isChecked = spatialOn } finally { dcSwitchSyncing = false }
                 sw.setOnCheckedChangeListener { _, isChecked ->
                     if (!dcSwitchSyncing) {
                         DeviceControlBridge.setSpatialEnabled(isChecked)
@@ -729,10 +762,19 @@ class OverviewFragment : Fragment() {
             }
         }
 
+        val ldacSwitch = card.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("dc_ldac_switch")
+        ldacSwitch?.let { sw ->
+            sw.isEnabled = connected && gaiaReady && hasLdac && !DeviceControlBridge.isLdacPending()
+            if (sw.isChecked != ldacOn) {
+                dcSwitchSyncing = true
+                try { sw.isChecked = ldacOn } finally { dcSwitchSyncing = false }
+            }
+        }
+
         if (card.childCount >= 7) {
-            card.getChildAt(1)?.visibility = if (connected) View.VISIBLE else View.GONE
-            card.getChildAt(3)?.visibility = if (connected) View.VISIBLE else View.GONE
-            card.getChildAt(5)?.visibility = if (connected) View.VISIBLE else View.GONE
+            card.getChildAt(1)?.visibility = if (connected && profile.hasSpatial) View.VISIBLE else View.GONE
+            card.getChildAt(3)?.visibility = if (connected && profile.hasSpatial && hasGain) View.VISIBLE else View.GONE
+            card.getChildAt(5)?.visibility = if (connected && (profile.hasSpatial || hasGain) && profile.hasLed) View.VISIBLE else View.GONE
         }
 
         for (i in 0 until card.childCount) {
@@ -1201,6 +1243,7 @@ class OverviewFragment : Fragment() {
     }
 
     override fun onStop() {
+        ldacDialog?.dismiss()
         super.onStop()
         GaiaBleClient.instance?.releaseCallback(gaiaUiCallback)
         try {
@@ -1216,6 +1259,7 @@ class OverviewFragment : Fragment() {
     private fun runRoot(cmd: String): String? = RootShell.exec(cmd)
 
     override fun onDestroyView() {
+        ldacDialog?.dismiss()
         viewHandler.removeCallbacksAndMessages(null)
         autoRefreshHandler.removeCallbacks(autoRefreshRunnable)
         refreshBtn?.removeCallbacks(hideRefreshBar)
@@ -1406,6 +1450,7 @@ class OverviewFragment : Fragment() {
         if (conn) {
             AncBridge.fetchAncMode()
             if (!skipBattery) gaia.fetchBatteryLevels()
+            try { DeviceControlBridge.fetchAll() } catch (_: Exception) { }
         } else {
             val mac = HeadsetGate.getConnectedMac(requireContext())
             if (mac != null) {
@@ -1796,6 +1841,35 @@ class OverviewFragment : Fragment() {
         b.setTextColor(color)
         b.setOnClickListener(onClick)
         return b
+    }
+
+    /** 切换 LDAC 前弹出确认框：与官方 Moondrop Link 一致，提示耳机将重启并自动重连。 */
+    private fun confirmLdacToggle(targetEnabled: Boolean) {
+        refreshDcHighlight()
+        val ctx = context ?: return
+        val gaia = GaiaBleClient.getInstance()
+        if (!isResumed || view == null || ldacDialog != null || !gaia.isGaiaReady() ||
+                !DeviceControlBridge.isLdacKnown() || DeviceControlBridge.isLdacPending()) return
+        val generation = gaia.getConnectionGeneration()
+        val dialog = MaterialAlertDialogBuilder(ctx)
+                .setTitle(if (targetEnabled) Lang.t("开启 LDAC", "Enable LDAC")
+                        else Lang.t("关闭 LDAC", "Disable LDAC"))
+                .setMessage(Lang.t(
+                        "切换 LDAC 与非 LDAC 音频会重启耳机并自动重连。确认继续？",
+                        "Switching between LDAC and non-LDAC audio restarts and reconnects the earbuds. Continue?"))
+                .setPositiveButton(Lang.t("确认", "Confirm")) { _, _ ->
+                    if (isResumed && view != null) {
+                        DeviceControlBridge.setLdacEnabled(targetEnabled, generation)
+                    }
+                }
+                .setNegativeButton(Lang.t("取消", "Cancel"), null)
+                .create()
+        ldacDialog = dialog
+        dialog.setOnDismissListener {
+            ldacDialog = null
+            if (view != null) refreshDcHighlight()
+        }
+        dialog.show()
     }
 
     /** 3.3.0: M3 官方 MaterialAlertDialogBuilder（标题/正文/按钮交给官方组件）。 */

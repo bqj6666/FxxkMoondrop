@@ -28,7 +28,11 @@ class GaiaPacketHandler(
     private val ancMapProvider: () -> IntArray,
     private val ancGetMapProvider: () -> IntArray?,
     private val batteryBroadcastSender: (Int, Int) -> Unit,
-    private val deviceControlCallbackProvider: () -> GaiaBleClient.DeviceControlCallback?
+    private val deviceControlCallbackProvider: () -> GaiaBleClient.DeviceControlCallback?,
+    private val onLdacResult: (Int) -> Unit = { state ->
+        deviceControlCallbackProvider()?.let { cb -> handler.post { cb.onLdacResult(state) } }
+    },
+    private val onLdacSetAck: () -> Unit = {}
 ) {
     companion object {
         private const val TAG = "GaiaPacketHandler"
@@ -68,8 +72,25 @@ class GaiaPacketHandler(
                         " len=" + payload.size + " hex=" +
                         payload.joinToString(" ") { "%02X".format(it) })
                 probe.handleFeatureResponse(payload, command)
-            } else if (feature == GaiaCommands.F_CODEC) {
-                CodecState.onResponse(command, payload)
+            } else if (feature == GaiaConstants.FEATURE_CODEC_TYPE) {
+                when (command) {
+                    GaiaConstants.CMD_CODEC_GET_LC3_STATE,
+                    GaiaConstants.CMD_CODEC_GET_LDAC_STATE,
+                    GaiaConstants.CMD_CODEC_GET_LHDC_STATE -> {
+                        val codec = CodecState.onResponse(command, payload)
+                        if (codec >= 0) {
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_CODEC_TYPE)
+                            if (codec == CodecState.LDAC) {
+                                val state = if (CodecState.isOn(CodecState.LDAC)) 1 else 0
+                                onLdacResult(state)
+                            }
+                        }
+                    }
+                    GaiaConstants.CMD_CODEC_SET_LDAC_STATE -> {
+                        Log.d(TAG, "LDAC SET ACK")
+                        onLdacSetAck()
+                    }
+                }
             } else if (feature == GaiaConstants.FEATURE_BASIC &&
                     (command == GaiaConstants.CMD_GET_VARIANT || command == GaiaConstants.CMD_GET_APP_VERSION ||
                             command == GaiaConstants.CMD_GET_GAIA_VERSION)) {

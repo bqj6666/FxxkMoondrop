@@ -56,10 +56,18 @@ object GaiaConstants {
 
     // alpha2.31: 扩展功能 feature & command IDs
     const val FEATURE_DAC_GAIN = 0x0F          // 15
+    const val FEATURE_CODEC_TYPE = 0x10        // 16 (QTILFeature.CODEC_TYPE)
     const val FEATURE_SPATIAL_AUDIO = 0x12     // 18
     const val FEATURE_LED = 0x13               // 19
     const val CMD_DAC_GET_GAIN = 0x01
     const val CMD_DAC_SET_GAIN = 0x02
+    // V3CodecPlugin$COMMANDS: GET=1/2/5, SET=3/4/6
+    const val CMD_CODEC_GET_LC3_STATE = 0x01
+    const val CMD_CODEC_GET_LDAC_STATE = 0x02
+    const val CMD_CODEC_SET_LC3_STATE = 0x03
+    const val CMD_CODEC_SET_LDAC_STATE = 0x04
+    const val CMD_CODEC_GET_LHDC_STATE = 0x05
+    const val CMD_CODEC_SET_LHDC_STATE = 0x06
     const val CMD_SPATIAL_GET_STATE = 0x01
     const val CMD_SPATIAL_SET_STATE = 0x02
     const val CMD_SPATIAL_GET_HEAD_TRACKING = 0x03

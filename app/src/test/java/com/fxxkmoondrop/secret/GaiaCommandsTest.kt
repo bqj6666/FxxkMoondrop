@@ -267,4 +267,29 @@ class GaiaCommandsTest {
         assertEquals(-1, GaiaCommands.ancDevFromUi(GaiaCommands.ANC_PATH_UNKNOWN, 1))
         assertEquals(-1, GaiaCommands.ancUiFromDev(GaiaCommands.ANC_PATH_UNKNOWN, 1))
     }
+
+    // ==================== Codec (feature 0x10, V3CodecPlugin$COMMANDS) ====================
+
+    /** Official Moondrop Link V3CodecPlugin: GET=1/2/5 (no payload), SET=3/4/6 (1-byte 0/1). */
+    @Test
+    fun codecPackets_matchOfficialV3CodecPlugin() {
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x20, 0x01), GaiaCommands.codecGetLc3())
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x20, 0x01), GaiaCommands.codecGet(GaiaCommands.CODEC_LC3))
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x20, 0x02), GaiaCommands.codecGetLdac())
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x20, 0x02), GaiaCommands.codecGet(GaiaCommands.CODEC_LDAC))
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x20, 0x05), GaiaCommands.codecGetLhdc())
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x20, 0x05), GaiaCommands.codecGet(GaiaCommands.CODEC_LHDC))
+
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x20, 0x03, 0x01), GaiaCommands.codecSetLc3(1))
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x20, 0x03, 0x00), GaiaCommands.codecSet(GaiaCommands.CODEC_LC3, false))
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x20, 0x04, 0x01), GaiaCommands.codecSetLdac(1))
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x20, 0x04, 0x01), GaiaCommands.codecSet(GaiaCommands.CODEC_LDAC, true))
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x20, 0x04, 0x00), GaiaCommands.codecSetLdac(0))
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x20, 0x04, 0x00), GaiaCommands.codecSet(GaiaCommands.CODEC_LDAC, false))
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x20, 0x06, 0x01), GaiaCommands.codecSetLhdc(1))
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x20, 0x06, 0x00), GaiaCommands.codecSet(GaiaCommands.CODEC_LHDC, false))
+
+        assertThrows(IllegalArgumentException::class.java) { GaiaCommands.codecGet(99) }
+        assertThrows(IllegalArgumentException::class.java) { GaiaCommands.codecSet(99, true) }
+    }
 }

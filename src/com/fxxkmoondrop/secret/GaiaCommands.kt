@@ -627,20 +627,45 @@ object GaiaCommands {
         return p.size % 4 != 0
     }
 
-    // ── Codec 设置（feature 0x10，反编译官方 App 得到：3=LC3 / 4=LDAC / 6=LHDC）──
-    const val F_CODEC = 0x10
-    const val CODEC_LC3 = 3
-    const val CODEC_LDAC = 4
-    const val CODEC_LHDC = 6
+    // ── Codec 设置（feature 0x10，反编译官方 V3CodecPlugin$COMMANDS：GET=1/2/5, SET=3/4/6）──
+    const val F_CODEC = F_CODEC_TYPE
+    const val CODEC_LC3 = C_CODEC_SET_LC3_STATE
+    const val CODEC_LDAC = C_CODEC_SET_LDAC_STATE
+    const val CODEC_LHDC = C_CODEC_SET_LHDC_STATE
 
-    /** 设置某个 codec 开关：载荷单字节，1=开 0=关。 */
+    /** Map a codec identifier (or its GET/SET command) to the V3CodecPlugin GET command ID. */
     @JvmStatic
-    fun codecSet(codec: Int, on: Boolean): ByteArray =
-            v3Packet(F_CODEC, codec, byteArrayOf(if (on) 1 else 0))
+    fun codecGetCommand(codec: Int): Int = when (codec) {
+        CODEC_LC3, C_CODEC_GET_LC3_STATE -> C_CODEC_GET_LC3_STATE
+        CODEC_LDAC, C_CODEC_GET_LDAC_STATE -> C_CODEC_GET_LDAC_STATE
+        CODEC_LHDC, C_CODEC_GET_LHDC_STATE -> C_CODEC_GET_LHDC_STATE
+        else -> -1
+    }
 
-    /** 读某个 codec 当前状态：同一 command 号，无载荷。 */
+    /** Map a codec identifier (or its GET/SET command) to the V3CodecPlugin SET command ID. */
     @JvmStatic
-    fun codecGet(codec: Int): ByteArray = v3Packet(F_CODEC, codec, null)
+    fun codecSetCommand(codec: Int): Int = when (codec) {
+        CODEC_LC3, C_CODEC_GET_LC3_STATE -> C_CODEC_SET_LC3_STATE
+        CODEC_LDAC, C_CODEC_GET_LDAC_STATE -> C_CODEC_SET_LDAC_STATE
+        CODEC_LHDC, C_CODEC_GET_LHDC_STATE -> C_CODEC_SET_LHDC_STATE
+        else -> -1
+    }
+
+    /** 设置某个 codec 开关：SET 命令（3=LC3 / 4=LDAC / 6=LHDC），载荷单字节 1=开 0=关。 */
+    @JvmStatic
+    fun codecSet(codec: Int, on: Boolean): ByteArray {
+        val cmd = codecSetCommand(codec)
+        require(cmd >= 0) { "Unknown codec: $codec" }
+        return v3Packet(F_CODEC, cmd, byteArrayOf(if (on) 1 else 0))
+    }
+
+    /** 读某个 codec 当前状态：GET 命令（1=LC3 / 2=LDAC / 5=LHDC），无载荷。 */
+    @JvmStatic
+    fun codecGet(codec: Int): ByteArray {
+        val cmd = codecGetCommand(codec)
+        require(cmd >= 0) { "Unknown codec: $codec" }
+        return v3Packet(F_CODEC, cmd, null)
+    }
 
     /** 由能力集合推导 ANC 路径（优先级：AudioCuration > ANC V2 > ANC V1 > 未知） */
     @JvmStatic
