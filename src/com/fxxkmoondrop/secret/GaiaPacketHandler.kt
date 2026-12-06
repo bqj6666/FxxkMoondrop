@@ -32,7 +32,8 @@ class GaiaPacketHandler(
     private val onLdacResult: (Int) -> Unit = { state ->
         deviceControlCallbackProvider()?.let { cb -> handler.post { cb.onLdacResult(state) } }
     },
-    private val onLdacSetAck: () -> Unit = {}
+    private val onLdacSetAck: () -> Unit = {},
+    private val onSupportedBatteries: (IntArray) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "GaiaPacketHandler"
@@ -59,11 +60,21 @@ class GaiaPacketHandler(
                     " type=" + type + " cmd=0x" + Integer.toHexString(command) +
                     " " + payload.contentToString())
 
-            val modeNotification = type == GaiaConstants.TYPE_NOTIFICATION && command == 0x01 &&
-                    (feature == GaiaConstants.FEATURE_ANC_V2 || feature == GaiaConstants.F_AUDIO_CURATION)
-            if (type != GaiaConstants.TYPE_RESPONSE && !modeNotification) return
+            val modeNotification = type == GaiaConstants.TYPE_NOTIFICATION &&
+                    ((feature == GaiaConstants.FEATURE_ANC_V2 && command == 0x01) ||
+                            (feature == GaiaConstants.F_AUDIO_CURATION && command == 0x01))
+            val toggleConfigurationNotification = type == GaiaConstants.TYPE_NOTIFICATION &&
+                    feature == GaiaConstants.F_AUDIO_CURATION && command == 0x03
+            val batteryNotification = type == GaiaConstants.TYPE_NOTIFICATION &&
+                    feature == GaiaConstants.FEATURE_BATTERY &&
+                    (command == GaiaConstants.CMD_GET_SUPPORTED_BATTERIES ||
+                            command == GaiaConstants.CMD_GET_BATTERY_LEVELS)
+            if (type != GaiaConstants.TYPE_RESPONSE && !modeNotification &&
+                    !toggleConfigurationNotification && !batteryNotification) return
 
-            if (feature == GaiaConstants.FEATURE_BATTERY && command == GaiaConstants.CMD_GET_BATTERY_LEVELS) {
+            if (feature == GaiaConstants.FEATURE_BATTERY && command == GaiaConstants.CMD_GET_SUPPORTED_BATTERIES) {
+                parseSupportedBatteries(payload)
+            } else if (feature == GaiaConstants.FEATURE_BATTERY && command == GaiaConstants.CMD_GET_BATTERY_LEVELS) {
                 parseBatteryLevels(payload)
             } else if (feature == GaiaConstants.FEATURE_BASIC &&
                     (command == GaiaConstants.CMD_GET_SUPPORTED_FEATURES ||
@@ -105,9 +116,9 @@ class GaiaPacketHandler(
             } else if ((feature == GaiaConstants.FEATURE_ANC_V2 || feature == GaiaConstants.F_AUDIO_CURATION) &&
                     (command == GaiaConstants.CMD_GET_CURRENT_MODE || command == GaiaConstants.CMD_SET_CURRENT_MODE ||
                             command == GaiaConstants.CMD_AC_GET_SWITCH_CONF || command == GaiaConstants.CMD_AC_SET_SWITCH_CONF ||
-                            modeNotification)) {
+                            modeNotification || toggleConfigurationNotification)) {
                 val switchConfig = command == GaiaConstants.CMD_AC_GET_SWITCH_CONF ||
-                        command == GaiaConstants.CMD_AC_SET_SWITCH_CONF
+                        command == GaiaConstants.CMD_AC_SET_SWITCH_CONF || toggleConfigurationNotification
                 if (payload.isEmpty()) return
                 if (!switchConfig) {
                     if ((payload[0].toInt() and 0xFF) !in 0..5) return
@@ -119,8 +130,7 @@ class GaiaPacketHandler(
                 // A response to command 1 is not a MODE_CHANGE notification.
                 probe.handleAncProbeResponse(feature, command)
 
-                // cmd=41/42 返回的是 settledActions 字节流，与 cmd=3 的 Mode 单字节语义不同。
-                // 仅记录原始字节做证据，不调用 parseAncMode（避免用 V1 映射误判降噪状态）。
+                // Switch and toggle configurations describe actions, not the current ANC mode.
                 if (switchConfig) {
                     Log.d(TAG, "ANC switch conf RX cmd=0x" + Integer.toHexString(command) +
                             " payload=" + payload.contentToString() + " hex=" + AppLog.hex(payload))
@@ -206,46 +216,63 @@ class GaiaPacketHandler(
         }
     }
 
-    /** 解析 Moondrop 私有协议响应帧：[0xA5][0x01][frameType][msgId][seq][len][payload] */
+    /** 解析 Moondrop 私有协议帧（2.25.0c）：[0xA5][0x01][msgId][len][payload] */
     fun handleSrcPacket(value: ByteArray) {
         try {
             AppLog.d(TAG, "SRC RX " + AppLog.hex(value))
-            if ((value[0].toInt() and 0xFF) != 0xA5 || (value[1].toInt() and 0xFF) != 0x01) return
-            val frameType = value[2].toInt() and 0xFF
-            val msgId = value[3].toInt() and 0xFF
-            val seq = value[4].toInt() and 0xFF
-            val len = value[5].toInt() and 0xFF
-            val payload = if (value.size > 6)
-                value.copyOfRange(6, Math.min(value.size, 6 + len)) else ByteArray(0)
-            Log.d(TAG, "SRC RX type=" + frameType + " msg=0x" + Integer.toHexString(msgId) +
-                    " seq=" + seq + " " + payload.contentToString())
+            if (!BleSourceProtocol.isFrame(value)) return
+            val msgId = value[2].toInt() and 0xFF
+            val len = value[3].toInt() and 0xFF
+            val payload = if (len > 0) value.copyOfRange(4, 4 + len) else ByteArray(0)
+            Log.d(TAG, "SRC RX msg=0x" + Integer.toHexString(msgId) + " " + payload.contentToString())
         } catch (e: Exception) {
             Log.e(TAG, "src packet error", e)
         }
+    }
+
+    private fun parseSupportedBatteries(payload: ByteArray) {
+        if (payload.isEmpty()) return
+        val ids = LinkedHashSet<Int>()
+        for (b in payload) {
+            val id = b.toInt() and 0xFF
+            if (id in GaiaConstants.BATTERY_SINGLE..GaiaConstants.BATTERY_CASE) ids.add(id)
+        }
+        if (ids.isEmpty()) return
+        probe.onFeatureResponseSeen(GaiaConstants.FEATURE_BATTERY)
+        val arr = ids.toIntArray()
+        Log.d(TAG, "supported batteries=" + arr.contentToString())
+        onSupportedBatteries(arr)
     }
 
     private fun parseBatteryLevels(payload: ByteArray) {
         if (payload.size < 2 || payload.size % 2 != 0) return
         var leftLevel = -1
         var rightLevel = -1
+        var validAny = false
         var i = 0
         while (i + 1 < payload.size) {
             val id = payload[i].toInt() and 0xFF
             val level = payload[i + 1].toInt() and 0xFF
             Log.d(TAG, "battery id=" + id + " level=" + level)
-            when (id) {
-                1 -> leftLevel = level
-                2 -> rightLevel = level
-            }
-            callbackProvider()?.let { cb ->
-                handler.post { cb.onBatteryLevel(id, level) }
+            if (level in 0..100) {
+                validAny = true
+                when (id) {
+                    GaiaConstants.BATTERY_LEFT -> leftLevel = level
+                    GaiaConstants.BATTERY_RIGHT -> rightLevel = level
+                }
+                callbackProvider()?.let { cb ->
+                    handler.post { cb.onBatteryLevel(id, level) }
+                }
             }
             i += 2
         }
+        if (validAny) probe.onFeatureResponseSeen(GaiaConstants.FEATURE_BATTERY)
         // alpha2.31: 缺失组件保留旧值，避免电量显示跳动
-        try {
-            batteryBroadcastSender(leftLevel, rightLevel)
-        } catch (_: Throwable) { }
+        if (leftLevel >= 0 || rightLevel >= 0) {
+            try {
+                batteryBroadcastSender(leftLevel, rightLevel)
+            } catch (_: Throwable) { }
+        }
     }
 
     private fun parseAncMode(payload: ByteArray) {
@@ -266,14 +293,14 @@ class GaiaPacketHandler(
             }
         }
     }
-    /** 增益 feature：默认 15，部分型号（布丁）为 0x1E —— 以型号档案为准。 */
+    /** 增益 feature（默认 15 = FEATURE_DAC_GAIN，以型号档案为准）。 */
     private fun isGainFeature(feature: Int): Boolean {
         if (feature == GaiaConstants.FEATURE_DAC_GAIN) return true
         val name = runCatching { GaiaBleClient.getInstance().getConnectedDeviceName() }.getOrNull()
         return feature == AncProfileLib.gainFeatureFor(name)
     }
 
-    /** 指示灯 feature：默认 19，部分型号（布丁）为 0x26。 */
+    /** 指示灯 feature（默认 19 = FEATURE_LED，以型号档案为准）。 */
     private fun isLedFeature(feature: Int): Boolean {
         if (feature == GaiaConstants.FEATURE_LED) return true
         val name = runCatching { GaiaBleClient.getInstance().getConnectedDeviceName() }.getOrNull()

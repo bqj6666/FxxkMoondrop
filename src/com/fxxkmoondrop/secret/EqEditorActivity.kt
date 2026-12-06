@@ -454,11 +454,12 @@ class EqEditorActivity : BaseActivity() {
         }
     }
 
-    /** 设备只回下标不回名字：0/1/2 是我们实测过的三档，其余只标编号，避免给错名字 */
+    /** 设备只回下标不回名字：0/1/2 是实测预设，0x3F(63) 是官方自定义槽位，其余只标编号 */
     private fun presetLabel(id: Int): String = when (id) {
         0 -> Lang.t("流行", "Pop")
         1 -> Lang.t("标准", "Standard")
         2 -> Lang.t("监听", "Monitor")
+        MoondropSpp.CUSTOM_PRESET_ID -> Lang.t("自定义", "Custom")
         else -> Lang.t("预设 ", "Preset ") + (id + 1)
     }
 
@@ -627,7 +628,7 @@ class EqEditorActivity : BaseActivity() {
                 return@Thread
             }
             // 预设档位激活时固件会忽略写曲线 —— 先切到自定义档（探测式，失败则按旧行为继续）
-            MoondropSpp.selectCustomPreset()
+            MoondropSpp.selectCustomPreset(presetIds.takeIf { it.isNotEmpty() })
             val ok = MoondropSpp.writeCurve(raw)
             ui.post {
                 busy = false
@@ -636,9 +637,10 @@ class EqEditorActivity : BaseActivity() {
                 if (!ok) {
                     showError(Lang.t("写入失败（链路断开？）", "Write failed"))
                 } else {
-                    // 与官方一致：写入自定义曲线后，三档预设全部取消选中
+                    // 写入自定义曲线后高亮自定义槽位（0x3F），无此槽位则取消预设选中
                     customCurveApplied = true
-                    currentPreset = -1
+                    currentPreset = if (presetIds.contains(MoondropSpp.CUSTOM_PRESET_ID))
+                        MoondropSpp.CUSTOM_PRESET_ID else -1
                     rebuildPresets()
                 }
             }

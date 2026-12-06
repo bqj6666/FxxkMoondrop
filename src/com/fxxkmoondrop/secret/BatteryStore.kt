@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 class BatteryStore {
     companion object {
         private val levels = ConcurrentHashMap<String, Int>()
+        private val gaiaSingle = ConcurrentHashMap<String, Int>()
         private val gaiaLeft = ConcurrentHashMap<String, Int>()
         private val gaiaRight = ConcurrentHashMap<String, Int>()
         private val gaiaCase = ConcurrentHashMap<String, Int>()
@@ -17,25 +18,33 @@ class BatteryStore {
         /** 系统广播电量 */
         @JvmStatic
         fun set(address: String?, level: Int) {
-            if (address != null && level >= 0) levels[address] = level
+            if (address != null && level in 0..100) levels[address] = level
         }
 
         /** 系统广播电量读取 */
         @JvmStatic
         fun get(address: String?): Int {
             if (address == null) return -1
-            return levels[address] ?: -1
+            return levels[address] ?: gaiaSingle[address] ?: -1
         }
 
-        /** GAIA 左右耳电量写入；batteryId: 1=左耳 2=右耳 3=充电盒 */
+        /** GAIA 电量写入；batteryId: 0=单设备 1=左耳 2=右耳 3=充电盒；0xFF 为官方未知占位值，拒绝落库 */
         @JvmStatic
         fun setGaiaLevel(address: String?, batteryId: Int, level: Int) {
-            if (address == null || level < 0) return
+            if (address == null || level !in 0..100) return
             when (batteryId) {
-                1 -> gaiaLeft[address] = level
-                2 -> gaiaRight[address] = level
-                3 -> gaiaCase[address] = level // alpha2.31: 充电盒独立缓存
+                GaiaConstants.BATTERY_SINGLE -> gaiaSingle[address] = level
+                GaiaConstants.BATTERY_LEFT -> gaiaLeft[address] = level
+                GaiaConstants.BATTERY_RIGHT -> gaiaRight[address] = level
+                GaiaConstants.BATTERY_CASE -> gaiaCase[address] = level // alpha2.31: 充电盒独立缓存
             }
+        }
+
+        /** GAIA 单设备电量（头戴式/单机，batteryId=0） */
+        @JvmStatic
+        fun getGaiaSingle(address: String?): Int {
+            if (address == null) return -1
+            return gaiaSingle[address] ?: -1
         }
 
         /**
@@ -90,6 +99,7 @@ class BatteryStore {
         @JvmStatic
         fun clearGaia(address: String?) {
             if (address == null) return
+            gaiaSingle.remove(address)
             gaiaLeft.remove(address)
             gaiaRight.remove(address)
             gaiaCase.remove(address)

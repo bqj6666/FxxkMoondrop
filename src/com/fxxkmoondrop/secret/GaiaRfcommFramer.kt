@@ -21,8 +21,8 @@ package com.fxxkmoondrop.secret
  * 返回切分出的完整 PDU 列表（调用方逐个交给 GaiaPacketHandler）。
  * 半截帧保留在内部缓冲等待后续字节，绝不丢弃。
  *
- * 校验和：官方算法为 native（utils-lib.so）无源码，此处不校验、仅按长度切分，
- * 宽容处理以保证兼容性（错切一帧比放过一帧更糟）。
+ * 校验和：libutils-lib.so 中 ChecksumUtil::calculateChecksum 为逐字节异或，
+ * 此处仅按帧长度剥离尾字节，宽容处理以保证兼容性。
  *
  * 局限性（裸 PDU 固有缺陷）：若裸 PDU 的 payload 内部恰好出现 FF 或 00 1D 字节序列，
  * 会被误认为下一帧起始而提前切分。实测设备（布丁 MD-TWS-056 等）单 burst 单帧
@@ -158,14 +158,15 @@ class GaiaRfcommFramer {
         val feature = commandValue shr 9
         val type = (commandValue shr 7) and 3
         val command = commandValue and 0x7F
-        val anc = feature == GaiaConstants.FEATURE_ANC_V2 || feature == GaiaConstants.F_AUDIO_CURATION
-        if (type == GaiaConstants.TYPE_NOTIFICATION && anc && command == 1) return 5
+        val ancV2 = feature == GaiaConstants.FEATURE_ANC_V2
+        if (type == GaiaConstants.TYPE_NOTIFICATION && ancV2 && command == 1) return 5
         if (type != GaiaConstants.TYPE_RESPONSE) return null
         if (feature == GaiaConstants.FEATURE_CODEC_TYPE &&
                 (command == GaiaConstants.CMD_CODEC_SET_LC3_STATE ||
                         command == GaiaConstants.CMD_CODEC_SET_LDAC_STATE ||
                         command == GaiaConstants.CMD_CODEC_SET_LHDC_STATE)) return PDU_HEADER_SIZE
-        return if ((anc && command == GaiaConstants.CMD_GET_CURRENT_MODE) ||
+        // AudioCuration GET_CURRENT_MODE returns 4 or 5 payload bytes (Mode.java); keep variable bare framing for it.
+        return if ((ancV2 && command == GaiaConstants.CMD_GET_CURRENT_MODE) ||
                 (feature == GaiaConstants.FEATURE_ANC_V1 && command == GaiaConstants.CMD_ANC1_GET_ANC_STATE) ||
                 (feature == GaiaConstants.FEATURE_DAC_GAIN && command == GaiaConstants.CMD_DAC_GET_GAIN) ||
                 (feature == GaiaConstants.FEATURE_CODEC_TYPE &&

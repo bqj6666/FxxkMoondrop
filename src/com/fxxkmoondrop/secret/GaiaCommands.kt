@@ -42,6 +42,7 @@ object GaiaCommands {
     const val F_DYBASS = 27          // 动态低音
     const val F_AUDIO_FILE_STORAGE = 29
     const val F_LR_CHANNEL = 30      // 左右声道反转
+    const val F_TOUCHV4 = 31         // 触控 V4 (QTILFeature.TOUCHV4)
     const val F_ANC_V2 = 32          // ANC V2
 
     // ============================================================
@@ -202,9 +203,9 @@ object GaiaCommands {
     const val ANC2_MODE_ADAPTIVE = 4
     const val ANC2_MODE_LIVE = 5
 
-    // ANC 开关配置字段（SWITCH_CONF payload 顺序）
+    // ANC 开关配置字段（官方 AncV2Handler / V3AudioCurationPlugin SWITCH_CONF payload 顺序）
     @JvmField
-    val ANC2_SWITCH_CONF_FIELDS = arrayOf("TP", "ORDER", "STATE", "ANC_ON", "ANC_OFF")
+    val ANC2_SWITCH_CONF_FIELDS = arrayOf("STATE", "ANC_ON", "ANC_OFF", "TP", "ORDER")
 
     // ANC V1 状态
     const val ANC1_STATE_DISABLE = 0
@@ -246,160 +247,114 @@ object GaiaCommands {
     }
 
     // ============================================================
-    // 13. Moondrop 私有 BleSourceSwitch 协议（9ECAxxxx）
-    //     帧: [0xA5][0x01][frameType][commandId][seq][payloadLen][payload<=14]
+    // 13. Moondrop 私有 BleSourceSwitch 协议（9ECAxxxx，2.25.0c）
+    //     帧: [0xA5][0x01][msgId][payloadLen][payload<=255]
+    //     全部编解码委托给 BleSourceProtocol，避免重复实现漂移。
     // ============================================================
     const val SRC_SERVICE = "9eca0000-7f3a-4f32-9a38-a91b2c6e0100"
     const val SRC_COMMAND = "9eca0001-7f3a-4f32-9a38-a91b2c6e0100"
-    const val SRC_RESPONSE = "9eca0002-7f3a-4f32-9a38-a91b2c6e0100"
     const val SRC_NOTIFICATION = "9eca0003-7f3a-4f32-9a38-a91b2c6e0100"
-    const val SRC_CAPABILITY = "9eca0004-7f3a-4f32-9a38-a91b2c6e0100"
-    const val SRC_FW_INFO = "9eca0005-7f3a-4f32-9a38-a91b2c6e0100"
     const val SRC_CCCD = "00002902-0000-1000-8000-00805f9b34fb"
 
-    const val SRC_FRAME_COMMAND = 1
-    const val SRC_FRAME_RESPONSE = 2
-    const val SRC_FRAME_NOTIFICATION = 3
-
     // 音源（BleSourceSwitchFrames.SourceId）
-    const val SRC_ID_BLUETOOTH = 0
-    const val SRC_ID_USB_AUDIO = 1
-    const val SRC_ID_WIRELESS_2_4G = 2
-    const val SRC_ID_AUX_LINE_IN = 3
-    const val SRC_ID_OPTICAL_SPDIF = 4
-    const val SRC_ID_COAXIAL = 5
-    const val SRC_ID_HDMI_ARC = 6
-    const val SRC_ID_LOCAL_PLAYER = 7
-    const val SRC_ID_AUTO_SELECT = 127
-    const val SRC_ID_NO_SIGNAL = 254
-    const val SRC_ID_UNKNOWN = 255
+    const val SRC_ID_BLUETOOTH = BleSourceProtocol.SRC_BLUETOOTH
+    const val SRC_ID_USB_AUDIO = BleSourceProtocol.SRC_USB_AUDIO
+    const val SRC_ID_WIRELESS_2_4G = BleSourceProtocol.SRC_WIRELESS_2_4G
+    const val SRC_ID_AUX_LINE_IN = BleSourceProtocol.SRC_AUX_LINE_IN
+    const val SRC_ID_OPTICAL_SPDIF = BleSourceProtocol.SRC_OPTICAL_SPDIF
+    const val SRC_ID_COAXIAL = BleSourceProtocol.SRC_COAXIAL
+    const val SRC_ID_HDMI_ARC = BleSourceProtocol.SRC_HDMI_ARC
+    const val SRC_ID_LOCAL_PLAYER = BleSourceProtocol.SRC_LOCAL_PLAYER
+    const val SRC_ID_AUTO_SELECT = BleSourceProtocol.SRC_AUTO_SELECT
+    const val SRC_ID_NO_SIGNAL = BleSourceProtocol.SRC_NO_SIGNAL
+    const val SRC_ID_UNKNOWN = BleSourceProtocol.SRC_UNKNOWN_INVALID
 
-    // 设置选项（SetOption 位掩码）
-    const val SRC_OPT_PERSIST_DEFAULT = 1
-    const val SRC_OPT_MUTE_DURING_SWITCH = 4
-    const val SRC_OPT_NO_BT_AUTO_RESUME = 8
+    // 命令（BleSourceCommand，2.25.0c）
+    const val SRC_CMD_GET_FW_VERSION = BleSourceProtocol.CMD_GET_FW_VERSION
+    const val SRC_CMD_GET_AUDIO_SOURCE = BleSourceProtocol.CMD_GET_AUDIO_SOURCE
+    const val SRC_CMD_SET_AUDIO_SOURCE = BleSourceProtocol.CMD_SET_AUDIO_SOURCE
+    const val SRC_CMD_GET_CAPABILITY = BleSourceProtocol.CMD_GET_CAPABILITY
+    const val SRC_CMD_SET_POWER_OFF = BleSourceProtocol.CMD_SET_POWER_OFF
+    const val SRC_CMD_GET_DEVICE_VOLUME = BleSourceProtocol.CMD_GET_DEVICE_VOLUME
+    const val SRC_CMD_SET_DEVICE_VOLUME = BleSourceProtocol.CMD_SET_DEVICE_VOLUME
+    const val SRC_CMD_GET_PRESET_EQ = BleSourceProtocol.CMD_GET_PRESET_EQ
+    const val SRC_CMD_SET_PRESET_EQ = BleSourceProtocol.CMD_SET_PRESET_EQ
+    const val SRC_CMD_GET_PEQ_CONFIG = BleSourceProtocol.CMD_GET_PEQ_CONFIG
+    const val SRC_CMD_SET_PEQ_PREGAIN = BleSourceProtocol.CMD_SET_PEQ_PREGAIN
+    const val SRC_CMD_GET_PEQ_POINT = BleSourceProtocol.CMD_GET_PEQ_POINT
+    const val SRC_CMD_SET_PEQ_POINT = BleSourceProtocol.CMD_SET_PEQ_POINT
+    const val SRC_CMD_COMMIT_PEQ = BleSourceProtocol.CMD_COMMIT_PEQ
+    const val SRC_CMD_GET_MIC_GAIN = BleSourceProtocol.CMD_GET_MIC_GAIN
+    const val SRC_CMD_SET_MIC_GAIN = BleSourceProtocol.CMD_SET_MIC_GAIN
+    const val SRC_CMD_GET_EARBUD_COLOR = BleSourceProtocol.CMD_GET_EARBUD_COLOR
+    const val SRC_CMD_GET_EARBUD_LANGUAGE = BleSourceProtocol.CMD_GET_EARBUD_LANGUAGE
+    const val SRC_CMD_GET_EARBUD_SN_LEFT = BleSourceProtocol.CMD_GET_EARBUD_SN_LEFT
+    const val SRC_CMD_GET_EARBUD_SN_RIGHT = BleSourceProtocol.CMD_GET_EARBUD_SN_RIGHT
 
-    // 命令（BleSourceCommand）
-    const val SRC_CMD_GET_AUDIO_SOURCE = 1
-    const val SRC_CMD_SET_AUDIO_SOURCE = 2
-    const val SRC_CMD_GET_CAPABILITY = 3
-    const val SRC_CMD_GET_FW_VERSION = 4
-    const val SRC_CMD_GET_DEVICE_VOLUME = 5
-    const val SRC_CMD_SET_DEVICE_VOLUME = 6
-    const val SRC_CMD_GET_PRESET_EQ = 7
-    const val SRC_CMD_SET_PRESET_EQ = 8
-    const val SRC_CMD_GET_PEQ_CONFIG = 9
-    const val SRC_CMD_SET_PEQ_PREGAIN = 10
-    const val SRC_CMD_GET_PEQ_POINT = 11
-    const val SRC_CMD_SET_PEQ_POINT = 12
-    const val SRC_CMD_COMMIT_PEQ = 13
-    const val SRC_CMD_GET_MIC_GAIN = 14
-    const val SRC_CMD_SET_MIC_GAIN = 15
-    const val SRC_CMD_GET_EARBUD_COLOR = 18
-    const val SRC_CMD_GET_EARBUD_LANGUAGE = 19
-    const val SRC_CMD_GET_EARBUD_SN_LEFT = 20
-    const val SRC_CMD_GET_EARBUD_SN_RIGHT = 21
-    const val SRC_CMD_PING = 127
+    // 通知 ID（BleSourceNotificationId，2.25.0c）
+    const val SRC_NOTIF_PRESET_EQ_CHANGED = BleSourceProtocol.NOTIF_PRESET_EQ_CHANGED
+    const val SRC_NOTIF_PEQ_COMMITTED = BleSourceProtocol.NOTIF_PEQ_COMMITTED
+    const val SRC_NOTIF_MIC_GAIN_CHANGED = BleSourceProtocol.NOTIF_MIC_GAIN_CHANGED
 
-    // 通知 ID（BleSourceNotificationId）
-    const val SRC_NOTIF_AUDIO_SOURCE_CHANGED = 129
-    const val SRC_NOTIF_SWITCH_STATE_CHANGED = 130
-    const val SRC_NOTIF_CAPABILITY_CHANGED = 131
-    const val SRC_NOTIF_VOLUME_CHANGED = 133
-    const val SRC_NOTIF_PRESET_EQ_CHANGED = 134
-    const val SRC_NOTIF_PEQ_COMMITTED = 135
-    const val SRC_NOTIF_MIC_GAIN_CHANGED = 136
-
-    /** 构造私有协议命令帧 */
+    /** 构造 2.25.0c 私有协议命令帧 */
     @JvmStatic
-    fun srcCommand(cmd: Int, seq: Int, payload: ByteArray?): ByteArray {
-        val p = payload ?: ByteArray(0)
-        require(p.size <= 14) { "payload > 14 bytes" }
-        val out = ByteArray(6 + p.size)
-        out[0] = 0xA5.toByte()
-        out[1] = 0x01
-        out[2] = SRC_FRAME_COMMAND.toByte()
-        out[3] = cmd.toByte()
-        out[4] = seq.toByte()
-        out[5] = p.size.toByte()
-        if (p.isNotEmpty()) System.arraycopy(p, 0, out, 6, p.size)
-        return out
-    }
-
-    /** 查询当前音源 */
-    @JvmStatic fun srcGetAudioSource(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_AUDIO_SOURCE, seq, null)
-
-    /** 切换音源：sourceId + options + fade(0-60)，官方默认 options=0 fade=5 */
-    @JvmStatic
-    fun srcSetAudioSource(seq: Int, sourceId: Int, options: Int, fadeSec0: Int): ByteArray {
-        var fadeSec = fadeSec0
-        if (fadeSec < 0) fadeSec = 0
-        if (fadeSec > 60) fadeSec = 60
-        return srcCommand(SRC_CMD_SET_AUDIO_SOURCE, seq,
-                byteArrayOf(sourceId.toByte(), options.toByte(), fadeSec.toByte()))
-    }
-
-    /** 切换音源（默认选项：不持久化、不静音、自动恢复） */
-    @JvmStatic fun srcSetAudioSource(seq: Int, sourceId: Int): ByteArray =
-            srcSetAudioSource(seq, sourceId, 0, 5)
-
-    /** 查询能力页 */
-    @JvmStatic fun srcGetCapability(seq: Int, page: Int): ByteArray =
-            srcCommand(SRC_CMD_GET_CAPABILITY, seq, byteArrayOf(page.toByte()))
+    fun srcCommand(cmd: Int, payload: ByteArray?): ByteArray = BleSourceProtocol.buildCommand(cmd, payload)
 
     /** 查询固件版本 */
-    @JvmStatic fun srcGetFirmwareVersion(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_FW_VERSION, seq, null)
+    @JvmStatic fun srcGetFirmwareVersion(): ByteArray = BleSourceProtocol.cmdGetFirmwareVersion()
+
+    /** 查询当前音源 */
+    @JvmStatic fun srcGetAudioSource(): ByteArray = BleSourceProtocol.cmdGetAudioSource()
+
+    /** 切换音源（1 字节 sourceId） */
+    @JvmStatic fun srcSetAudioSource(sourceId: Int): ByteArray = BleSourceProtocol.cmdSetAudioSource(sourceId)
+
+    /** 查询支持的音源列表 */
+    @JvmStatic fun srcGetCapability(): ByteArray = BleSourceProtocol.cmdGetCapability()
+
+    /** 关机 */
+    @JvmStatic fun srcPowerOff(): ByteArray = BleSourceProtocol.cmdPowerOff()
 
     /** 查询设备音量 */
-    @JvmStatic fun srcGetDeviceVolume(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_DEVICE_VOLUME, seq, null)
+    @JvmStatic fun srcGetDeviceVolume(): ByteArray = BleSourceProtocol.cmdGetDeviceVolume()
 
-    /** 设置设备音量（left,right 0-255，mute 0/1） */
-    @JvmStatic fun srcSetDeviceVolume(seq: Int, left: Int, right: Int, mute: Int): ByteArray =
-            srcCommand(SRC_CMD_SET_DEVICE_VOLUME, seq,
-                    byteArrayOf(left.toByte(), right.toByte(), mute.toByte()))
+    /** 设置设备音量（1 字节 volume 0..255） */
+    @JvmStatic fun srcSetDeviceVolume(volume: Int): ByteArray = BleSourceProtocol.cmdSetDeviceVolume(volume)
 
-    /** 查询预设 EQ 列表 */
-    @JvmStatic fun srcGetPresetEq(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_PRESET_EQ, seq, null)
+    /** 查询预设 EQ */
+    @JvmStatic fun srcGetPresetEq(): ByteArray = BleSourceProtocol.cmdGetPresetEq()
 
-    /** 设置预设 EQ（presetIndex） */
-    @JvmStatic fun srcSetPresetEq(seq: Int, presetIndex: Int): ByteArray =
-            srcCommand(SRC_CMD_SET_PRESET_EQ, seq, byteArrayOf(presetIndex.toByte()))
+    /** 设置预设 EQ（presetIndex 0..7） */
+    @JvmStatic fun srcSetPresetEq(presetIndex: Int): ByteArray = BleSourceProtocol.cmdSetPresetEq(presetIndex)
 
     /** 查询 PEQ 配置 */
-    @JvmStatic fun srcGetPeqConfig(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_PEQ_CONFIG, seq, null)
+    @JvmStatic fun srcGetPeqConfig(): ByteArray = BleSourceProtocol.cmdGetPeqConfig()
 
-    /** 设置 PEQ 前置增益 */
-    @JvmStatic fun srcSetPeqPregain(seq: Int, pregain: Int): ByteArray =
-            srcCommand(SRC_CMD_SET_PEQ_PREGAIN, seq, byteArrayOf(pregain.toByte()))
+    /** 设置 PEQ 前置增益（单位 0.01 dB，i16le） */
+    @JvmStatic fun srcSetPeqPregain(pregain: Int): ByteArray = BleSourceProtocol.cmdSetPeqPregain(pregain)
 
     /** 查询 PEQ 点 */
-    @JvmStatic fun srcGetPeqPoint(seq: Int, point: Int): ByteArray =
-            srcCommand(SRC_CMD_GET_PEQ_POINT, seq, byteArrayOf(point.toByte()))
+    @JvmStatic fun srcGetPeqPoint(point: Int): ByteArray = BleSourceProtocol.cmdGetPeqPoint(point)
 
-    /** 设置 PEQ 点（官方 setPoint: index, frequency, gain, q, filterType） */
-    @JvmStatic fun srcSetPeqPoint(seq: Int, index: Int, freq: Int, gain: Int, q: Int, filterType: Int): ByteArray =
-            srcCommand(SRC_CMD_SET_PEQ_POINT, seq, byteArrayOf(
-                    index.toByte(), freq.toByte(), gain.toByte(), q.toByte(), filterType.toByte()))
+    /** 设置 PEQ 点（index, freqHz u16le, gainRaw i16le, qRaw u16le, filterId） */
+    @JvmStatic fun srcSetPeqPoint(index: Int, freq: Int, gain: Int, q: Int, filterType: Int): ByteArray =
+            BleSourceProtocol.cmdSetPeqPoint(index, freq, gain, q, filterType)
 
-    /** 提交 PEQ */
-    @JvmStatic fun srcCommitPeq(seq: Int, type: Int): ByteArray =
-            srcCommand(SRC_CMD_COMMIT_PEQ, seq, byteArrayOf(type.toByte()))
+    /** 提交 PEQ（action 0..2, revision u16le） */
+    @JvmStatic fun srcCommitPeq(action: Int, revision: Int): ByteArray =
+            BleSourceProtocol.cmdCommitPeq(action, revision)
 
     /** 查询麦克风增益 */
-    @JvmStatic fun srcGetMicGain(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_MIC_GAIN, seq, null)
+    @JvmStatic fun srcGetMicGain(): ByteArray = BleSourceProtocol.cmdGetMicGain()
 
-    /** 设置麦克风增益 */
-    @JvmStatic fun srcSetMicGain(seq: Int, gain: Int): ByteArray =
-            srcCommand(SRC_CMD_SET_MIC_GAIN, seq, byteArrayOf(gain.toByte()))
+    /** 设置麦克风增益（单位 0.1 dB，i16le） */
+    @JvmStatic fun srcSetMicGain(gain: Int): ByteArray = BleSourceProtocol.cmdSetMicGain(gain)
 
     /** 查询耳机颜色/语言/SN */
-    @JvmStatic fun srcGetEarbudColor(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_EARBUD_COLOR, seq, null)
-    @JvmStatic fun srcGetEarbudLanguage(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_EARBUD_LANGUAGE, seq, null)
-    @JvmStatic fun srcGetEarbudSnLeft(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_EARBUD_SN_LEFT, seq, null)
-    @JvmStatic fun srcGetEarbudSnRight(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_EARBUD_SN_RIGHT, seq, null)
-
-    /** Ping */
-    @JvmStatic fun srcPing(seq: Int): ByteArray = srcCommand(SRC_CMD_PING, seq, null)
+    @JvmStatic fun srcGetEarbudColor(): ByteArray = BleSourceProtocol.cmdGetEarbudColor()
+    @JvmStatic fun srcGetEarbudLanguage(): ByteArray = BleSourceProtocol.cmdGetEarbudLanguage()
+    @JvmStatic fun srcGetEarbudSnLeft(offset: Int = 0): ByteArray = BleSourceProtocol.cmdGetEarbudSnLeft(offset)
+    @JvmStatic fun srcGetEarbudSnRight(offset: Int = 0): ByteArray = BleSourceProtocol.cmdGetEarbudSnRight(offset)
 
     // ============================================================
     // 14. 便捷高层封装（对 GaiaBleClient 暴露的语义化方法）
@@ -535,7 +490,9 @@ object GaiaCommands {
     @JvmStatic fun lrChannelGet(): ByteArray = v3Packet(F_LR_CHANNEL, C_LR_GET_IF_LR_CHANNEL_REVERSED, null)
     @JvmStatic fun lrChannelSet(reversed: Int): ByteArray =
             v3Packet(F_LR_CHANNEL, C_LR_SET_IF_LR_CHANNEL_REVERSED, byteArrayOf(reversed.toByte()))
-    @JvmStatic fun powerOff(): ByteArray = v3Packet(F_POWER_CONTROL, C_POWER_SET_PWR_OFF, null)
+    /** 关机命令：官方 V3PowerControlPlugin.sendPacket(1, new byte[]{(byte) cmd}) 发送 1 字节载荷。 */
+    @JvmStatic @JvmOverloads fun powerOff(cmd: Int = 1): ByteArray =
+            v3Packet(F_POWER_CONTROL, C_POWER_SET_PWR_OFF, byteArrayOf(cmd.toByte()))
 
     /** 设备信息（BASIC） */
     @JvmStatic fun basicGetGaiaVersion(): ByteArray = v3Packet(F_BASIC, C_BASIC_GET_GAIA_VERSION, null)

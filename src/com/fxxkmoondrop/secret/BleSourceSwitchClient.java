@@ -9,11 +9,10 @@ import java.util.Arrays;
 import java.util.function.BooleanSupplier;
 
 /**
- * BleSourceSwitch（9ECA0000）事务客户端，复用 GaiaBleClient 的同一 GATT 连接。
+ * BleSourceSwitch（9ECA0000）事务客户端（对齐官方 App 2.25.0c），复用 GaiaBleClient 的同一 GATT 连接。
  * 参考官方 App：com.moondroplab.moondrop.moondrop_app.native.ble.source.BleSourceSwitchClient
- *  - 命令采用单 pending + 序号匹配（seq 0..255 递增）
- *  - 响应帧校验 commandId + sequence，超时 10s
- *  - 9ECA0004/0005 为可读特征（readCharacteristic 直读，非 notify）
+ *  - 绑定 9ECA0001（命令写，WRITE_TYPE_NO_RESPONSE 优先）与 9ECA0003（响应+通知共用 notify 通道）
+ *  - 单 pending 事务按 cmdId 匹配响应，超时 3000ms
  */
 public class BleSourceSwitchClient {
 
@@ -32,7 +31,6 @@ public class BleSourceSwitchClient {
     /** The queue calls start under the shared lock immediately before ATT submission; false skips retired work. */
     public interface GattOperations {
         boolean write(BluetoothGattCharacteristic ch, byte[] value, BooleanSupplier start);
-        boolean read(BluetoothGattCharacteristic ch, BooleanSupplier start);
     }
 
     private GattOperations operations;
@@ -44,30 +42,24 @@ public class BleSourceSwitchClient {
 
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic cmdChar;
-    private BluetoothGattCharacteristic respChar;
     private BluetoothGattCharacteristic notifyChar;
-    private BluetoothGattCharacteristic capChar;
-    private BluetoothGattCharacteristic infoChar;
     // Share the transport's lock so retirement cannot race the actual ATT submission.
     private final Object lock;
     private final Handler handler;
     private final Listener listener;
 
-    private static final long OP_TIMEOUT_MS = 10000;
+    public static final long OP_TIMEOUT_MS = 3000;
 
     private static final class Pending {
         final int cmdId;
-        final int seq;
         final SrcCallback<BleSourceProtocol.SrcResponse> cb;
-        Pending(int cmdId, int seq, SrcCallback<BleSourceProtocol.SrcResponse> cb) {
-            this.cmdId = cmdId; this.seq = seq; this.cb = cb;
+        boolean sent;
+        Pending(int cmdId, SrcCallback<BleSourceProtocol.SrcResponse> cb) {
+            this.cmdId = cmdId; this.cb = cb;
         }
     }
 
     private Pending pending;
-    private SrcCallback<BleSourceProtocol.SrcSourceCapability> pendingCapability;
-    private SrcCallback<BleSourceProtocol.SrcFwInfo> pendingInfo;
-    private int nextSequence;
 
     public BleSourceSwitchClient(Handler handler, Listener listener) {
         this(handler, listener, new Object());
@@ -79,51 +71,34 @@ public class BleSourceSwitchClient {
         this.lock = lock;
     }
 
-    /** 服务发现完成后绑定特征（同一 GATT 连接）。 */
+    /** 服务发现完成后绑定 9ECA0001（命令）与 9ECA0003（响应+通知）。 */
     public void bind(BluetoothGatt gatt,
                      BluetoothGattCharacteristic cmdChar,
-                     BluetoothGattCharacteristic respChar,
-                     BluetoothGattCharacteristic notifyChar,
-                     BluetoothGattCharacteristic capChar,
-                     BluetoothGattCharacteristic infoChar) {
+                     BluetoothGattCharacteristic notifyChar) {
         synchronized (lock) {
             cancelTimeout();
             this.gatt = gatt;
             this.cmdChar = cmdChar;
-            this.respChar = respChar;
             this.notifyChar = notifyChar;
-            this.capChar = capChar;
-            this.infoChar = infoChar;
             this.pending = null;
-            this.pendingCapability = null;
-            this.pendingInfo = null;
         }
     }
 
     public void clear() {
         synchronized (lock) {
             Pending oldPending = pending;
-            SrcCallback<BleSourceProtocol.SrcSourceCapability> oldCapability = pendingCapability;
-            SrcCallback<BleSourceProtocol.SrcFwInfo> oldInfo = pendingInfo;
             pending = null;
-            pendingCapability = null;
-            pendingInfo = null;
             gatt = null;
-            cmdChar = respChar = notifyChar = capChar = infoChar = null;
+            cmdChar = notifyChar = null;
             operations = null;
             cancelTimeout();
             if (oldPending != null) fail(oldPending.cb, "9ECA 连接已关闭");
-            if (oldCapability != null) fail(oldCapability, "9ECA 连接已关闭");
-            if (oldInfo != null) fail(oldInfo, "9ECA 连接已关闭");
         }
     }
 
     public boolean isPresent() {
-        synchronized (lock) { return gatt != null && cmdChar != null && respChar != null; }
+        synchronized (lock) { return gatt != null && cmdChar != null && notifyChar != null; }
     }
-
-    public boolean hasCapabilityChar() { synchronized (lock) { return capChar != null; } }
-    public boolean hasInfoChar() { synchronized (lock) { return infoChar != null; } }
 
     // ---------- 通用执行 ----------
     public void execute(int cmdId, byte[] payload, SrcCallback<BleSourceProtocol.SrcResponse> cb) {
@@ -132,22 +107,22 @@ public class BleSourceSwitchClient {
                 fail(cb, "9ECA 服务未连接");
                 return;
             }
-            if (pending != null || pendingCapability != null || pendingInfo != null) {
+            if (pending != null) {
                 fail(cb, "另一条 9ECA 操作进行中");
                 return;
             }
-            int seq = (nextSequence++ ) & 0xFF;
             byte[] frame;
             try {
-                frame = BleSourceProtocol.buildCommand(cmdId, seq, payload);
+                frame = BleSourceProtocol.buildCommand(cmdId, payload);
             } catch (Exception e) {
                 fail(cb, "帧构造失败: " + e.getMessage());
                 return;
             }
-            final Pending p = new Pending(cmdId, seq, cb);
+            final Pending p = new Pending(cmdId, cb);
             pending = p;
             BooleanSupplier start = () -> {
                 if (pending != p) return false;
+                p.sent = true;
                 startTimeout(() -> {
                     if (pending == p) {
                         pending = null;
@@ -166,8 +141,8 @@ public class BleSourceSwitchClient {
                     }
                     return;
                 }
-                Log.d(TAG, "SRC TX cmd=" + cmdId + " seq=" + seq + " " + Arrays.toString(frame));
-                AppLog.d(TAG, "9ECA TX cmd=" + cmdId + " seq=" + seq + " hex=" + AppLog.hex(frame));
+                Log.d(TAG, "SRC TX cmd=" + cmdId + " " + Arrays.toString(frame));
+                AppLog.d(TAG, "9ECA TX cmd=" + cmdId + " hex=" + AppLog.hex(frame));
             } catch (Exception e) {
                 if (pending == p) {
                     pending = null;
@@ -178,134 +153,43 @@ public class BleSourceSwitchClient {
         }
     }
 
-    /** 特征直读：9ECA0004 能力表（整表） */
-    public void readSourceCapability(SrcCallback<BleSourceProtocol.SrcSourceCapability> cb) {
-        synchronized (lock) {
-            if (gatt == null || capChar == null) { fail(cb, "9ECA 能力特征不可用"); return; }
-            if (pending != null || pendingCapability != null || pendingInfo != null) {
-                fail(cb, "另一条 9ECA 操作进行中"); return;
-            }
-            pendingCapability = cb;
-            BooleanSupplier start = () -> {
-                if (pendingCapability != cb) return false;
-                startTimeout(() -> {
-                    if (pendingCapability == cb) {
-                        pendingCapability = null;
-                        fail(cb, "读取 9ECA 能力超时");
-                    }
-                });
-                return true;
-            };
-            if ((operations == null || !operations.read(capChar, start)) && pendingCapability == cb) {
-                pendingCapability = null;
-                cancelTimeout();
-                fail(cb, "9ECA 能力读取失败");
-            }
-        }
-    }
-
-    /** 特征直读：9ECA0005 协议与固件信息 */
-    public void readProtocolFirmwareInfo(SrcCallback<BleSourceProtocol.SrcFwInfo> cb) {
-        synchronized (lock) {
-            if (gatt == null || infoChar == null) { fail(cb, "9ECA 固件信息特征不可用"); return; }
-            if (pending != null || pendingCapability != null || pendingInfo != null) {
-                fail(cb, "另一条 9ECA 操作进行中"); return;
-            }
-            pendingInfo = cb;
-            BooleanSupplier start = () -> {
-                if (pendingInfo != cb) return false;
-                startTimeout(() -> {
-                    if (pendingInfo == cb) {
-                        pendingInfo = null;
-                        fail(cb, "读取 9ECA 固件信息超时");
-                    }
-                });
-                return true;
-            };
-            if ((operations == null || !operations.read(infoChar, start)) && pendingInfo == cb) {
-                pendingInfo = null;
-                cancelTimeout();
-                fail(cb, "9ECA 固件信息读取失败");
-            }
-        }
-    }
-
-    // ---------- GATT 事件入口（由 GaiaBleClient 转发） ----------
+    // ---------- GATT 事件入口（由 GaiaBleClient 转发，9ECA0003 同时承载响应与通知） ----------
     public void onCharacteristicChanged(BluetoothGattCharacteristic ch, byte[] value) {
         synchronized (lock) {
-            if (value == null || value.length < BleSourceProtocol.HEADER_SIZE) return;
+            if (!BleSourceProtocol.isFrame(value)) return;
             AppLog.d(TAG, "9ECA RX hex=" + AppLog.hex(value));
-            if (BleSourceProtocol.isFrame(value, BleSourceProtocol.FRAME_RESPONSE)) {
+            int msgId = BleSourceProtocol.u8(value[2]);
+            if (pending != null && pending.sent && msgId == pending.cmdId) {
                 onResponse(value);
-            } else if (BleSourceProtocol.isFrame(value, BleSourceProtocol.FRAME_NOTIFICATION)) {
-                BleSourceProtocol.SrcNotification n = BleSourceProtocol.parseNotification(value);
-                if (n != null) {
-                    Log.d(TAG, "SRC NOTIF " + n.notifId + " seq=" + n.seq + " " + Arrays.toString(n.payload));
-                    if (listener != null) listener.onSrcNotification(n);
-                }
-            }
-        }
-    }
-
-    public void onCharacteristicRead(BluetoothGattCharacteristic ch, int status, byte[] value) {
-        synchronized (lock) {
-            AppLog.d(TAG, "9ECA RD status=" + status + " hex=" + (value == null ? "null" : AppLog.hex(value)));
-            if (ch == null) return;
-            if (ch.equals(respChar)) {
-                if (status == BluetoothGatt.GATT_SUCCESS) onResponse(value);
-                else if (pending != null) {
-                    SrcCallback<BleSourceProtocol.SrcResponse> cb = pending.cb;
-                    pending = null;
-                    cancelTimeout();
-                    fail(cb, "9ECA 响应读取失败 status=" + status);
-                }
                 return;
             }
-            if (ch.equals(capChar)) {
-                SrcCallback<BleSourceProtocol.SrcSourceCapability> cb = pendingCapability;
-                if (cb == null) return;
-                pendingCapability = null;
-                cancelTimeout();
-                if (status != BluetoothGatt.GATT_SUCCESS || value == null) {
-                    fail(cb, "9ECA 能力读取失败 status=" + status);
-                    return;
-                }
-                BleSourceProtocol.SrcSourceCapability cap = BleSourceProtocol.parseSourceCapability(value);
-                if (cap != null) cb.onSuccess(cap);
-                else fail(cb, "9ECA 能力数据解析失败");
+            // Stale/unmatched responses to known command IDs are ignored rather than treated as notifications.
+            if (BleSourceProtocol.isKnownCommand(msgId)) {
+                Log.w(TAG, "Ignoring unmatched 9ECA response cmd=" + msgId);
                 return;
             }
-            if (ch.equals(infoChar)) {
-                SrcCallback<BleSourceProtocol.SrcFwInfo> cb = pendingInfo;
-                if (cb == null) return;
-                pendingInfo = null;
-                cancelTimeout();
-                if (status != BluetoothGatt.GATT_SUCCESS || value == null) {
-                    fail(cb, "9ECA 固件信息读取失败 status=" + status);
-                    return;
-                }
-                BleSourceProtocol.SrcFwInfo info = BleSourceProtocol.parseProtocolFirmwareInfo(value);
-                if (info != null) cb.onSuccess(info);
-                else fail(cb, "9ECA 固件信息数据解析失败");
+            BleSourceProtocol.SrcNotification n = BleSourceProtocol.parseNotification(value);
+            if (n != null) {
+                Log.d(TAG, "SRC NOTIF " + n.notifId + " st=" + n.statusCode + " " + Arrays.toString(n.payload));
+                if (listener != null) listener.onSrcNotification(n);
             }
         }
     }
 
     private void onResponse(byte[] frame) {
         BleSourceProtocol.SrcResponse r = BleSourceProtocol.parseResponse(frame);
-        if (r == null) return;
-        if (pending == null) {
-            Log.w(TAG, "SRC 响应无 pending: cmd=" + r.commandId + " seq=" + r.seq);
+        if (r == null) {
+            Log.w(TAG, "Ignoring malformed 9ECA response cmd=" + (pending != null ? pending.cmdId : -1));
             return;
         }
-        if (r.commandId != pending.cmdId || r.seq != pending.seq) {
-            Log.w(TAG, "Ignoring unmatched 9ECA response cmd=" + r.commandId + " seq=" + r.seq);
+        if (pending == null || r.commandId != pending.cmdId) {
+            Log.w(TAG, "Ignoring unmatched 9ECA response cmd=" + r.commandId);
             return;
         }
         SrcCallback<BleSourceProtocol.SrcResponse> cb = pending.cb;
         pending = null;
         cancelTimeout();
-        Log.d(TAG, "SRC RX cmd=" + r.commandId + " seq=" + r.seq + " kind=" + r.kind);
+        Log.d(TAG, "SRC RX cmd=" + r.commandId + " st=" + r.statusCode + " kind=" + r.kind);
         cb.onSuccess(r);
     }
 
@@ -335,29 +219,45 @@ public class BleSourceSwitchClient {
         if (cb != null) cb.onError(msg);
     }
 
-    // ---------- 语义化 API ----------
-    public void getAudioSource(SrcCallback<BleSourceProtocol.SrcStatus> cb) {
-        execute(BleSourceProtocol.CMD_GET_AUDIO_SOURCE, null, wrapStatus(cb));
+    // ---------- 语义化 API（对齐官方 BleSourceSwitchClient 2.25.0c） ----------
+    public void getFirmwareVersion(SrcCallback<BleSourceProtocol.SrcFwVersion> cb) {
+        execute(BleSourceProtocol.CMD_GET_FW_VERSION, null,
+                new SrcCallback<BleSourceProtocol.SrcResponse>() {
+                    @Override public void onSuccess(BleSourceProtocol.SrcResponse r) {
+                        if (r.fw != null) cb.onSuccess(r.fw);
+                        else cb.onError("GET_FW_VERSION 响应异常");
+                    }
+                    @Override public void onError(String msg) { cb.onError(msg); }
+                });
     }
 
-    /** 切换音源；waitStable=true 时轮询至 STABLE（官方 setAudioSourceAndWait 超时=timeoutSec） */
-    public void setAudioSource(int sourceId, int options, int timeoutSec, boolean waitStable,
+    public void getAudioSource(SrcCallback<BleSourceProtocol.SrcCurrentSource> cb) {
+        execute(BleSourceProtocol.CMD_GET_AUDIO_SOURCE, null,
+                new SrcCallback<BleSourceProtocol.SrcResponse>() {
+                    @Override public void onSuccess(BleSourceProtocol.SrcResponse r) {
+                        if (r.currentSource != null) cb.onSuccess(r.currentSource);
+                        else cb.onError("GET_AUDIO_SOURCE 响应异常");
+                    }
+                    @Override public void onError(String msg) { cb.onError(msg); }
+                });
+    }
+
+    /** 切换音源（1 字节 sourceId）；waitStable=true 时轮询至 currentSource == sourceId */
+    public void setAudioSource(int sourceId, int timeoutSec, boolean waitStable,
                                SrcCallback<BleSourceProtocol.SrcStatus> cb) {
-        int fade = Math.max(1, timeoutSec);
+        if (sourceId < 0 || sourceId > 255) { fail(cb, "sourceId 0..255"); return; }
+        byte[] payload = new byte[]{(byte) sourceId};
         if (!waitStable) {
-            execute(BleSourceProtocol.CMD_SET_AUDIO_SOURCE,
-                    new byte[]{(byte) sourceId, (byte) options, (byte) Math.min(60, fade)},
-                    wrapStatus(cb));
+            execute(BleSourceProtocol.CMD_SET_AUDIO_SOURCE, payload, wrapStatus(cb));
             return;
         }
-        final long deadline = System.currentTimeMillis() + fade * 1000L;
-        execute(BleSourceProtocol.CMD_SET_AUDIO_SOURCE,
-                new byte[]{(byte) sourceId, (byte) options, (byte) Math.min(60, fade)},
+        final long deadline = System.currentTimeMillis() + Math.max(1, timeoutSec) * 1000L;
+        execute(BleSourceProtocol.CMD_SET_AUDIO_SOURCE, payload,
                 new SrcCallback<BleSourceProtocol.SrcResponse>() {
                     @Override public void onSuccess(BleSourceProtocol.SrcResponse r) {
                         if (r.status == null) { cb.onError("SET_AUDIO_SOURCE 响应异常"); return; }
-                        if (r.status.stableSuccess() || (r.status.statusCode != BleSourceProtocol.ST_OK
-                                && r.status.statusCode != BleSourceProtocol.ST_BUSY_SWITCHING)) {
+                        if (r.status.statusCode != BleSourceProtocol.ST_OK
+                                && r.status.statusCode != BleSourceProtocol.ST_SAME_SOURCE) {
                             cb.onSuccess(r.status);
                             return;
                         }
@@ -375,12 +275,12 @@ public class BleSourceSwitchClient {
         }
         handler.postDelayed(new Runnable() {
             @Override public void run() {
-                getAudioSource(new SrcCallback<BleSourceProtocol.SrcStatus>() {
-                    @Override public void onSuccess(BleSourceProtocol.SrcStatus s) {
-                        boolean done = s.stableSuccess() && s.currentSource == sourceId;
+                getAudioSource(new SrcCallback<BleSourceProtocol.SrcCurrentSource>() {
+                    @Override public void onSuccess(BleSourceProtocol.SrcCurrentSource s) {
+                        boolean done = s.statusCode == BleSourceProtocol.ST_OK && s.currentSource == sourceId;
                         boolean cont = s.statusCode == BleSourceProtocol.ST_OK
-                                || s.statusCode == BleSourceProtocol.ST_BUSY_SWITCHING;
-                        if (done || !cont) { cb.onSuccess(s); return; }
+                                || s.statusCode == BleSourceProtocol.ST_SAME_SOURCE;
+                        if (done || !cont) { cb.onSuccess(new BleSourceProtocol.SrcStatus(s.statusCode)); return; }
                         pollStable(sourceId, deadline, cb);
                     }
                     @Override public void onError(String msg) { cb.onError(msg); }
@@ -389,8 +289,8 @@ public class BleSourceSwitchClient {
         }, 200);
     }
 
-    public void getCapabilityPage(int page, SrcCallback<BleSourceProtocol.SrcCapabilityPage> cb) {
-        execute(BleSourceProtocol.CMD_GET_CAPABILITY, new byte[]{(byte) Math.max(0, Math.min(15, page))},
+    public void getCapability(SrcCallback<BleSourceProtocol.SrcCapability> cb) {
+        execute(BleSourceProtocol.CMD_GET_CAPABILITY, null,
                 new SrcCallback<BleSourceProtocol.SrcResponse>() {
                     @Override public void onSuccess(BleSourceProtocol.SrcResponse r) {
                         if (r.capability != null) cb.onSuccess(r.capability);
@@ -400,8 +300,8 @@ public class BleSourceSwitchClient {
                 });
     }
 
-    public void getFirmwareVersion(SrcCallback<BleSourceProtocol.SrcResponse> cb) {
-        execute(BleSourceProtocol.CMD_GET_FW_VERSION, null, cb);
+    public void setPowerOff(SrcCallback<BleSourceProtocol.SrcStatus> cb) {
+        execute(BleSourceProtocol.CMD_SET_POWER_OFF, null, wrapStatus(cb));
     }
 
     public void getDeviceVolume(SrcCallback<BleSourceProtocol.SrcDeviceVolume> cb) {
@@ -415,18 +315,10 @@ public class BleSourceSwitchClient {
                 });
     }
 
-    /** volumeMode/volumeValue/optionFlags 0..255（与官方 Flutter 层一致） */
-    public void setDeviceVolume(int volumeMode, int volumeValue, int optionFlags,
-                                SrcCallback<BleSourceProtocol.SrcDeviceVolume> cb) {
-        execute(BleSourceProtocol.CMD_SET_DEVICE_VOLUME,
-                new byte[]{(byte) volumeMode, (byte) volumeValue, (byte) optionFlags},
-                new SrcCallback<BleSourceProtocol.SrcResponse>() {
-                    @Override public void onSuccess(BleSourceProtocol.SrcResponse r) {
-                        if (r.volume != null) cb.onSuccess(r.volume);
-                        else cb.onError("SET_DEVICE_VOLUME 响应异常");
-                    }
-                    @Override public void onError(String msg) { cb.onError(msg); }
-                });
+    /** 设置设备音量（1 字节 volume 0..255） */
+    public void setDeviceVolume(int volume, SrcCallback<BleSourceProtocol.SrcStatus> cb) {
+        if (volume < 0 || volume > 255) { fail(cb, "volume 0..255"); return; }
+        execute(BleSourceProtocol.CMD_SET_DEVICE_VOLUME, new byte[]{(byte) volume}, wrapStatus(cb));
     }
 
     public void getPresetEq(SrcCallback<BleSourceProtocol.SrcPresetEqInfo> cb) {
@@ -450,10 +342,11 @@ public class BleSourceSwitchClient {
         execute(BleSourceProtocol.CMD_SET_PRESET_EQ, new byte[]{(byte) presetIndex},
                 new SrcCallback<BleSourceProtocol.SrcResponse>() {
                     @Override public void onSuccess(BleSourceProtocol.SrcResponse r) {
-                        if (r.presetChange != null && r.presetChange.statusCode == BleSourceProtocol.ST_OK
-                                && r.presetChange.currentPreset <= BleSourceProtocol.USER_PEQ_PRESET
-                                && r.presetChange.previousPreset <= BleSourceProtocol.USER_PEQ_PRESET) cb.onSuccess(r.presetChange);
-                        else cb.onError("SET_PRESET_EQ 响应异常");
+                        if (r.presetChange != null && r.presetChange.statusCode == BleSourceProtocol.ST_OK) {
+                            cb.onSuccess(r.presetChange);
+                        } else {
+                            cb.onError("SET_PRESET_EQ 响应异常");
+                        }
                     }
                     @Override public void onError(String msg) { cb.onError(msg); }
                 });
@@ -474,14 +367,21 @@ public class BleSourceSwitchClient {
 
     /** preGain 单位 0.01 dB（-12800..12799） */
     public void setPeqPreGain(int preGain, SrcCallback<BleSourceProtocol.SrcPeqPreGain> cb) {
-        execute(BleSourceProtocol.CMD_SET_PEQ_PREGAIN, BleSourceProtocol.concatPregain(preGain),
-                wrapWith(new SrcCallback<BleSourceProtocol.SrcResponse>() {
+        byte[] payload;
+        try {
+            payload = BleSourceProtocol.concatPregain(preGain);
+        } catch (Exception e) {
+            fail(cb, e.getMessage());
+            return;
+        }
+        execute(BleSourceProtocol.CMD_SET_PEQ_PREGAIN, payload,
+                new SrcCallback<BleSourceProtocol.SrcResponse>() {
                     @Override public void onSuccess(BleSourceProtocol.SrcResponse r) {
                         if (r.peqPreGain != null && r.peqPreGain.statusCode == BleSourceProtocol.ST_OK) cb.onSuccess(r.peqPreGain);
                         else cb.onError("SET_PEQ_PREGAIN 响应异常");
                     }
                     @Override public void onError(String msg) { cb.onError(msg); }
-                }));
+                });
     }
 
     public void getPeqPoint(int index, SrcCallback<BleSourceProtocol.SrcPeqPoint> cb) {
@@ -499,14 +399,14 @@ public class BleSourceSwitchClient {
                 });
     }
 
-    /** 官方 setPoint(index, freqHz, gainRaw, qRaw, filterId) */
+    /** setPoint(index, freqHz, gainRaw, qRaw, filterId) */
     public void setPeqPoint(int index, int freqHz, int gainRaw, int qRaw, int filterId,
                             SrcCallback<BleSourceProtocol.SrcPeqPoint> cb) {
         byte[] payload;
         try {
             payload = BleSourceProtocol.concatPoint(index, freqHz, gainRaw, qRaw, filterId);
         } catch (Exception e) {
-            cb.onError(e.getMessage());
+            fail(cb, e.getMessage());
             return;
         }
         execute(BleSourceProtocol.CMD_SET_PEQ_POINT, payload,
@@ -526,7 +426,7 @@ public class BleSourceSwitchClient {
         try {
             payload = BleSourceProtocol.concatCommit(action, revision);
         } catch (Exception e) {
-            cb.onError(e.getMessage());
+            fail(cb, e.getMessage());
             return;
         }
         execute(BleSourceProtocol.CMD_COMMIT_PEQ, payload,
@@ -556,7 +456,7 @@ public class BleSourceSwitchClient {
         try {
             payload = BleSourceProtocol.concatMicGain(micGainRaw);
         } catch (Exception e) {
-            cb.onError(e.getMessage());
+            fail(cb, e.getMessage());
             return;
         }
         execute(BleSourceProtocol.CMD_SET_MIC_GAIN, payload,
@@ -633,24 +533,15 @@ public class BleSourceSwitchClient {
                 });
     }
 
-    public void ping(SrcCallback<BleSourceProtocol.SrcResponse> cb) {
-        execute(BleSourceProtocol.CMD_PING, null, cb);
-    }
-
     // ---------- 内部辅助 ----------
     private SrcCallback<BleSourceProtocol.SrcResponse> wrapStatus(
             final SrcCallback<BleSourceProtocol.SrcStatus> cb) {
         return new SrcCallback<BleSourceProtocol.SrcResponse>() {
             @Override public void onSuccess(BleSourceProtocol.SrcResponse r) {
                 if (r.status != null) cb.onSuccess(r.status);
-                else cb.onError("音源状态响应异常");
+                else cb.onError("9ECA 状态响应异常");
             }
             @Override public void onError(String msg) { cb.onError(msg); }
         };
-    }
-
-    private SrcCallback<BleSourceProtocol.SrcResponse> wrapWith(
-            SrcCallback<BleSourceProtocol.SrcResponse> inner) {
-        return inner;
     }
 }

@@ -82,10 +82,7 @@ class GaiaBleClient private constructor(
     private var respChar: BluetoothGattCharacteristic? = null
     private var dataChar: BluetoothGattCharacteristic? = null
     private var srcCmdChar: BluetoothGattCharacteristic? = null
-    private var srcRespChar: BluetoothGattCharacteristic? = null
     private var srcNotifyChar: BluetoothGattCharacteristic? = null
-    private var srcCapChar: BluetoothGattCharacteristic? = null
-    private var srcInfoChar: BluetoothGattCharacteristic? = null
     private var srcClient: BleSourceSwitchClient? = null
     var deviceAddress: String? = null
     @Volatile private var connectedDeviceName: String? = null
@@ -117,6 +114,9 @@ class GaiaBleClient private constructor(
     private var dcBridge: DeviceControlCallback? = null
     private var ldacTarget: Int? = null
     private var ldacChangeTimeout: Runnable? = null
+    private var supportedBatteries: ByteArray? = null
+    private val registeredNotificationFeatures = HashSet<Int>()
+    @Volatile private var useAirohaBleFraming = false
 
     fun setDcBridge(cb: DeviceControlCallback?) { this.dcBridge = cb }  // alpha2.31
     private val handler = Handler(Looper.getMainLooper())
@@ -134,7 +134,9 @@ class GaiaBleClient private constructor(
         { connected },
         { gatt != null || useRfcomm },
         this,
-        { f, c, p -> writeCommand(f, c, p) }
+        onFeaturesDiscovered = { feats -> registerSupportedNotifications(feats) },
+        onRetryProbe = { sendAirohaProbeFallback() },
+        writeCommand = { f, c, p -> writeCommand(f, c, p) }
     )
 
     // alpha2.27: 包解析委托给独立处理器
@@ -148,7 +150,8 @@ class GaiaBleClient private constructor(
         { left, right -> sendBatteryBroadcast(left, right) },
         { dcBridge },
         { state -> postSessionDelayed({ onLdacResult(state) }, 0) },
-        { postSessionDelayed({ if (isGaiaReady()) fetchLdac() }, 500) }
+        { postSessionDelayed({ if (isGaiaReady()) fetchLdac() }, 500) },
+        { ids -> onSupportedBatteries(ids) }
     )
 
     // BLE 扫描
@@ -201,13 +204,55 @@ class GaiaBleClient private constructor(
     private var retryReconnectRunnable: Runnable? = null
 
     companion object {
-        internal fun submitGattWrite(properties: Int, write: (Int) -> Boolean): Boolean {
+        private const val REQUEST_MTU = 512
+
+        /**
+         * Strip Airoha BLE 4-byte wrapper [0xFF, 0x01, 0x00, payloadLen] carrying a GAIA PDU.
+         * Official LeGattClient.wrapAirohaPayload writes payloadLen = max(0, pdu.size - 4).
+         */
+        internal fun unwrapAirohaBle(value: ByteArray): ByteArray? {
+            if (value.size < 8) return null
+            if ((value[0].toInt() and 0xFF) != 0xFF || (value[1].toInt() and 0xFF) != 0x01 ||
+                    (value[2].toInt() and 0xFF) != 0x00) return null
+            val vendor = ((value[4].toInt() and 0xFF) shl 8) or (value[5].toInt() and 0xFF)
+            if (vendor != GaiaConstants.GAIA_VENDOR) return null
+            val len = value[3].toInt() and 0xFF
+            val payloadLen = value.size - 8
+            if (len != payloadLen && len != 0) return null
+            return value.copyOfRange(4, value.size)
+        }
+
+        /**
+         * Prepend Airoha BLE 4-byte wrapper [0xFF, 0x01, 0x00, max(0, pdu.size - 4)].
+         * Matches official LeGattClient.wrapAirohaPayload.
+         */
+        internal fun wrapAirohaBle(packet: ByteArray): ByteArray {
+            val payloadLen = (packet.size - 4).coerceAtLeast(0)
+            if (payloadLen > 255) {
+                Log.w(GaiaConstants.TAG, "Airoha BLE payloadLen=$payloadLen exceeds 255; sending unwrapped")
+                return packet
+            }
+            val out = ByteArray(4 + packet.size)
+            out[0] = 0xFF.toByte()
+            out[1] = 0x01
+            out[2] = 0x00
+            out[3] = (payloadLen and 0xFF).toByte()
+            System.arraycopy(packet, 0, out, 4, packet.size)
+            return out
+        }
+
+        internal fun submitGattWrite(properties: Int, preferNoResponse: Boolean = false, write: (Int) -> Boolean): Boolean {
             val noResponse = properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0
-            val first = if (properties and BluetoothGattCharacteristic.PROPERTY_WRITE == 0 && noResponse)
+            val withResponse = properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0
+            val first = if (noResponse && (preferNoResponse || !withResponse))
                 BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            val fallback = if (first == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) {
+                if (withResponse) BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT else null
+            } else {
+                if (noResponse) BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else null
+            }
             // A false return means nothing is in flight, so the other supported mode is safe to try.
-            return write(first) || (first == BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT && noResponse &&
-                write(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE))
+            return write(first) || (fallback != null && write(fallback))
         }
 
         @JvmStatic @Synchronized
@@ -1085,6 +1130,9 @@ class GaiaBleClient private constructor(
         pendingDeadline = null
         ldacTarget = null
         ldacChangeTimeout = null
+        supportedBatteries = null
+        registeredNotificationFeatures.clear()
+        useAirohaBleFraming = false
         handler.removeCallbacksAndMessages(null)
         gattOperations.close()
         try { DeviceControlBridge.reset() } catch (_: Exception) { }
@@ -1104,10 +1152,7 @@ class GaiaBleClient private constructor(
         respChar = null
         dataChar = null
         srcCmdChar = null
-        srcRespChar = null
         srcNotifyChar = null
-        srcCapChar = null
-        srcInfoChar = null
         val oldSrc = srcClient
         srcClient = null
         oldSrc?.clear()
@@ -1256,6 +1301,7 @@ class GaiaBleClient private constructor(
     private fun scheduleInitialQueries() {
         postSessionDelayed({
             if (connected) {
+                fetchSupportedBatteries()
                 fetchBatteryLevels()
                 try { AncBridge.fetchAncMode(); AncBridge.sendAncStatus(probe.status()) } catch (_: Exception) { }
                 try { DeviceControlBridge.fetchAll() } catch (_: Exception) { }
@@ -1271,9 +1317,55 @@ class GaiaBleClient private constructor(
         } }, delay)
     }
 
+    /** On silent BLE retry, probe with Airoha 4-byte framing alongside unwrapped retry without flipping sticky state. */
+    internal fun sendAirohaProbeFallback() {
+        val g = gatt; val ch = cmdChar
+        if (useRfcomm || g == null || ch == null || probe.basicAlive || probe.features.isNotEmpty() || useAirohaBleFraming) {
+            return
+        }
+        Log.i(GaiaConstants.TAG, "no unwrapped BLE GAIA reply yet; probing Airoha 4-byte framing alongside unwrapped retry")
+        enqueueWrite(g, ch, wrapAirohaBle(GaiaCommands.v3Packet(
+            GaiaConstants.FEATURE_BASIC, GaiaConstants.CMD_GET_SUPPORTED_FEATURES, ByteArray(0)
+        )))
+        enqueueWrite(g, ch, wrapAirohaBle(GaiaCommands.v3Packet(
+            GaiaConstants.FEATURE_BASIC, GaiaConstants.CMD_GET_VARIANT, ByteArray(0)
+        )))
+    }
+
+    private fun registerSupportedNotifications(feats: Set<Int>) {
+        if (!connected || simConnected) return
+        val targets = intArrayOf(
+            GaiaConstants.FEATURE_BATTERY,
+            GaiaConstants.F_AUDIO_CURATION,
+            GaiaConstants.FEATURE_ANC_V2
+        )
+        for (f in targets) {
+            if (f in feats && registeredNotificationFeatures.add(f)) {
+                writeCommand(GaiaConstants.FEATURE_BASIC, GaiaConstants.CMD_REGISTER_NOTIFICATION, byteArrayOf(f.toByte()))
+            }
+        }
+    }
+
+    private fun onSupportedBatteries(ids: IntArray) {
+        if (ids.isEmpty()) return
+        val bytes = ByteArray(ids.size) { ids[it].toByte() }
+        supportedBatteries = bytes
+        if (connected && !simConnected) {
+            writeCommand(GaiaConstants.FEATURE_BATTERY, GaiaConstants.CMD_GET_BATTERY_LEVELS, bytes)
+        }
+    }
+
+    fun fetchSupportedBatteries() {
+        if (simConnected) return
+        writeCommand(GaiaConstants.FEATURE_BATTERY, GaiaConstants.CMD_GET_SUPPORTED_BATTERIES, ByteArray(0))
+    }
+
     fun fetchBatteryLevels() {
         if (simConnected) return
-        val payload = byteArrayOf(GaiaConstants.BATTERY_LEFT.toByte(), GaiaConstants.BATTERY_RIGHT.toByte())
+        val payload = supportedBatteries ?: byteArrayOf(
+            GaiaConstants.BATTERY_LEFT.toByte(),
+            GaiaConstants.BATTERY_RIGHT.toByte()
+        )
         writeCommand(GaiaConstants.FEATURE_BATTERY, GaiaConstants.CMD_GET_BATTERY_LEVELS, payload)
     }
 
@@ -1435,9 +1527,8 @@ class GaiaBleClient private constructor(
         // 刷新按钮用 force 绕过。不叠加时间窗等额外防御 —— 连接路径越简单越不容易出问题。
         if (!force && featReqDone) return
         featReqDone = true
-        // 官方连接后的握手顺序：先读基础信息（00 01），再读支持列表（00 04）。
-        // 实测单独发 00 04 设备不回应，按官方顺序补上前一条。
-        writeCommand(GaiaConstants.FEATURE_BASIC, 0x01, ByteArray(0))
+        // 官方连接后的握手顺序：先读型号（00 04），再读支持列表（00 01）。
+        writeCommand(GaiaConstants.FEATURE_BASIC, GaiaConstants.CMD_GET_VARIANT, ByteArray(0))
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
             runCatching {
                 writeCommand(GaiaConstants.FEATURE_BASIC,
@@ -1625,17 +1716,21 @@ class GaiaBleClient private constructor(
         }
         val g = gatt; val ch = cmdChar
         if (g == null || ch == null) { callback?.onError("GAIA 未连接"); return }
-        enqueueWrite(g, ch, packet)
+        val wire = if (useAirohaBleFraming) wrapAirohaBle(packet) else packet
+        enqueueWrite(g, ch, wire)
     }
 
+    internal var gattWriter: (BluetoothGatt, BluetoothGattCharacteristic) -> Boolean = { g, ch -> g.writeCharacteristic(ch) }
+
     private fun enqueueWrite(g: BluetoothGatt, ch: BluetoothGattCharacteristic, packet: ByteArray,
-                             start: java.util.function.BooleanSupplier = java.util.function.BooleanSupplier { true }): Boolean {
+                             start: java.util.function.BooleanSupplier = java.util.function.BooleanSupplier { true },
+                             preferNoResponse: Boolean = false): Boolean {
         val value = packet.copyOf()
         return gattOperations.enqueue(g, GattOperationQueue.Kind.WRITE, ch, isCurrent = { start.asBoolean }) {
-            submitGattWrite(ch.properties) { writeType ->
+            submitGattWrite(ch.properties, preferNoResponse) { writeType ->
                 ch.value = value
                 ch.writeType = writeType
-                g.writeCharacteristic(ch)
+                gattWriter(g, ch)
             }
         }
     }
@@ -1659,7 +1754,7 @@ class GaiaBleClient private constructor(
     fun sendSrc(frame: ByteArray) {
         val g = gatt; val ch = srcCmdChar
         if (g == null || ch == null) { callback?.onError("设备不支持 BleSourceSwitch 服务"); return }
-        enqueueWrite(g, ch, frame)
+        enqueueWrite(g, ch, frame, preferNoResponse = true)
     }
 
     /** alpha2.27: broadcast battery update to GMS process */
@@ -1711,6 +1806,7 @@ class GaiaBleClient private constructor(
                 // alpha2.41.9: GATT 已连接 != 服务已验证，持久化统一交给 onServicesDiscovered
                 // 确认 GAIA/9ECA 之后再写（此前这里会把"只有 GATT、没有 GAIA"的地址写进缓存）
                 armPendingDeadline()
+                try { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) } catch (_: Exception) { }
                 val accepted = try { g.discoverServices() } catch (_: Exception) { false }
                 if (!accepted) failSession("GAIA 服务发现失败")
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -1820,25 +1916,15 @@ class GaiaBleClient private constructor(
                     val srcSvc = g.getService(UUID.fromString(GaiaCommands.SRC_SERVICE))
                     if (srcSvc != null) {
                         srcCmdChar = srcSvc.getCharacteristic(UUID.fromString(GaiaCommands.SRC_COMMAND))
-                        srcRespChar = srcSvc.getCharacteristic(UUID.fromString(GaiaCommands.SRC_RESPONSE))
                         srcNotifyChar = srcSvc.getCharacteristic(UUID.fromString(GaiaCommands.SRC_NOTIFICATION))
-                        srcCapChar = srcSvc.getCharacteristic(UUID.fromString(GaiaCommands.SRC_CAPABILITY))
-                        srcInfoChar = srcSvc.getCharacteristic(UUID.fromString(GaiaCommands.SRC_FW_INFO))
                         srcClient = BleSourceSwitchClient(handler, null, this@GaiaBleClient)
-                        srcClient?.bind(g, srcCmdChar, srcRespChar, srcNotifyChar, srcCapChar, srcInfoChar)
+                        srcClient?.bind(g, srcCmdChar, srcNotifyChar)
                         srcClient?.setGattOperations(object : BleSourceSwitchClient.GattOperations {
                             override fun write(ch: BluetoothGattCharacteristic, value: ByteArray, start: java.util.function.BooleanSupplier): Boolean =
-                                synchronized(this@GaiaBleClient) { enqueueWrite(g, ch, value, start) }
-                            override fun read(ch: BluetoothGattCharacteristic, start: java.util.function.BooleanSupplier): Boolean =
-                                synchronized(this@GaiaBleClient) {
-                                    gattOperations.enqueue(g, GattOperationQueue.Kind.READ, ch, isCurrent = { start.asBoolean }) {
-                                        g.readCharacteristic(ch)
-                                    }
-                                }
+                                synchronized(this@GaiaBleClient) { enqueueWrite(g, ch, value, start, preferNoResponse = true) }
                         })
-                        enableNotification(srcRespChar)
                         enableNotification(srcNotifyChar)
-                        hasSrc9 = true
+                        hasSrc9 = srcCmdChar != null && srcNotifyChar != null
                         transportAutoTried = false
                         if (deviceAddress != null) lastConnectedAddr = deviceAddress
                         Log.d(GaiaConstants.TAG, "BleSourceSwitch(9ECA) service ready, srcClient bound")
@@ -1934,9 +2020,15 @@ class GaiaBleClient private constructor(
                 }
                 // Descriptor setup is bounded per operation, independently of discovery time.
                 cancelPendingDeadline()
+                gattOperations.enqueue(g, GattOperationQueue.Kind.MTU, g, onRejected = { message ->
+                    Log.w(GaiaConstants.TAG, "optional MTU $REQUEST_MTU request skipped: $message")
+                }, skipOnTimeout = true, timeoutMs = 3_000L) {
+                    try { g.requestMtu(REQUEST_MTU) } catch (_: Exception) { false }
+                }
                 gattOperations.whenIdle(g) {
                     if (g !== gatt) return@whenIdle
                     markReady()
+                    try { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED) } catch (_: Exception) { }
                     probe.reset()
                     // alpha2.52: 服务发现确认 GAIA/9ECA 存在 -> 记住设备名，名字门禁此后直接放行
                     DeviceMatcher.learn(context,
@@ -1990,13 +2082,28 @@ class GaiaBleClient private constructor(
             if (g !== gatt) return
             val value = ch.value
             if (value == null || value.size < 2) return
-            if (ch === srcRespChar || ch === srcNotifyChar) {
+            if (ch === srcNotifyChar) {
                 val sc = srcClient
                 if (sc != null) sc.onCharacteristicChanged(ch, value) else packetHandler.handleSrcPacket(value)
-            } else if (ch === srcCapChar || ch === srcInfoChar) {
-                srcClient?.onCharacteristicRead(ch, BluetoothGatt.GATT_SUCCESS, value)
+            } else if (ch === dataChar) {
+                // 00001103 carries RWCP data segments, not ordinary GAIA V3 responses.
+                Log.d(GaiaConstants.TAG, "GAIA data/RWCP RX len=" + value.size)
             } else {
-                packetHandler.handlePacket(value)
+                val unwrapped = unwrapAirohaBle(value)
+                if (unwrapped != null) {
+                    val newlyEnabled = !useAirohaBleFraming
+                    useAirohaBleFraming = true
+                    packetHandler.handlePacket(unwrapped)
+                    if (newlyEnabled && probe.ancPath == GaiaCommands.ANC_PATH_UNKNOWN) {
+                        probe.reissueAncProbes()
+                    }
+                } else {
+                    if (value.size >= 4 &&
+                            (((value[0].toInt() and 0xFF) shl 8) or (value[1].toInt() and 0xFF)) == GaiaConstants.GAIA_VENDOR) {
+                        useAirohaBleFraming = false
+                    }
+                    packetHandler.handlePacket(value)
+                }
             }
         }
 
@@ -2009,16 +2116,20 @@ class GaiaBleClient private constructor(
             if (!gattOperations.complete(g, GattOperationQueue.Kind.READ, ch, status) || g !== gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) return
             val value = ch.value ?: return
-            if (srcClient != null && (ch === srcCapChar || ch === srcInfoChar || ch === srcRespChar)) {
-                srcClient?.onCharacteristicRead(ch, status, value)
-                return
-            }
             if (value.size >= 4) packetHandler.handlePacket(value)
         }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, ch: BluetoothGattCharacteristic, status: Int) {
             synchronized(this@GaiaBleClient) {
                 gattOperations.complete(g, GattOperationQueue.Kind.WRITE, ch, status)
+            }
+        }
+
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            synchronized(this@GaiaBleClient) {
+                if (g !== gatt) return
+                Log.d(GaiaConstants.TAG, "MTU changed mtu=$mtu status=$status")
+                gattOperations.complete(g, GattOperationQueue.Kind.MTU, g, status)
             }
         }
 

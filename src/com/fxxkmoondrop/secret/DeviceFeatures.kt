@@ -32,6 +32,7 @@ object DeviceFeatures {
             25 to ("超时关机" to "Power timeout"),
             27 to ("动圈增强" to "Dyn bass"),
             30 to ("左右声道" to "L/R channel"),
+            31 to ("触控 V4" to "Touch V4"),
             32 to ("降噪 V2" to "ANC V2"),
             33 to ("降噪 V3" to "ANC V3"),
             34 to ("查找耳机" to "Find earbud"),

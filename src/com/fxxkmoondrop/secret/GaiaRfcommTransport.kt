@@ -48,6 +48,8 @@ class GaiaRfcommTransport internal constructor(
         private const val TAG = "GaiaRfcomm"
         /** 标准 SPP UUID */
         private val SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805f9b34fb")
+        /** Qualcomm GAIA Legacy RFCOMM UUID（官方 Android 端 SPP 失败后的备选通道） */
+        private val GAIA_LEGACY_UUID = UUID.fromString("00001107-d102-11e1-9b23-00025b00a5a5")
         /** burst 静默期（ms）：线路连续安静这么久就认定一个 burst 结束 */
         private const val QUIET_MS = 45L
 
@@ -91,28 +93,42 @@ class GaiaRfcommTransport internal constructor(
      * @return true 连接成功并已启动读取线程
      */
     fun connect(device: BluetoothDevice): Boolean {
-        return try {
-            val s = device.createRfcommSocketToServiceRecord(SPP_UUID)
-            connectSocket(object : Socket {
-                override val inputStream get() = s.inputStream
-                override val outputStream get() = s.outputStream
-                override fun connect() = s.connect()
-                override fun close() = s.close()
-            })
-        } catch (e: SecurityException) {
-            Log.e(TAG, "RFCOMM connect denied", e)
-            disconnect()
-            post { onError("缺少蓝牙权限") }
-            false
-        } catch (e: Exception) {
-            Log.e(TAG, "RFCOMM connect failed", e)
-            disconnect()
-            post { onError("RFCOMM 连接失败: " + e.message) }
-            false
+        val uuids = arrayOf(SPP_UUID, GAIA_LEGACY_UUID)
+        var lastError: Exception? = null
+        var errorReported = false
+        for (i in uuids.indices) {
+            if (cancelled) return false
+            val uuid = uuids[i]
+            val isLast = i == uuids.lastIndex
+            try {
+                val s = device.createRfcommSocketToServiceRecord(uuid)
+                val ok = connectSocketInternal(object : Socket {
+                    override val inputStream get() = s.inputStream
+                    override val outputStream get() = s.outputStream
+                    override fun connect() = s.connect()
+                    override fun close() = s.close()
+                }, finalAttempt = isLast)
+                if (ok) return true
+                if (isLast || cancelled) errorReported = true
+                if (cancelled) return false
+            } catch (e: SecurityException) {
+                Log.e(TAG, "RFCOMM connect denied", e)
+                disconnect()
+                post { onError("缺少蓝牙权限") }
+                return false
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "RFCOMM connect failed uuid=$uuid: ${e.message}")
+            }
         }
+        disconnect()
+        if (!errorReported && lastError != null) post { onError("RFCOMM 连接失败: " + lastError.message) }
+        return false
     }
 
-    internal fun connectSocket(s: Socket): Boolean {
+    internal fun connectSocket(s: Socket): Boolean = connectSocketInternal(s, finalAttempt = true)
+
+    private fun connectSocketInternal(s: Socket, finalAttempt: Boolean): Boolean {
         synchronized(this) {
             if (closed) {
                 try { s.close() } catch (_: Exception) { }
@@ -131,8 +147,15 @@ class GaiaRfcommTransport internal constructor(
             }
             true
         } catch (e: Exception) {
-            disconnect()
-            post { onError("RFCOMM 连接失败: " + e.message) }
+            if (finalAttempt || cancelled) {
+                disconnect()
+                post { onError("RFCOMM 连接失败: " + e.message) }
+            } else {
+                synchronized(this) {
+                    if (socket === s) socket = null
+                }
+                try { s.close() } catch (_: Exception) { }
+            }
             false
         }
     }

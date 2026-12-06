@@ -13,24 +13,18 @@ class BleSourceSubmissionTest {
     private class Fixture {
         val gatt = BluetoothGatt::class.java.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
         val command = characteristic()
-        val response = characteristic()
-        val capability = characteristic()
-        val info = characteristic()
+        val notify = characteristic()
         val client = BleSourceSwitchClient(Handler(Looper.getMainLooper()), null)
         val submissions = mutableListOf<Pair<GattOperationQueue.Kind, BluetoothGattCharacteristic>>()
         val queue = GattOperationQueue({ _, _ -> }, {}, { client.clear() })
         var accept = true
         init {
             queue.open(gatt)
-            client.bind(gatt, command, response, characteristic(), capability, info)
+            client.bind(gatt, command, notify)
             client.setGattOperations(object : BleSourceSwitchClient.GattOperations {
                 override fun write(ch: BluetoothGattCharacteristic, value: ByteArray, start: BooleanSupplier) =
-                    submit(GattOperationQueue.Kind.WRITE, ch, start)
-                override fun read(ch: BluetoothGattCharacteristic, start: BooleanSupplier) =
-                    submit(GattOperationQueue.Kind.READ, ch, start)
-                private fun submit(kind: GattOperationQueue.Kind, ch: BluetoothGattCharacteristic, start: BooleanSupplier) =
-                    queue.enqueue(gatt, kind, ch, isCurrent = { start.asBoolean }) {
-                        submissions.add(kind to ch)
+                    queue.enqueue(gatt, GattOperationQueue.Kind.WRITE, ch, isCurrent = { start.asBoolean }) {
+                        submissions.add(GattOperationQueue.Kind.WRITE to ch)
                         accept
                     }
             })
@@ -47,7 +41,8 @@ class BleSourceSubmissionTest {
         override fun onError(message: String) { errors++ }
     }
 
-    @Test fun `9ECA write waits behind GAIA and starts protocol timeout only on submission`() {
+    @Test fun `9ECA write waits behind GAIA and starts 3s protocol timeout only on submission`() {
+        assertEquals(3000L, BleSourceSwitchClient.OP_TIMEOUT_MS)
         val f = Fixture()
         val gaia = Any()
         f.queue.enqueue(f.gatt, GattOperationQueue.Kind.WRITE, gaia) { true }
@@ -65,40 +60,24 @@ class BleSourceSubmissionTest {
         assertEquals(1, cb.errors)
     }
 
-    @Test fun `both owned metadata reads use the shared queue and report immediate failure once`() {
-        for (capability in listOf(true, false)) {
-            val f = Fixture()
-            f.accept = false
-            val cap = Callback<BleSourceProtocol.SrcSourceCapability>()
-            val info = Callback<BleSourceProtocol.SrcFwInfo>()
-            if (capability) f.client.readSourceCapability(cap) else f.client.readProtocolFirmwareInfo(info)
-            assertEquals(listOf(GattOperationQueue.Kind.READ to if (capability) f.capability else f.info), f.submissions)
-            assertEquals(1, if (capability) cap.errors else info.errors)
-            assertNull(f.timeout())
-        }
-    }
-
     @Test fun `retired queued writes are skipped without failing the ATT session`() {
-        for (cancel in listOf(true, false)) {
-            val f = Fixture()
-            val gaia = Any()
-            f.queue.enqueue(f.gatt, GattOperationQueue.Kind.WRITE, gaia) { true }
-            val cb = Callback<BleSourceProtocol.SrcResponse>()
-            f.client.execute(BleSourceProtocol.CMD_SET_PRESET_EQ, byteArrayOf(1), cb)
-            if (cancel) f.client.clear()
-            else f.client.onCharacteristicRead(f.response, BluetoothGatt.GATT_FAILURE, null)
-            assertEquals(1, cb.errors)
-            var followingStarted = false
-            f.queue.enqueue(f.gatt, GattOperationQueue.Kind.WRITE, Any()) { followingStarted = true; true }
-            f.queue.complete(f.gatt, GattOperationQueue.Kind.WRITE, gaia, 0)
-            assertTrue(f.submissions.isEmpty())
-            assertNull(f.timeout())
-            assertTrue(followingStarted)
-            assertEquals(1, cb.errors)
-        }
+        val f = Fixture()
+        val gaia = Any()
+        f.queue.enqueue(f.gatt, GattOperationQueue.Kind.WRITE, gaia) { true }
+        val cb = Callback<BleSourceProtocol.SrcResponse>()
+        f.client.execute(BleSourceProtocol.CMD_SET_PRESET_EQ, byteArrayOf(1), cb)
+        f.client.clear()
+        assertEquals(1, cb.errors)
+        var followingStarted = false
+        f.queue.enqueue(f.gatt, GattOperationQueue.Kind.WRITE, Any()) { followingStarted = true; true }
+        f.queue.complete(f.gatt, GattOperationQueue.Kind.WRITE, gaia, 0)
+        assertTrue(f.submissions.isEmpty())
+        assertNull(f.timeout())
+        assertTrue(followingStarted)
+        assertEquals(1, cb.errors)
     }
 
-    @Test fun `expired command and stale deadline cannot retire a queued successor`() {
+    @Test fun `expired command and stale deadline cannot retire or complete an unsent same-opcode retry`() {
         val f = Fixture()
         val first = Callback<BleSourceProtocol.SrcResponse>()
         f.client.execute(BleSourceProtocol.CMD_GET_PRESET_EQ, null, first)
@@ -107,39 +86,26 @@ class BleSourceSubmissionTest {
         assertNull(f.timeout())
         assertEquals(1, first.errors)
         val second = Callback<BleSourceProtocol.SrcResponse>()
+        // Same opcode retry queued behind the still-in-flight first ATT write.
         f.client.execute(BleSourceProtocol.CMD_GET_PRESET_EQ, null, second)
-        val reply = { seq: Int -> BleSourceProtocol.buildFrame(BleSourceProtocol.FRAME_RESPONSE,
-            BleSourceProtocol.CMD_GET_PRESET_EQ, seq, byteArrayOf(0, 1, 8, 7)) }
-        f.client.onCharacteristicChanged(f.response, reply(0))
+        val reply = BleSourceProtocol.buildFrame(BleSourceProtocol.CMD_GET_PRESET_EQ, byteArrayOf(0, 1, 8, 7))
+        // Late reply from the first write arrives before the retry has been transmitted: must be ignored!
+        f.client.onCharacteristicChanged(f.notify, reply)
         expired.run()
         assertEquals(0, second.errors)
+        assertEquals(0, second.successes)
+        // Complete the first ATT write so the queued retry transmits now.
         f.queue.complete(f.gatt, GattOperationQueue.Kind.WRITE, f.command, 0)
         assertEquals(2, f.submissions.size)
         val currentDeadline = f.timeout() as Runnable
-        f.client.onCharacteristicChanged(f.response, reply(1).copyOf(6))
+        f.client.onCharacteristicChanged(f.notify, reply.copyOf(4))
         assertSame(currentDeadline, f.timeout())
-        f.client.onCharacteristicChanged(f.response, reply(1))
+        f.client.onCharacteristicChanged(f.notify, reply)
         assertEquals(1, second.successes)
         assertNull(f.timeout())
         expired.run()
         currentDeadline.run()
         assertEquals(0, second.errors)
-    }
-
-    @Test fun `cancelled metadata reads do not start after a queue wait`() {
-        for (capability in listOf(true, false)) {
-            val f = Fixture()
-            val gaia = Any()
-            f.queue.enqueue(f.gatt, GattOperationQueue.Kind.WRITE, gaia) { true }
-            val cap = Callback<BleSourceProtocol.SrcSourceCapability>()
-            val info = Callback<BleSourceProtocol.SrcFwInfo>()
-            if (capability) f.client.readSourceCapability(cap) else f.client.readProtocolFirmwareInfo(info)
-            f.client.clear()
-            f.queue.complete(f.gatt, GattOperationQueue.Kind.WRITE, gaia, 0)
-            assertTrue(f.submissions.isEmpty())
-            assertNull(f.timeout())
-            assertEquals(1, if (capability) cap.errors else info.errors)
-        }
     }
 
     @Test fun `completion error clears pending 9ECA command once`() {

@@ -8,8 +8,16 @@ internal class GattOperationQueue(
     private val cancel: (Runnable) -> Unit,
     private val onFailure: (String) -> Unit
 ) {
-    enum class Kind { WRITE, READ, DESCRIPTOR }
-    private class Operation(val kind: Kind, val target: Any, val onRejected: ((String) -> Unit)?, val isCurrent: () -> Boolean, val start: () -> Boolean)
+    enum class Kind { WRITE, READ, DESCRIPTOR, MTU }
+    private class Operation(
+        val kind: Kind,
+        val target: Any,
+        val onRejected: ((String) -> Unit)?,
+        val isCurrent: () -> Boolean,
+        val skipOnTimeout: Boolean,
+        val timeoutMs: Long,
+        val start: () -> Boolean
+    )
     private val waiting = ArrayDeque<Operation>()
     private var session: Any? = null
     private var active: Operation? = null
@@ -30,11 +38,12 @@ internal class GattOperationQueue(
         idle = null
     }
 
-    /** onRejected permits best-effort work; timeout/exception still retires the session. */
+    /** onRejected permits best-effort work; timeout/exception retires the session unless skipOnTimeout is set. */
     fun enqueue(session: Any, kind: Kind, target: Any, onRejected: ((String) -> Unit)? = null,
-                isCurrent: () -> Boolean = { true }, start: () -> Boolean): Boolean {
+                isCurrent: () -> Boolean = { true }, skipOnTimeout: Boolean = false,
+                timeoutMs: Long = 10_000L, start: () -> Boolean): Boolean {
         if (this.session !== session) return false
-        waiting.add(Operation(kind, target, onRejected, isCurrent, start))
+        waiting.add(Operation(kind, target, onRejected, isCurrent, skipOnTimeout, timeoutMs, start))
         drain()
         return this.session === session
     }
@@ -79,10 +88,16 @@ internal class GattOperationQueue(
         }
         active = op
         val task = Runnable {
-            if (active === op) fail("GATT ${op.kind} callback timeout")
+            if (active === op) {
+                if (op.skipOnTimeout && op.onRejected != null) {
+                    finish(op, "GATT ${op.kind} callback timeout")
+                } else {
+                    fail("GATT ${op.kind} callback timeout")
+                }
+            }
         }
         timeout = task
-        schedule(task, 10_000L)
+        schedule(task, op.timeoutMs)
         val accepted = try { op.start() } catch (e: Exception) {
             fail("GATT ${op.kind} threw: ${e.message}")
             return

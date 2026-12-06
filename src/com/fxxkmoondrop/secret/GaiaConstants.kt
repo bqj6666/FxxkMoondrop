@@ -43,6 +43,8 @@ object GaiaConstants {
     const val TYPE_COMMAND = 0
     const val TYPE_NOTIFICATION = 1
     const val TYPE_RESPONSE = 2
+    const val TYPE_ERROR = 3
+    const val CMD_GET_SUPPORTED_BATTERIES = 0x00
     const val CMD_GET_BATTERY_LEVELS = 0x01
     const val CMD_GET_CURRENT_MODE = 0x03
     const val CMD_SET_CURRENT_MODE = 0x04
@@ -59,6 +61,7 @@ object GaiaConstants {
     const val FEATURE_CODEC_TYPE = 0x10        // 16 (QTILFeature.CODEC_TYPE)
     const val FEATURE_SPATIAL_AUDIO = 0x12     // 18
     const val FEATURE_LED = 0x13               // 19
+    const val FEATURE_TOUCHV4 = 0x1F           // 31
     const val CMD_DAC_GET_GAIN = 0x01
     const val CMD_DAC_SET_GAIN = 0x02
     // V3CodecPlugin$COMMANDS: GET=1/2/5, SET=3/4/6
@@ -75,10 +78,12 @@ object GaiaConstants {
     const val CMD_LED_GET_STATE = 0x01
     const val CMD_LED_SET_STATE = 0x02
 
-    // Battery IDs
+    // Battery IDs (Battery.java: SINGLE_DEVICE=0, LEFT=1, RIGHT=2, CHARGER_CASE=3)
+    const val BATTERY_SINGLE = 0
     const val BATTERY_LEFT = 1
     const val BATTERY_RIGHT = 2
     const val BATTERY_CASE = 3
+    const val BATTERY_LEVEL_UNKNOWN = 0xFF
 
     // Broadcast actions
     const val ACTION_LE_ADDR_FOUND = "com.fxxkmoondrop.secret.ACTION_LE_ADDR_FOUND"

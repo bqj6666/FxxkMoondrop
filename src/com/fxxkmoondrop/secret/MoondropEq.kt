@@ -28,6 +28,8 @@ object MoondropEq {
     private const val GAIN_SCALE = 60f
     private const val Q_SCALE = 4096f
     private const val MAX_BANDS = 32          // 长度异常时的护栏，别让 UI 被撑爆
+    /** Official Filter.java enum range: BYPASS(0)..PARAMETRIC_EQUALIZER(13). */
+    const val MAX_FILTER_TYPE = 13
 
     /** 载荷长度 -> 段数；不合法返回 null */
     fun bandsFor(size: Int): Int? {
@@ -39,19 +41,25 @@ object MoondropEq {
 
     fun sizeFor(bands: Int) = 4 + bands * 7
 
-    data class Band(var freq: Int, var gainDb: Float, var q: Float)
+    data class Band(var freq: Int, var gainDb: Float, var q: Float, var filterType: Int = 0)
 
     data class Profile(var preampDb: Float, val bands: MutableList<Band>) {
-        fun duplicate(): Profile = Profile(preampDb, bands.map { Band(it.freq, it.gainDb, it.q) }.toMutableList())
+        fun duplicate(): Profile = Profile(preampDb, bands.map { Band(it.freq, it.gainDb, it.q, it.filterType) }.toMutableList())
     }
 
     /**
-     * 解析载荷。长度反推不出段数、或每段固定 0 不成立，就返回 null ——
-     * 说明不是我们解出来的那种布局，宁可报「不认识」，也不要拿错误解释去画曲线/写回设备。
+     * 解析载荷。长度反推不出段数、起止段号与载荷不符、或滤波器类型不在官方枚举(0..13)内，
+     * 就返回 null，交上层降级为只读。
      */
     fun decode(p: ByteArray): Profile? {
         val n = bandsFor(p.size) ?: return null
-        for (i in 0 until n) if (p[2 + i * 7 + 6].toInt() != 0) return null
+        val startBand = p[0].toInt() and 0xFF
+        val endBand = p[1].toInt() and 0xFF
+        if (startBand != 0 || endBand != n - 1) return null
+        for (i in 0 until n) {
+            val ft = p[2 + i * 7 + 6].toInt() and 0xFF
+            if (ft !in 0..MAX_FILTER_TYPE) return null
+        }
         fun s16(o: Int): Int {
             val v = (((p[o].toInt() and 0xFF) shl 8) or (p[o + 1].toInt() and 0xFF))
             return if (v >= 0x8000) v - 0x10000 else v
@@ -62,7 +70,8 @@ object MoondropEq {
         for (i in 0 until n) {
             val o = 2 + i * 7
             val g = if (i < n - 1) s16(o + 7) else s16(2 + n * 7)
-            bands.add(Band(u16(o + 2), g / GAIN_SCALE, u16(o + 4) / Q_SCALE))
+            val ft = p[o + 6].toInt() and 0xFF
+            bands.add(Band(u16(o + 2), g / GAIN_SCALE, u16(o + 4) / Q_SCALE, ft))
         }
         return Profile(pre, bands)
     }
@@ -71,7 +80,7 @@ object MoondropEq {
         val n = pr.bands.size
         require(n in 1..MAX_BANDS) { "bad band count $n" }
         val out = ByteArray(sizeFor(n))
-        out[0] = 0x00; out[1] = 0x04
+        out[0] = 0x00; out[1] = (n - 1).toByte()
         fun s16(o: Int, v: Float) {
             val r = Math.round(v * GAIN_SCALE).coerceIn(-32768, 32767) and 0xFFFF
             out[o] = ((r shr 8) and 0xFF).toByte(); out[o + 1] = (r and 0xFF).toByte()
@@ -86,7 +95,7 @@ object MoondropEq {
             s16(o, if (i == 0) pr.preampDb else pr.bands[i - 1].gainDb)
             u16(o + 2, pr.bands[i].freq)
             u16(o + 4, Math.round(pr.bands[i].q * Q_SCALE))
-            out[o + 6] = 0
+            out[o + 6] = (pr.bands[i].filterType and 0xFF).toByte()
         }
         s16(2 + n * 7, pr.bands[n - 1].gainDb)
         return out
