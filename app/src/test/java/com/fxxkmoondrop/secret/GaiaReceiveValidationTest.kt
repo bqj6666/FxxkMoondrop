@@ -40,6 +40,25 @@ class GaiaReceiveValidationTest {
         assertEquals(GaiaCommands.ANC_PATH_ANC_V2, probe.ancPath)
     }
 
+    @Test fun `AudioCuration toggle configuration confirms support without decoding a mode`() {
+        var modeDecodes = 0
+        val handler = GaiaPacketHandler(Handler(), { null }, { null }, probe,
+            { modeDecodes++; AncProfileLib.DEFAULT_MAP }, { null }, { _, _ -> }, { null })
+        fun notification(payload: ByteArray, command: Int = 3) {
+            handler.handlePacket(GaiaCommands.v3PacketVendor(GaiaConstants.GAIA_VENDOR,
+                GaiaConstants.F_AUDIO_CURATION, GaiaCommands.TYPE_NOTIFICATION, command, payload))
+        }
+
+        probe.startProbes()
+        notification(byteArrayOf())
+        assertEquals(GaiaCommands.ANC_PATH_UNKNOWN, probe.ancPath)
+        notification(byteArrayOf(2, 1, 0, 0))
+        assertEquals(GaiaCommands.ANC_PATH_AUDIO_CURATION, probe.ancPath)
+        assertEquals(0, modeDecodes)
+        notification(byteArrayOf(1, 2, 0, 4, 1), command = 1)
+        assertEquals(1, modeDecodes)
+    }
+
     @Test fun `malformed capability and device control packets supply no evidence`() {
         for (payload in listOf(byteArrayOf(), byteArrayOf(1, 13), byteArrayOf(2, 0, 0))) {
             receive(GaiaConstants.FEATURE_BASIC, 1, payload)

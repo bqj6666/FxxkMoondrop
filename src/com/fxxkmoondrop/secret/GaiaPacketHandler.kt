@@ -62,12 +62,15 @@ class GaiaPacketHandler(
 
             val modeNotification = type == GaiaConstants.TYPE_NOTIFICATION &&
                     ((feature == GaiaConstants.FEATURE_ANC_V2 && command == 0x01) ||
-                            (feature == GaiaConstants.F_AUDIO_CURATION && (command == 0x01 || command == 0x03)))
+                            (feature == GaiaConstants.F_AUDIO_CURATION && command == 0x01))
+            val toggleConfigurationNotification = type == GaiaConstants.TYPE_NOTIFICATION &&
+                    feature == GaiaConstants.F_AUDIO_CURATION && command == 0x03
             val batteryNotification = type == GaiaConstants.TYPE_NOTIFICATION &&
                     feature == GaiaConstants.FEATURE_BATTERY &&
                     (command == GaiaConstants.CMD_GET_SUPPORTED_BATTERIES ||
                             command == GaiaConstants.CMD_GET_BATTERY_LEVELS)
-            if (type != GaiaConstants.TYPE_RESPONSE && !modeNotification && !batteryNotification) return
+            if (type != GaiaConstants.TYPE_RESPONSE && !modeNotification &&
+                    !toggleConfigurationNotification && !batteryNotification) return
 
             if (feature == GaiaConstants.FEATURE_BATTERY && command == GaiaConstants.CMD_GET_SUPPORTED_BATTERIES) {
                 parseSupportedBatteries(payload)
@@ -113,9 +116,9 @@ class GaiaPacketHandler(
             } else if ((feature == GaiaConstants.FEATURE_ANC_V2 || feature == GaiaConstants.F_AUDIO_CURATION) &&
                     (command == GaiaConstants.CMD_GET_CURRENT_MODE || command == GaiaConstants.CMD_SET_CURRENT_MODE ||
                             command == GaiaConstants.CMD_AC_GET_SWITCH_CONF || command == GaiaConstants.CMD_AC_SET_SWITCH_CONF ||
-                            modeNotification)) {
+                            modeNotification || toggleConfigurationNotification)) {
                 val switchConfig = command == GaiaConstants.CMD_AC_GET_SWITCH_CONF ||
-                        command == GaiaConstants.CMD_AC_SET_SWITCH_CONF
+                        command == GaiaConstants.CMD_AC_SET_SWITCH_CONF || toggleConfigurationNotification
                 if (payload.isEmpty()) return
                 if (!switchConfig) {
                     if ((payload[0].toInt() and 0xFF) !in 0..5) return
@@ -127,8 +130,7 @@ class GaiaPacketHandler(
                 // A response to command 1 is not a MODE_CHANGE notification.
                 probe.handleAncProbeResponse(feature, command)
 
-                // cmd=41/42 返回的是 settledActions 字节流，与 cmd=3 的 Mode 单字节语义不同。
-                // 仅记录原始字节做证据，不调用 parseAncMode（避免用 V1 映射误判降噪状态）。
+                // Switch and toggle configurations describe actions, not the current ANC mode.
                 if (switchConfig) {
                     Log.d(TAG, "ANC switch conf RX cmd=0x" + Integer.toHexString(command) +
                             " payload=" + payload.contentToString() + " hex=" + AppLog.hex(payload))
