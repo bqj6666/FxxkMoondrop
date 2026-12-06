@@ -264,7 +264,7 @@ object MoondropSpp {
      * 从 GAIA v3/v4 RFCOMM 帧提取业务数据（兼容 flags 扩展长度与尾随校验和字节）。
      */
     internal fun extractData(raw: ByteArray): ByteArray? {
-        if (raw.size < 8) return null
+        if (raw.size < 4) return null
         if ((raw[0].toInt() and 0xFF) == 0xFF) {
             val version = raw[1].toInt() and 0xFF
             val flags = raw[2].toInt() and 0xFF
@@ -279,9 +279,8 @@ object MoondropSpp {
             }
             val start = headerLen + 4
             val endLimit = raw.size - (if (hasChecksum) 1 else 0)
-            if (start > endLimit) return null
-            val n = lenField.coerceAtMost(endLimit - start)
-            return if (n > 0) raw.copyOfRange(start, start + n) else ByteArray(0)
+            if (endLimit - start < lenField) return null
+            return raw.copyOfRange(start, start + lenField)
         }
         var i = 0
         while (i + 4 <= raw.size && !(raw[i] == 0.toByte() && raw[i + 1] == 0x1D.toByte())) i++
@@ -294,10 +293,8 @@ object MoondropSpp {
     internal fun parsePresetIds(d: ByteArray): IntArray? {
         if (d.size < 2) return null
         val count = d[0].toInt() and 0xFF
-        if (count == 0) return null
-        val avail = minOf(count, d.size - 1)
-        val ids = IntArray(avail) { d[1 + it].toInt() and 0xFF }
-        return if (ids.isEmpty()) null else ids
+        if (count == 0 || count > d.size - 1) return null
+        return IntArray(count) { d[1 + it].toInt() and 0xFF }
     }
 
     /** 预设列表（0A 01）：`[count, id0, id1, ..., 0x3F]` */
