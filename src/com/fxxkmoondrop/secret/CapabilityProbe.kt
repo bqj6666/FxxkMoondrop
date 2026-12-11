@@ -91,6 +91,9 @@ class CapabilityProbe(
     /** alpha2.41.31: 查询设备是否支持指定 GAIA feature bit */
     fun hasFeature(id: Int): Boolean = id in features
 
+    /** 能力表是否已经拿到（区分「没这个 feature」和「还没探测完」）。 */
+    fun hasFeatures(): Boolean = features.isNotEmpty()
+
     /**
      * alpha2.41.4: 响应驱动能力标记 —— 设备对某 feature 的任何成功响应
      * 都证明该 feature 受支持（无需能力位图）。由 GaiaPacketHandler 调用。

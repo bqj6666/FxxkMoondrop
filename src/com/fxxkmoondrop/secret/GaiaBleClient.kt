@@ -900,6 +900,22 @@ class GaiaBleClient private constructor(
         return ProbeBudget.allow(name)
     }
 
+    /**
+     * 档案解析用的设备名。
+     *
+     * connectedDeviceName 只在部分连接路径上被赋值，很多场景是 null，
+     * 于是型号档案永远匹配不上（表现为「改映射没用」）。这里按
+     * 已连接名 → 扫描缓存名 → 系统已配对名 的顺序回退。
+     */
+    private fun profileName(): String? {
+        connectedDeviceName?.let { if (it.isNotEmpty()) return it }
+        cachedLeName?.let { if (it.isNotEmpty()) return it }
+        val addr = deviceAddress ?: return null
+        return runCatching {
+            BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(addr)?.name
+        }.getOrNull()
+    }
+
     @Synchronized
     private fun retryConnect() {
         // 3.3.2: 非本模块支持的设备不再无休止重连（见 shouldKeepRetrying 说明）。
@@ -1175,7 +1191,20 @@ class GaiaBleClient private constructor(
         connected = true
         gaiaReady = true
         setDcBridge(DeviceControlBridge)
-        try { DeviceControlBridge.applyProfile(AncProfileLib.resolveDc(connectedDeviceName)) } catch (_: Exception) { }
+        try { DeviceControlBridge.applyProfile(AncProfileLib.resolveDc(profileName())) } catch (_: Exception) { }
+        // 系统 Battery Service（0x180F）的电量：GAIA 电量只在小部分机型上存在，
+        // 先把系统值放进缓存，界面就有东西可显示；GAIA 回包到了会覆盖它。
+        runCatching {
+            val addr = deviceAddress
+            if (addr != null) {
+                val dev = BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(addr)
+                val level = dev?.let {
+                    runCatching { it.javaClass.getMethod("getBatteryLevel").invoke(it) as Int }
+                            .getOrNull() ?: -1
+                } ?: -1
+                if (level >= 0) BatteryStore.set(addr, level)
+            }
+        }
     }
 
     private fun failSession(message: String) {
@@ -1273,6 +1302,9 @@ class GaiaBleClient private constructor(
 
     fun fetchBatteryLevels() {
         if (simConnected) return
+        // 能力表已经明确没有 BAITERY feature 的设备（如太空漫游一代），查询永远没有回包，
+        // 只会每轮刷一条 TX 日志。电量改由系统 Battery Service（0x180F）提供。
+        if (probe.hasFeatures() && !probe.hasFeature(GaiaConstants.FEATURE_BATTERY)) return
         val payload = byteArrayOf(GaiaConstants.BATTERY_LEFT.toByte(), GaiaConstants.BATTERY_RIGHT.toByte())
         writeCommand(GaiaConstants.FEATURE_BATTERY, GaiaConstants.CMD_GET_BATTERY_LEVELS, payload)
     }
@@ -1464,7 +1496,7 @@ class GaiaBleClient private constructor(
             return
         }
         Log.d(GaiaConstants.TAG, "fetchAncMode path=" + probe.ancPath +
-                " devName=" + connectedDeviceName +
+                " devName=" + profileName() +
                 " profile=" + AncProfileLib.matchedProfileName(connectedDeviceName))
         when (probe.ancPath) {
             GaiaCommands.ANC_PATH_ANC_V2 ->
@@ -1569,7 +1601,7 @@ class GaiaBleClient private constructor(
         }
         val sp = context?.getSharedPreferences("cfg", 0)
         val customSet = (sp?.getInt("anc_map_custom", 0) ?: 0) == 1
-        Log.d(GaiaConstants.TAG, "readAncGetMap devName=" + connectedDeviceName +
+        Log.d(GaiaConstants.TAG, "readAncGetMap devName=" + profileName() +
                 " customSet=" + customSet + " ctx=" + (context != null))
         val m = AncProfileLib.resolveGetMap(connectedDeviceName, customSet)
         AppLog.d(GaiaConstants.TAG, "ancGetMap " + (m?.contentToString() ?: "null(fallback indexOf)") +
