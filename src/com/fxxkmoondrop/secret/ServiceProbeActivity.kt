@@ -40,9 +40,7 @@ class ServiceProbeActivity : BaseActivity() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(pal.surface)
-        val sbh = resources.getIdentifier("status_bar_height", "dimen", "android")
-                .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
-        root.setPadding(dp(12), sbh + dp(8), dp(12), dp(16))
+        M3Ui.applyEdgeToEdgePadding(root, dp(12), dp(8), dp(12), dp(16))
 
         val header = LinearLayout(this)
         header.orientation = LinearLayout.HORIZONTAL
@@ -150,6 +148,8 @@ class ServiceProbeActivity : BaseActivity() {
                     }
                 }
                 try { g.disconnect() } catch (_: Throwable) { }
+                try { g.close() } catch (_: Throwable) { }
+                if (gatt === g) gatt = null
             }
         }
     }

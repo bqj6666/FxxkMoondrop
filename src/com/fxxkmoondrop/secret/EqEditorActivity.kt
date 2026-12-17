@@ -76,9 +76,6 @@ class EqEditorActivity : BaseActivity() {
         super.onCreate(savedInstanceState)
         pal = ThemeUtil.Palette(this)
 
-        val sbh = resources.getIdentifier("status_bar_height", "dimen", "android")
-                .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
-
         // 官方大标题页（带返回键版本）：返回键属于标题栏、随栏一起收缩
         val page = M3Ui.largeHeaderPageWithBack(this, pal, Lang.t("均衡器", "Equalizer")) { finish() }
 
@@ -97,7 +94,7 @@ class EqEditorActivity : BaseActivity() {
         loading.addView(ind)
         val lt = TextView(this)
         lt.text = Lang.t("正在读取耳机参数…", "Reading from headset…")
-        lt.textSize = 13f
+        lt.textSize = 14f
         lt.setTextColor(pal.onVariant)
         lt.gravity = Gravity.CENTER
         lt.setPadding(0, dp(16), 0, 0)
@@ -120,7 +117,7 @@ class EqEditorActivity : BaseActivity() {
         errorBox.addView(status, LinearLayout.LayoutParams(-1, -2))
 
         retryBtn = m3Text(Lang.t("重试", "Retry")) { doRead(null) }
-        errorBox.addView(retryBtn, LinearLayout.LayoutParams(-2, dp(40)).also {
+        errorBox.addView(retryBtn, LinearLayout.LayoutParams(-2, -2).also {
             it.topMargin = dp(8); it.gravity = Gravity.CENTER_HORIZONTAL
         })
 

@@ -36,7 +36,6 @@ import androidx.lifecycle.LifecycleOwner
 class SettingsFragment : Fragment() {
 
     private lateinit var pal: ThemeUtil.Palette
-    private var statusBarH = 0
     private var simConnBtn: MaterialButton? = null
     private val simRestoreHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val simRestoreRunnable = object : Runnable {
@@ -87,14 +86,9 @@ class SettingsFragment : Fragment() {
         Lang.refresh(requireContext())
         pal = ThemeUtil.Palette(requireContext())
 
-        // alpha1.36: 窗口背景=surface + 系统栏透明（顶部完全铺满，无空白带；深浅色自适应）
-        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
-        if (resId > 0) statusBarH = resources.getDimensionPixelSize(resId)
-
         val root = LinearLayout(requireContext())
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(pal.surface)
-        root.setPadding(0, statusBarH, 0, 0)
 
         // alpha2.53: M3 LargeTopAppBar —— 大标题居上不动，内容从下方穿过，下翻时标题收缩（对齐官方）
         val page = M3Ui.largeHeaderPage(requireActivity(), pal, Lang.t("设置", "Settings"))
@@ -803,21 +797,16 @@ class SettingsFragment : Fragment() {
         updRows.add(rowFreq)
 
         val updCard = M3Ui.groupCard(requireActivity(), pal, *updRows.toTypedArray())
-        val updInner = updCard.getChildAt(0) as? LinearLayout
-        // 「联网检查更新」是这一组的总开关：关掉时其余各项（含分隔细缝）全部隐藏
+        // 「联网检查更新」是这一组的总开关：关掉时其余各分段同步隐藏并重排圆角
         val subRows = ArrayList<View>()
         if (rowUpdateAvail != null) subRows.add(rowUpdateAvail)
         subRows.add(rowChannel)
         subRows.add(rowAutoUpdate)
         subRows.add(rowFreq)
-        if (updInner != null) {
-            for (i in 1 until updInner.childCount) subRows.add(updInner.getChildAt(i))
-        }
         fun applyUpdateVisibility(animate: Boolean) {
             val on = UpdateChecker.isEnabled(requireContext())
             for (v in subRows) {
-                if (animate) M3Ui.reveal(v, on)
-                else v.visibility = if (on) View.VISIBLE else View.GONE
+                M3Ui.setRowVisible(v, on, animate)
             }
         }
         applyUpdateVisibility(false)

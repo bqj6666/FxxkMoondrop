@@ -52,7 +52,7 @@ class ThemeSettingsActivity : BaseActivity() {
                 arrayOf(Lang.t("跟随系统", "System"), Lang.t("浅色", "Light"), Lang.t("深色", "Dark")),
                 ThemeUtil.themeMode(this)) { mi ->
             sp().edit().putInt("theme_mode", mi).commit()
-            recreate()
+            recreateSmooth()
         }
 
         // 强调色（种子色）：只在跟固定主色时才显示。
@@ -84,7 +84,7 @@ class ThemeSettingsActivity : BaseActivity() {
                 ColorSpec.entries.map { Lang.t(it.zh, it.en) }.toTypedArray(),
                 ColorSpec.current(this).ordinal) { i ->
             ColorSpec.set(this, ColorSpec.entries[i])
-            recreate()
+            recreateSmooth()
         }
         val variantRow = M3Ui.dropdownRow(this, pal,
                 Lang.t("调色板风格", "Palette style"),
@@ -92,7 +92,7 @@ class ThemeSettingsActivity : BaseActivity() {
                 M3SchemeVariant.entries.map { Lang.t(it.zh, it.en) }.toTypedArray(),
                 M3SchemeVariant.current(this).ordinal) { i ->
             M3SchemeVariant.set(this, M3SchemeVariant.entries[i])
-            recreate()
+            recreateSmooth()
         }
         body.addView(M3Ui.groupCard(this, pal, dynRow, amoledRow, stdRow, variantRow),
                 LinearLayout.LayoutParams(-1, -2))
@@ -162,26 +162,28 @@ class ThemeSettingsActivity : BaseActivity() {
         row.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
         val cur = ThemeUtil.seed(this)
         ThemeUtil.SEEDS.forEachIndexed { i, color ->
+            val hit = android.widget.FrameLayout(this)
+            hit.contentDescription = ThemeUtil.SEED_NAMES[i]
+            val mask = GradientDrawable()
+            mask.shape = GradientDrawable.OVAL
+            mask.setColor(0xFFFFFFFF.toInt())
+            hit.background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf((pal.onSurface and 0x00FFFFFF) or 0x33000000),
+                    null, mask)
             val dot = View(this)
             val dg = GradientDrawable()
             dg.shape = GradientDrawable.OVAL
             dg.setColor(color)
             if (i == cur) dg.setStroke(dp(3), pal.onSurface)
-            // 点选反馈：圆点蒙版 + 主题涟漪，与列表行一致的按下观感
-            val mask = GradientDrawable()
-            mask.shape = GradientDrawable.OVAL
-            mask.setColor(0xFFFFFFFF.toInt())
-            dot.background = android.graphics.drawable.RippleDrawable(
-                    android.content.res.ColorStateList.valueOf(
-                            (pal.onSurface and 0x00FFFFFF) or 0x33000000),
-                    dg, mask)
-            val lp = LinearLayout.LayoutParams(dp(26), dp(26))
-            lp.marginStart = dp(6)
-            dot.setOnClickListener {
+            dot.background = dg
+            dot.isClickable = false
+            hit.addView(dot, android.widget.FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
+            hit.setOnClickListener {
                 sp().edit().putInt("seed", i).putBoolean("dynamic_color", false).commit()
-                recreate()
+                recreateSmooth()
             }
-            row.addView(dot, lp)
+            val lp = LinearLayout.LayoutParams(dp(48), dp(48))
+            row.addView(hit, lp)
         }
         return row
     }
@@ -203,7 +205,7 @@ class ThemeSettingsActivity : BaseActivity() {
         sw.setOnCheckedChangeListener { _, c ->
             sp().edit().putBoolean(key, c).commit()
             afterChange?.invoke(c)
-            body.postDelayed({ if (!isFinishing) recreate() }, 260)
+            body.postDelayed({ if (!isFinishing) recreateSmooth() }, 260)
         }
         return sw
     }

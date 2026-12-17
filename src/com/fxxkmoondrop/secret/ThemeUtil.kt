@@ -40,6 +40,23 @@ class ThemeUtil {
         @JvmStatic
         fun amoledOn(c: Context): Boolean = amoled(c) && isDark(c)
 
+        /** 系统无障碍对比度偏好（API 34+ UiModeManager.contrast，范围 [-1.0, 1.0]）。 */
+        @JvmStatic
+        fun contrastLevel(c: Context): Double {
+            if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    val um = c.getSystemService(android.app.UiModeManager::class.java)
+                    if (um != null) return um.contrast.toDouble().coerceIn(-1.0, 1.0)
+                } catch (_: Throwable) { }
+            }
+            return 0.0
+        }
+
+        /** 用于 Activity onResume 检测任意主题项变更（模式/动态色/AMOLED/种子/规范/风格/对比度）。 */
+        @JvmStatic
+        fun themeSignature(c: Context): String =
+                "${themeMode(c)}|${dynColor(c)}|${amoled(c)}|${seed(c)}|${ColorSpec.current(c).key}|${M3SchemeVariant.current(c).key}|${contrastLevel(c)}"
+
         /** 种子颜色索引（动态色关闭时生效），默认 0=官方 LSPosed 粉 #f48fb1 */
         @JvmStatic
         fun seed(c: Context): Int =
@@ -69,18 +86,17 @@ class ThemeUtil {
         }
 
         /**
+         * 宿主进程注入时 `c.getColor(R.color.*)` 可能因宿主 Resources 不含模块 ID 抛异常；
+         * 统一经此安全读取并保留明确回退值。
+         */
+        private fun safeColor(c: Context, resId: Int, fallback: Int): Int = try {
+            c.getColor(resId)
+        } catch (_: Throwable) {
+            fallback
+        }
+
+        /**
          * 按**应用自己的**亮暗偏好解析 @color 资源。
-         *
-         * ## 为什么不能直接 c.getColor()
-         *
-         * 本应用亮暗由 theme_mode 偏好决定（0 跟随系统 / 1 浅色 / 2 深色），
-         * 不是系统 uiMode。但资源限定符（values vs values-night）**只认系统 uiMode**。
-         * 两者不一致时（典型：手机深色、用户把 app 设成浅色）直接 getColor
-         * 会拿到 night 的值，界面串色。全项目没有
-         * AppCompatDelegate.setDefaultNightMode，不能指望系统同步。
-         *
-         * 这里按 dark 参数重写 Configuration.uiMode 再取色，保证「app 说了算」，
-         * 同时色值集中在 values / values-night 的 colors.xml，Kotlin 里不出现颜色字面量。
          */
         @JvmStatic
         fun themedColor(c: Context, dark: Boolean, resId: Int): Int = try {
@@ -91,11 +107,6 @@ class ThemeUtil {
                     else android.content.res.Configuration.UI_MODE_NIGHT_NO)
             c.createConfigurationContext(cfg).getColor(resId)
         } catch (_: Throwable) {
-            // 兜底必须是**不会抛**的：这层代码也会在别的进程里跑（蓝牙详情页注入，
-            // Context 是 Settings 的 Resources，解析不到本应用的 @color id → 直接抛
-            // Resources$NotFoundException，于是整个注入面板构建失败、只剩一行标题）。
-            // 返回 0 无所谓：调用点都是 `dyn(系统动态色, themedColor(...))`，
-            // dyn 能取到系统色时这个兜底值根本不会被使用。
             try {
                 c.getColor(resId)
             } catch (_: Throwable) {
@@ -129,10 +140,7 @@ class ThemeUtil {
     }
 
     /**
-     * 一套与 Material 3 语义角色对齐的色板（深浅／动态／种子／AMOLED 全支持）。
-     *
-     * 角色对照：primary=primary、container=secondaryContainer（指示器/图标底/chip）、
-     * surface=surface、card=surfaceContainer。
+     * 一套与 Material 3 Expressive 语义角色完全对齐的色板（深浅／动态／种子／AMOLED 全支持）。
      */
     class Palette(c: Context) {
         @JvmField val dark: Boolean
@@ -141,20 +149,34 @@ class ThemeUtil {
         @JvmField val onPrimary: Int
         @JvmField val container: Int
         @JvmField val onContainer: Int
-        /** M3 secondaryContainer：导航抽屉选中 pill、筛选 chip 等"次级选中"角色的规范用色。 */
+        @JvmField val secondary: Int
+        @JvmField val onSecondary: Int
         @JvmField val secondaryContainer: Int
         @JvmField val onSecondaryContainer: Int
+        @JvmField val tertiary: Int
+        @JvmField val onTertiary: Int
+        @JvmField val tertiaryContainer: Int
+        @JvmField val onTertiaryContainer: Int
+        @JvmField val error: Int
+        @JvmField val onError: Int
+        @JvmField val errorContainer: Int
+        @JvmField val onErrorContainer: Int
         @JvmField val surface: Int
+        @JvmField val surfaceBase: Int
+        @JvmField val surfaceContainerLowest: Int
+        @JvmField val surfaceContainerLow: Int
+        @JvmField val surfaceContainer: Int
+        @JvmField val surfaceContainerHigh: Int
+        @JvmField val surfaceContainerHighest: Int
         @JvmField val card: Int
-        /** 卡片描边色；0 表示不描边（仅 AMOLED 下启用，用于区分同为纯黑的层级） */
         @JvmField val cardStroke: Int
         @JvmField val onSurface: Int
         @JvmField val onVariant: Int
         @JvmField val outline: Int
-        /** 卡片间/行间分隔线色（AMOLED 下与描边同源） */
         @JvmField val divider: Int
-        /** M3 surfaceContainerHighest：开关关闭态轨道、未选中容器 */
-        @JvmField val surfaceContainerHighest: Int
+        @JvmField val inverseSurface: Int
+        @JvmField val inverseOnSurface: Int
+        @JvmField val inversePrimary: Int
         @JvmField val green: Int
         @JvmField val red: Int
 
@@ -167,18 +189,33 @@ class ThemeUtil {
             val onPrim: Int
             var cont: Int
             var onCont: Int
-            var secCont: Int
-            var onSecCont: Int
-            val surf: Int
-            val cardC: Int
+            val sec: Int
+            val onSec: Int
+            val secCont: Int
+            val onSecCont: Int
+            val tert: Int
+            val onTert: Int
+            val tertCont: Int
+            val onTertCont: Int
+            val err: Int
+            val onErr: Int
+            val errCont: Int
+            val onErrCont: Int
+            var surf: Int
+            var sBase: Int
+            var sLowest: Int
+            var sLow: Int
+            var sCont: Int
+            var sHigh: Int
+            var sHighest: Int
+            var cardC: Int
+            val invSurf: Int
+            val invOnSurf: Int
+            val invPrim: Int
 
-            // 配色统一走 HCT：从 seed/壁纸色按 M3 规范的 tone 生成完整角色
-            // （浅色 primary=40 / container=90 / surface=98；深色 80/30/6…）。
-            // 具体 tone 表由「色彩规范」决定：Material 3 (2021) 或 Expressive (2025)。
-            // 失败时（roles 返回 null）再退回下面的动态色 / 经典近似分支。
             val m3: Map<String, Int>? = runCatching {
                 val raw = if (dynColor(c)) dyn(c, "system_accent1_500", seedColor(c)) else seedColor(c)
-                M3Scheme.roles(raw, M3SchemeVariant.current(c), dark, ColorSpec.current(c))
+                M3Scheme.roles(raw, M3SchemeVariant.current(c), dark, ColorSpec.current(c), contrastLevel(c))
             }.getOrNull()
 
             if (m3 != null) {
@@ -186,107 +223,163 @@ class ThemeUtil {
                 onPrim = m3.getValue("onPrimary")
                 cont = m3.getValue("primaryContainer")
                 onCont = m3.getValue("onPrimaryContainer")
-                surf = if (on) android.graphics.Color.BLACK else m3.getValue("surface")
-                cardC = if (on) c.getColor(R.color.m3_amoled_card) else m3.getValue("surfaceContainer")
-                onSurface = m3.getValue("onSurface")
+                sec = m3.getValue("secondary")
+                onSec = m3.getValue("onSecondary")
                 secCont = m3.getValue("secondaryContainer")
                 onSecCont = m3.getValue("onSecondaryContainer")
+                tert = m3.getValue("tertiary")
+                onTert = m3.getValue("onTertiary")
+                tertCont = m3.getValue("tertiaryContainer")
+                onTertCont = m3.getValue("onTertiaryContainer")
+                err = m3.getValue("error")
+                onErr = m3.getValue("onError")
+                errCont = m3.getValue("errorContainer")
+                onErrCont = m3.getValue("onErrorContainer")
+
+                sBase = m3.getValue("surface")
+                sLowest = m3.getValue("surfaceContainerLowest")
+                sLow = m3.getValue("surfaceContainerLow")
+                sCont = m3.getValue("surfaceContainer")
+                sHigh = m3.getValue("surfaceContainerHigh")
+                sHighest = m3.getValue("surfaceContainerHighest")
+                if (!dark) {
+                    // Android 16 Settings (MD3e): 浅色用微着色的 surfaceContainer 作页面底，纯白 surfaceContainerLowest 作卡片
+                    surf = sCont
+                    cardC = sLowest
+                } else {
+                    surf = sBase
+                    cardC = sCont
+                }
+
+                onSurface = m3.getValue("onSurface")
+                onVariant = m3.getValue("onSurfaceVariant")
+                outline = m3.getValue("outline")
+                cardStroke = m3.getValue("outlineVariant")
+                invSurf = m3.getValue("inverseSurface")
+                invOnSurf = m3.getValue("inverseOnSurface")
+                invPrim = m3.getValue("inversePrimary")
+                green = themedColor(c, dark, R.color.m3_green)
+                red = err
             } else if (dynColor(c)) {
-                prim = dyn(c, "system_accent1_400", themedColor(c, dark, R.color.m3_primary))
-                // 浅色下 primary 是深色，文字必须用白；深色下 primary 是浅色，文字用深色
-                onPrim = dyn(c, "system_accent1_900", themedColor(c, dark, R.color.m3_on_primary))
-                cont = dyn(c, if (dark) "system_accent1_800" else "system_accent1_50", themedColor(c, dark, R.color.m3_primary_container))
-                onCont = dyn(c, if (dark) "system_accent1_50" else "system_accent1_900", themedColor(c, dark, R.color.m3_on_primary_container))
-                // 页面底色：深色取 neutral1_900，浅色取 neutral1_10。
-                // ⚠️ 两个 key 必须按 dark 分支 —— system_neutral1_900 **恒为深色**，
-                //    浅色模式下也用它，整页会变黑而文字仍是深色，糊成一团。
-                //    （3.3.1 引入过这个回归，别再把 if (dark) 去掉。）
-                // 页面底色 / 卡片 = 一对**官方 M3 角色**，全部取自动态 neutral 调色板：
-                //   页面底 = surfaceContainer（tone 94，框架里最接近的是 neutral1_50）
-                //   卡片   = surface       （tone 98，neutral1_10）
-                // 这样「浅底 + 更亮卡片」的层级完全由 tone 差（4 档）表达，
-                // 不再往底色里手掺黑（那会把壁纸中性色污染成假灰，也不符合规范）。
-                // 深色：页面底 neutral1_900(tone10)、卡片 neutral1_800(tone20)，卡片同样更亮。
-                // ⚠️ neutral1_0 = 白、neutral1_1000 = 黑（框架命名是反的，实测确认）。
-                surf = if (on) android.graphics.Color.BLACK
-                else dyn(c, if (dark) "system_neutral1_900" else "system_neutral1_50",
-                        themedColor(c, dark, R.color.m3_surface))
-                // 卡片走中性 surfaceContainer。绝不使用强调色，否则整页被染成强调色相。
-                cardC = if (on) c.getColor(R.color.m3_amoled_card)
-                else dyn(c, if (dark) "system_neutral1_800" else "system_neutral1_10",
-                        themedColor(c, dark, R.color.m3_surface_container))
+                prim = dyn(c, if (dark) "system_accent1_200" else "system_accent1_600", themedColor(c, dark, R.color.m3_primary))
+                onPrim = dyn(c, if (dark) "system_accent1_800" else "system_accent1_0", themedColor(c, dark, R.color.m3_on_primary))
+                cont = dyn(c, if (dark) "system_accent1_700" else "system_accent1_100", themedColor(c, dark, R.color.m3_primary_container))
+                onCont = dyn(c, if (dark) "system_accent1_100" else "system_accent1_900", themedColor(c, dark, R.color.m3_on_primary_container))
+
+                sec = dyn(c, if (dark) "system_accent2_200" else "system_accent2_600", themedColor(c, dark, R.color.m3_secondary))
+                onSec = dyn(c, if (dark) "system_accent2_800" else "system_accent2_0", themedColor(c, dark, R.color.m3_on_secondary))
+                secCont = dyn(c, if (dark) "system_accent2_700" else "system_accent2_100", themedColor(c, dark, R.color.m3_secondary_container))
+                onSecCont = dyn(c, if (dark) "system_accent2_100" else "system_accent2_900", themedColor(c, dark, R.color.m3_on_secondary_container))
+
+                tert = dyn(c, if (dark) "system_accent3_200" else "system_accent3_600", themedColor(c, dark, R.color.m3_tertiary))
+                onTert = dyn(c, if (dark) "system_accent3_800" else "system_accent3_0", themedColor(c, dark, R.color.m3_on_tertiary))
+                tertCont = dyn(c, if (dark) "system_accent3_700" else "system_accent3_100", themedColor(c, dark, R.color.m3_tertiary_container))
+                onTertCont = dyn(c, if (dark) "system_accent3_100" else "system_accent3_900", themedColor(c, dark, R.color.m3_on_tertiary_container))
+
+                err = themedColor(c, dark, R.color.m3_error)
+                onErr = themedColor(c, dark, R.color.m3_on_error)
+                errCont = themedColor(c, dark, R.color.m3_error_container)
+                onErrCont = themedColor(c, dark, R.color.m3_on_error_container)
+
+                sBase = dyn(c, if (dark) "system_neutral1_900" else "system_neutral1_50", themedColor(c, dark, R.color.m3_surface))
+                sLowest = dyn(c, if (dark) "system_neutral1_1000" else "system_neutral1_0", themedColor(c, dark, R.color.m3_surface_container_lowest))
+                sLow = dyn(c, if (dark) "system_neutral1_900" else "system_neutral1_10", themedColor(c, dark, R.color.m3_surface_container_low))
+                sCont = dyn(c, if (dark) "system_neutral1_800" else "system_neutral1_50", themedColor(c, dark, R.color.m3_surface_container))
+                sHigh = dyn(c, if (dark) "system_neutral1_700" else "system_neutral1_100", themedColor(c, dark, R.color.m3_surface_container_high))
+                sHighest = dyn(c, if (dark) "system_neutral1_700" else "system_neutral1_100", themedColor(c, dark, R.color.m3_surface_container_highest))
+                surf = if (!dark) sCont else sBase
+                cardC = if (!dark) sLowest else sCont
+
                 onSurface = dyn(c, if (dark) "system_neutral1_100" else "system_neutral1_900", themedColor(c, dark, R.color.m3_on_surface))
-                secCont = dyn(c, if (dark) "system_accent1_800" else "system_accent1_50",
-                        themedColor(c, dark, R.color.m3_primary_container))
-                onSecCont = dyn(c, if (dark) "system_accent1_50" else "system_accent1_900",
-                        themedColor(c, dark, R.color.m3_on_primary_container))
+                onVariant = dyn(c, if (dark) "system_neutral1_200" else "system_neutral1_700", themedColor(c, dark, R.color.m3_on_surface_variant))
+                outline = dyn(c, if (dark) "system_neutral1_400" else "system_neutral1_500", themedColor(c, dark, R.color.m3_outline))
+                cardStroke = dyn(c, if (dark) "system_neutral1_700" else "system_neutral1_200", themedColor(c, dark, R.color.m3_outline_variant))
+                invSurf = dyn(c, if (dark) "system_neutral1_100" else "system_neutral1_800", themedColor(c, dark, R.color.m3_inverse_surface))
+                invOnSurf = dyn(c, if (dark) "system_neutral1_800" else "system_neutral1_50", themedColor(c, dark, R.color.m3_inverse_on_surface))
+                invPrim = dyn(c, if (dark) "system_accent1_600" else "system_accent1_200", themedColor(c, dark, R.color.m3_inverse_primary))
+                green = themedColor(c, dark, R.color.m3_green)
+                red = themedColor(c, dark, R.color.m3_red)
             } else {
-                // 种子色生成（官方 LSPosed seed 近似调色）
                 val seed = seedColor(c)
                 prim = if (dark) mix(seed, 0.55f, false) else seed
                 onPrim = if (dark) mix(seed, 0.55f, true) else themedColor(c, dark, R.color.m3_on_primary)
                 cont = if (dark) mix(seed, 0.60f, false) else mix(seed, 0.72f, true)
                 onCont = if (dark) mix(seed, 0.60f, true) else mix(seed, 0.55f, false)
-                surf = if (on) android.graphics.Color.BLACK else themedColor(c, dark, R.color.m3_surface)
-                cardC = if (on) c.getColor(R.color.m3_amoled_card) else themedColor(c, dark, R.color.m3_surface_container)
-                onSurface = themedColor(c, dark, R.color.m3_on_surface)
-                secCont = themedColor(c, dark, R.color.m3_primary_container)
-                onSecCont = themedColor(c, dark, R.color.m3_on_primary_container)
-            }
+                sec = themedColor(c, dark, R.color.m3_secondary)
+                onSec = themedColor(c, dark, R.color.m3_on_secondary)
+                secCont = themedColor(c, dark, R.color.m3_secondary_container)
+                onSecCont = themedColor(c, dark, R.color.m3_on_secondary_container)
+                tert = themedColor(c, dark, R.color.m3_tertiary)
+                onTert = themedColor(c, dark, R.color.m3_on_tertiary)
+                tertCont = themedColor(c, dark, R.color.m3_tertiary_container)
+                onTertCont = themedColor(c, dark, R.color.m3_on_tertiary_container)
+                err = themedColor(c, dark, R.color.m3_error)
+                onErr = themedColor(c, dark, R.color.m3_on_error)
+                errCont = themedColor(c, dark, R.color.m3_error_container)
+                onErrCont = themedColor(c, dark, R.color.m3_on_error_container)
 
-            // 次级文字 / 描边也全部走动态中性调色板（M3 onSurfaceVariant=tone30、outline=tone50、
-            // outlineVariant=tone80；深色反向取亮几档）。原先这三格是写死的紫调字面量，
-            // 动态取色下整页是壁纸色、只有描边还是基线紫，层级看着发脏。
-            if (m3 != null) {
-                onVariant = m3.getValue("onSurfaceVariant")
-                outline = m3.getValue("outline")
-            } else {
-                onVariant = dyn(c, if (dark) "system_neutral1_200" else "system_neutral1_700",
-                        themedColor(c, dark, R.color.m3_on_surface_variant))
-                outline = dyn(c, if (dark) "system_neutral1_400" else "system_neutral1_500",
-                        themedColor(c, dark, R.color.m3_outline))
+                sBase = themedColor(c, dark, R.color.m3_surface)
+                sLowest = themedColor(c, dark, R.color.m3_surface_container_lowest)
+                sLow = themedColor(c, dark, R.color.m3_surface_container_low)
+                sCont = themedColor(c, dark, R.color.m3_surface_container)
+                sHigh = themedColor(c, dark, R.color.m3_surface_container_high)
+                sHighest = themedColor(c, dark, R.color.m3_surface_container_highest)
+                surf = if (!dark) sCont else sBase
+                cardC = if (!dark) sLowest else sCont
+
+                onSurface = themedColor(c, dark, R.color.m3_on_surface)
+                onVariant = themedColor(c, dark, R.color.m3_on_surface_variant)
+                outline = themedColor(c, dark, R.color.m3_outline)
+                cardStroke = themedColor(c, dark, R.color.m3_outline_variant)
+                invSurf = themedColor(c, dark, R.color.m3_inverse_surface)
+                invOnSurf = themedColor(c, dark, R.color.m3_inverse_on_surface)
+                invPrim = themedColor(c, dark, R.color.m3_inverse_primary)
+                green = themedColor(c, dark, R.color.m3_green)
+                red = themedColor(c, dark, R.color.m3_red)
             }
-            green = themedColor(c, dark, R.color.m3_green)
-            red = themedColor(c, dark, R.color.m3_red)
 
             if (on) {
-                // alpha2.52: 纯黑底上不放强调色容器，改用中性抬高色，
-                // 避免纯黑页面上残留暖／彩色块（旧实现 = 强调色 x0.55，仍是暖棕）
-                cont = c.getColor(R.color.m3_amoled_container)
+                surf = android.graphics.Color.BLACK
+                cardC = safeColor(c, R.color.m3_amoled_card, 0xFF101010.toInt())
+                sBase = android.graphics.Color.BLACK
+                sLowest = android.graphics.Color.BLACK
+                sLow = 0xFF0A0A0A.toInt()
+                sCont = cardC
+                sHigh = 0xFF1A1A1A.toInt()
+                sHighest = safeColor(c, R.color.m3_amoled_surface_container_highest, 0xFF262626.toInt())
+                cont = safeColor(c, R.color.m3_amoled_container, 0xFF1C1C1C.toInt())
                 onCont = onSurface
             }
-            // 3.3.1: 卡片改为 M3 **Outlined** 规范（= org.lsposed.manager 的做法）。
-            //
-            // 依据 material-1.14.0.aar 实测：
-            //   Widget.Material3.CardView.Outlined
-            //     strokeWidth = m3_comp_outlined_card_outline_width = **1dp**
-            //   描边色用 M3 的 outlineVariant（低对比，不是 outline）。
-            //
-            // 上一次（alpha2.52）把描边整个去掉，用户反馈"卡片选项还是一样丑"——
-            // 纯靠填充色差分层在浅色下几乎看不见（#FFFFFF 卡片 vs #F3EDF7 底）。
-            // 现在按 M3 规范补回细描边，与 LSPosed 设置页观感一致。
-            //
-            // AMOLED 纯黑下同样保留：卡片 #101010 与纯黑背景几乎同色，
-            // 没有描边就彻底分不出层级。
-            cardStroke = if (m3 != null) m3.getValue("outlineVariant")
-            else dyn(c, if (dark) "system_neutral1_700" else "system_neutral1_200",
-                    themedColor(c, dark, R.color.m3_outline_variant))
-            // 卡片间/行间分隔线沿用 outline 淡线（LSPosed 用间距分隔，仅在合并卡内保留细线）
+
             divider = ((outline and 0x00FFFFFF) or 0x2E000000.toInt())
-            // 注：Android 的 tonal palette 只提供 tone 0/10/50/100/200…/1000，没有 90。
-            // 原先写 system_neutral1_90 会 getIdentifier 失败 → 永远走 fallback，
-            // 等于浅色下这格从未跟随壁纸。改用最接近的有效 tone 100。
-            surfaceContainerHighest = if (on) c.getColor(R.color.m3_amoled_surface_container_highest)
-            else dyn(c, if (dark) "system_neutral1_700" else "system_neutral1_100", themedColor(c, dark, R.color.m3_surface_container_highest))
 
             primary = prim
             onPrimary = onPrim
             container = cont
             onContainer = onCont
+            secondary = sec
+            onSecondary = onSec
             secondaryContainer = secCont
             onSecondaryContainer = onSecCont
+            tertiary = tert
+            onTertiary = onTert
+            tertiaryContainer = tertCont
+            onTertiaryContainer = onTertCont
+            error = err
+            onError = onErr
+            errorContainer = errCont
+            onErrorContainer = onErrCont
             surface = surf
+            surfaceBase = sBase
+            surfaceContainerLowest = sLowest
+            surfaceContainerLow = sLow
+            surfaceContainer = sCont
+            surfaceContainerHigh = sHigh
+            surfaceContainerHighest = sHighest
             card = cardC
+            inverseSurface = invSurf
+            inverseOnSurface = invOnSurf
+            inversePrimary = invPrim
         }
     }
 }

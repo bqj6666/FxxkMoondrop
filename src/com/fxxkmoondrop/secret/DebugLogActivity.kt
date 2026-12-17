@@ -47,8 +47,8 @@ class DebugLogActivity : BaseActivity() {
         val ops = LinearLayout(this)
         ops.orientation = LinearLayout.HORIZONTAL
         ops.setPadding(dp(4), dp(4), dp(4), dp(4))
-        ops.addView(btn(Lang.t("刷新", "Refresh")) { load() }, LinearLayout.LayoutParams(0, dp(40), 1f))
-        ops.addView(btn(Lang.t("复制全部", "Copy all")) { copyAll() }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        ops.addView(btn(Lang.t("刷新", "Refresh")) { load() }, LinearLayout.LayoutParams(0, -2, 1f))
+        ops.addView(btn(Lang.t("复制全部", "Copy all")) { copyAll() }, LinearLayout.LayoutParams(0, -2, 1f))
 
         box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
@@ -69,8 +69,7 @@ class DebugLogActivity : BaseActivity() {
     }
 
     private fun btn(text: String, onClick: () -> Unit): TextView {
-        val b = M3Ui.textButton(this, pal, text) { onClick() }
-        return b
+        return M3Ui.textActionButton(this, pal, text) { onClick() }
     }
 
     /** 拉一次日志：应用内 AppLog 快照 + 相关 logcat（走 RootShell） */

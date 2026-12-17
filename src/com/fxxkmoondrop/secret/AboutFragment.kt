@@ -357,9 +357,6 @@ class AboutFragment : Fragment() {
         val root = LinearLayout(requireContext())
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(pal.surface)
-        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
-        val statusBarH = if (resId > 0) resources.getDimensionPixelSize(resId) else 0
-        root.setPadding(0, statusBarH, 0, 0)
         // alpha2.53: M3 LargeTopAppBar —— 大标题随滚动收缩（对齐官方）
         val page = M3Ui.largeHeaderPage(act, pal, Lang.t("关于", "About"))
 
@@ -395,7 +392,7 @@ class AboutFragment : Fragment() {
         header.addView(spacer(dp(16)))
         val appTitle = TextView(requireContext())
         appTitle.text = "MoonEar"
-        appTitle.textSize = 26f
+        appTitle.textSize = 28f
         appTitle.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         appTitle.setTextColor(pal.onSurface)
         header.addView(appTitle, LinearLayout.LayoutParams(-2, -2))
@@ -416,15 +413,15 @@ class AboutFragment : Fragment() {
         fun infoChip(text: String): TextView {
             val tv = TextView(requireContext())
             tv.text = text
-            tv.textSize = 13f
+            tv.textSize = 12f
             tv.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             tv.setTextColor(pal.onSurface)
             tv.gravity = Gravity.CENTER
             tv.setPadding(dp(14), dp(7), dp(14), dp(7))
             val cbg = GradientDrawable()
             cbg.cornerRadius = dp(16).toFloat()
-            cbg.setColor(android.graphics.Color.TRANSPARENT)
-            cbg.setStroke(dp(1), pal.cardStroke)
+            cbg.setColor(pal.surfaceContainerHigh)
+            cbg.setStroke(M3Ui.hairline(requireContext()), pal.cardStroke)
             tv.background = cbg
             return tv
         }
@@ -435,7 +432,7 @@ class AboutFragment : Fragment() {
         chipRow.addView(chip2, c2lp)
         header.addView(chipRow, LinearLayout.LayoutParams(-2, -2))
 
-        // 动作按钮：Star on GitHub（主）+ 反馈（次）
+        // 动作按钮：Star on GitHub（主 Filled）+ 检测更新（次 Filled Tonal）
         header.addView(spacer(dp(16)))
         val btnRow = LinearLayout(requireContext())
         btnRow.orientation = LinearLayout.HORIZONTAL
@@ -443,12 +440,10 @@ class AboutFragment : Fragment() {
         val star = M3Ui.filledButton(requireActivity(), pal, Lang.t("GitHub 仓库", "Repository")) {
             openUrl("https://github.com/bqj6666/FxxkMoondrop")
         }
-        // 「检测更新」同样受设置页「联网检查更新」开关控制：
-        // 关着就不出现（关着时点它必然失败，不如不显示），与下方「更新日志」保持一致。
         val updateEnabled = UpdateChecker.isEnabled(requireContext())
         btnRow.addView(star, LinearLayout.LayoutParams(0, -2, 1f))
         if (updateEnabled) {
-            val updBtn = M3Ui.filledButton(requireActivity(), pal,
+            val updBtn = M3Ui.tonalButton(requireActivity(), pal,
                     Lang.t("检测更新", "Check updates")) { manualCheckUpdate() }
             val ilp2 = LinearLayout.LayoutParams(0, -2, 1f)
             ilp2.marginStart = dp(8)

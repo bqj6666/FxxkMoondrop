@@ -49,9 +49,7 @@ class ConnectLogActivity : BaseActivity() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(pal.surface)
-        val sbh = resources.getIdentifier("status_bar_height", "dimen", "android")
-                .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
-        root.setPadding(dp(12), sbh + dp(8), dp(12), dp(16))
+        M3Ui.applyEdgeToEdgePadding(root, dp(12), dp(8), dp(12), dp(16))
 
         // 顶栏：返回按钮单独占 48dp，标题左对齐留 8dp 间距（上一版贴在一起看着怪）
         val header = LinearLayout(this)
@@ -96,7 +94,9 @@ class ConnectLogActivity : BaseActivity() {
         } catch (t: Throwable) {
             log("W", Lang.t("拉起监听服务失败：", "Failed to start service: ") + (t.message ?: ""))
         }
-        val started = try { GaiaBleClient.getInstance().connect(this, targetAddr) }
+        val gaiaClient = GaiaBleClient.getInstance()
+        gaiaClient.retainConnection(this)
+        val started = try { gaiaClient.connect(this, targetAddr) }
         catch (t: Throwable) { log("E", "connect() " + (t.message ?: "")); false }
         if (!started) {
             log("E", Lang.t("无法发起连接：蓝牙未开启 / 缺少权限 / 设备不在范围内",
@@ -185,6 +185,7 @@ class ConnectLogActivity : BaseActivity() {
     override fun onDestroy() {
         finished = true
         ui.removeCallbacksAndMessages(null)
+        GaiaBleClient.instance?.releaseConnection(this)
         super.onDestroy()
     }
 }

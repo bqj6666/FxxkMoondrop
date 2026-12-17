@@ -50,7 +50,6 @@ class OnboardingActivity : BaseActivity() {
     private lateinit var backBtn: TextView
     private lateinit var nextBtn: TextView
     private lateinit var permBox: LinearLayout
-    private var statusBarH = 0
     private var curPage = 0
     private var permLoading = false
     private var welcomeLoading = false
@@ -68,16 +67,10 @@ class OnboardingActivity : BaseActivity() {
         super.onCreate(savedInstanceState)
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         pal = ThemeUtil.Palette(this)
-        window.setBackgroundDrawable(ColorDrawable(pal.surface))
-        window.statusBarColor = android.graphics.Color.TRANSPARENT
-        window.navigationBarColor = android.graphics.Color.TRANSPARENT
-        val rid = resources.getIdentifier("status_bar_height", "dimen", "android")
-        if (rid > 0) statusBarH = resources.getDimensionPixelSize(rid)
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(pal.surface)
-        root.setPadding(dp(24), statusBarH, dp(24), dp(16))
 
         // 顶部只有「跳过」：第一次启动时它是唯一的提前退出入口，不放返回箭头。
         root.addView(buildTopRow(), LinearLayout.LayoutParams(-1, -2))
@@ -104,16 +97,9 @@ class OnboardingActivity : BaseActivity() {
         root.addView(dotsWrap, LinearLayout.LayoutParams(-1, -2))
 
         root.addView(buildBottomBar(), LinearLayout.LayoutParams(-1, -2))
-        // 目标 SDK 35+ 强制全屏铺设：底部按钮必须自己让开系统手势条，否则贴着屏幕下沿。
-        root.setOnApplyWindowInsetsListener { v, insets ->
-            val nav = if (Build.VERSION.SDK_INT >= 30)
-                insets.getInsets(WindowInsets.Type.navigationBars()).bottom
-            else
-                insets.systemWindowInsetBottom
-            v.setPadding(dp(24), statusBarH, dp(24), dp(16) + nav)
-            insets
-        }
+        M3Ui.applyEdgeToEdgePadding(root, dp(24), 0, dp(24), dp(16))
         setContentView(root)
+        M3Ui.fitSystemBars(this, pal)
         syncChrome()
         Log.d(TAG, "onboarding shown")
     }
@@ -634,8 +620,7 @@ class OnboardingActivity : BaseActivity() {
         wrap.addView(spacer(dp(12)))
         wrap.addView(hint(Lang.t(this,
                 "应用只访问 GitHub 公开接口查询版本与更新说明，不发送设备信息，也不收集数据。",
-                "The app only queries GitHub's public API for version and release information. No device information is sent and nothing is collected." +
-                        "No device information is sent and nothing is collected.")))
+                "The app only queries GitHub's public API for version and release information. No device information is sent and nothing is collected.")))
         return buildPage(Lang.t(this, "更新", "Updates"),
                 Lang.t(this, "联网查询新版本与更新通道。",
                         "Online update checks and the update channel."),

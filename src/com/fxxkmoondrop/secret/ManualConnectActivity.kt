@@ -34,9 +34,7 @@ class ManualConnectActivity : BaseActivity() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(pal.surface)
-        val statusBarH = resources.getIdentifier("status_bar_height", "dimen", "android")
-                .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
-        root.setPadding(dp(16), statusBarH + dp(8), dp(16), dp(24))
+        root.setPadding(dp(16), dp(8), dp(16), dp(24))
 
         // 顶栏：返回 + 标题（M3：48dp 触摸区 + 22sp 标题）
         val header = LinearLayout(this)
@@ -88,7 +86,9 @@ class ManualConnectActivity : BaseActivity() {
                 LinearLayout.LayoutParams(-1, -2))
 
         val sv = android.widget.ScrollView(this)
+        sv.setBackgroundColor(pal.surface)
         sv.addView(root)
+        M3Ui.applyEdgeToEdgePadding(sv, 0, 0, 0, 0)
         setContentView(sv)
         M3Ui.fitSystemBars(this, pal)
     }

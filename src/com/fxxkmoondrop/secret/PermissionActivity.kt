@@ -28,7 +28,6 @@ import android.widget.Toast
 class PermissionActivity : BaseActivity() {
 
     private lateinit var pal: ThemeUtil.Palette
-    private var statusBarH = 0
     private lateinit var listBox: LinearLayout
     private lateinit var headIcon: ImageView
     private lateinit var headTitle: TextView
@@ -41,17 +40,10 @@ class PermissionActivity : BaseActivity() {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         pal = ThemeUtil.Palette(this)
 
-        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(pal.surface))
-        window.statusBarColor = android.graphics.Color.TRANSPARENT
-        window.navigationBarColor = android.graphics.Color.TRANSPARENT
-
-        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
-        if (resId > 0) statusBarH = resources.getDimensionPixelSize(resId)
-
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(pal.surface)
-        root.setPadding(dp(16), statusBarH + dp(10), dp(16), dp(24))
+        M3Ui.applyEdgeToEdgePadding(root, dp(16), dp(10), dp(16), dp(24))
 
         // ── 官方 Top Bar（64dp MaterialToolbar + 返回箭头）──
         root.addView(M3Ui.topBar(this, pal, Lang.t(this, "权限检测", "Permission Check")) { finish() }, LinearLayout.LayoutParams(-1, -2))
@@ -122,15 +114,7 @@ class PermissionActivity : BaseActivity() {
         root.addView(spacer(dp(6)))
 
         setContentView(root)
-
-        window.statusBarColor = pal.surface
-        window.navigationBarColor = pal.surface
-        if (Build.VERSION.SDK_INT >= 30) {
-            val c = window.insetsController
-            c?.setSystemBarsAppearance(
-                    if (pal.dark) 0 else WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS)
-        }
+        M3Ui.fitSystemBars(this, pal)
 
         startCheck()
     }

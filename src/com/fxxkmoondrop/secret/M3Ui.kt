@@ -104,20 +104,45 @@ class M3Ui {
          */
         class CollapseHeader(val view: android.widget.FrameLayout, private val title: TextView,
                              private val mini: TextView,
-                             private val expandedPx: Int, private val collapsedPx: Int,
+                             private val baseExpandedPx: Int, private val baseCollapsedPx: Int,
                              private val leftExpandedPx: Int = 0,
-                             private val leftCollapsedPx: Int = 0) {
+                             private val leftCollapsedPx: Int = 0,
+                             initialTopInsetPx: Int = 0,
+                             private val surfaceColor: Int = 0,
+                             private val scrolledColor: Int = 0) {
             private var lastT = -1f
+            private var topInsetPx: Int = initialTopInsetPx
+
+            val expandedHeightPx: Int
+                get() = baseExpandedPx + topInsetPx
+
+            fun updateInsets(topPx: Int, leftPx: Int = 0, rightPx: Int = 0) {
+                val changed = topInsetPx != topPx ||
+                        view.paddingLeft != leftPx ||
+                        view.paddingTop != topPx ||
+                        view.paddingRight != rightPx
+                topInsetPx = topPx
+                view.setPadding(leftPx, topPx, rightPx, 0)
+                if (changed) {
+                    val curT = if (lastT < 0f) 0f else lastT
+                    apply(curT, force = true)
+                }
+            }
 
             /** t: 0 = 完全展开，1 = 完全收起 */
-            fun apply(t: Float) {
-                if (t == lastT) return
+            @JvmOverloads
+            fun apply(t: Float, force: Boolean = false) {
+                if (!force && t == lastT) return
                 lastT = t
-                val h = (expandedPx + (collapsedPx - expandedPx) * t).toInt()
+                val h = ((baseExpandedPx + (baseCollapsedPx - baseExpandedPx) * t).toInt()) + topInsetPx
                 val lp = view.layoutParams
                 if (lp != null && lp.height != h) {
                     lp.height = h
                     view.layoutParams = lp
+                }
+                if (surfaceColor != scrolledColor) {
+                    view.setBackgroundColor(
+                            androidx.core.graphics.ColorUtils.blendARGB(surfaceColor, scrolledColor, t))
                 }
                 // 大标题：前 45% 就开始淡出，避免与小标题同时可见
                 title.alpha = (1f - t / 0.55f).coerceIn(0f, 1f)
@@ -140,25 +165,73 @@ class M3Ui {
             }
 
             fun onScroll(scrollY: Int) {
-                val span = (expandedPx - collapsedPx).coerceAtLeast(1)
+                val span = (baseExpandedPx - baseCollapsedPx).coerceAtLeast(1)
                 apply((scrollY.toFloat() / span).coerceIn(0f, 1f))
             }
         }
 
+        private fun statusBarHeightFallback(c: Context): Int {
+            val id = c.resources.getIdentifier("status_bar_height", "dimen", "android")
+            return if (id > 0) c.resources.getDimensionPixelSize(id) else 0
+        }
+
+        private fun requestApplyInsetsWhenAttached(view: View) {
+            if (view.isAttachedToWindow) {
+                androidx.core.view.ViewCompat.requestApplyInsets(view)
+            } else {
+                view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) {
+                        v.removeOnAttachStateChangeListener(this)
+                        androidx.core.view.ViewCompat.requestApplyInsets(v)
+                    }
+                    override fun onViewDetachedFromWindow(v: View) {}
+                })
+            }
+        }
+
+        /**
+         * 为 Edge-to-Edge 页面视图附加真实 WindowInsets 内边距，并**原样放行 insets** 供子树继续接收。
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun applyEdgeToEdgePadding(
+            view: View,
+            baseLeft: Int = 0,
+            baseTop: Int = 0,
+            baseRight: Int = 0,
+            baseBottom: Int = 0,
+            applyTop: Boolean = true,
+            applyBottom: Boolean = true,
+            includeIme: Boolean = false
+        ) {
+            if (view is android.widget.ScrollView) view.clipToPadding = false
+            androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
+                val bars = insets.getInsets(
+                        androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                                androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+                val imeBottom = if (includeIme) {
+                    insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime()).bottom
+                } else 0
+                v.setPadding(
+                        baseLeft + bars.left,
+                        baseTop + if (applyTop) bars.top else 0,
+                        baseRight + bars.right,
+                        baseBottom + if (applyBottom) maxOf(bars.bottom, imeBottom) else 0)
+                insets
+            }
+            requestApplyInsetsWhenAttached(view)
+        }
+
         /**
          * 带返回键的大标题页（独立 Activity 用）。
-         *
-         * 与 [largeHeaderPage] 的区别：标题栏里**内置返回键**，并自己处理状态栏内边距，
-         * 这样返回键属于标题栏、随栏一起收缩，不会再出现「悬浮在页面上不跟滚动、压到卡片」
-         * 的问题（那是把返回键挂到容器上导致的）。标题左移 56dp，收缩后落在返回键右侧。
          */
         @JvmStatic
         fun largeHeaderPageWithBack(act: Activity, pal: ThemeUtil.Palette, title: String,
                                     onBack: Runnable?): LargeHeaderPage {
-            val sbh = act.resources.getIdentifier("status_bar_height", "dimen", "android")
-                    .let { if (it > 0) act.resources.getDimensionPixelSize(it) else 0 }
-            val expandedPx = dp(act, HEADER_EXPANDED_DP) + sbh
-            val collapsedPx = dp(act, HEADER_COLLAPSED_DP) + sbh
+            val sbh = statusBarHeightFallback(act)
+            val baseExpanded = dp(act, HEADER_EXPANDED_DP)
+            val baseCollapsed = dp(act, HEADER_COLLAPSED_DP)
+            val scrolledBg = if (pal.amoledOn) pal.card else pal.surfaceContainerHigh
 
             val bar = android.widget.FrameLayout(act)
             bar.setBackgroundColor(pal.surface)
@@ -178,7 +251,7 @@ class M3Ui {
             blp.bottomMargin = dp(act, 16)
             bar.addView(big, blp)
 
-            // 收起态小标题：48dp 行垂直居中，左 72dp（返回键 8+48 之后留 16dp）
+            // 收起态小标题：48dp 行在 64dp 顶栏内垂直居中（topMargin=8dp），左 72dp
             val mini = TextView(act)
             mini.text = title
             mini.isSingleLine = true
@@ -191,32 +264,44 @@ class M3Ui {
             mlp.gravity = Gravity.TOP
             mlp.leftMargin = dp(act, 72)
             mlp.rightMargin = dp(act, 16)
-            mlp.topMargin = dp(act, 4)
+            mlp.topMargin = dp(act, 8)
             bar.addView(mini, mlp)
 
-            // 返回键：固定在顶栏左上角（与菜单键同一位置），不随滚动移动
+            // 返回键：固定在顶栏左上角，随 64dp 收起栏垂直居中
             val back = backButton(act, pal, onBack)
             val backLp = android.widget.FrameLayout.LayoutParams(dp(act, 48), dp(act, 48),
                     Gravity.TOP or Gravity.START).also {
-                it.leftMargin = dp(act, 8); it.topMargin = dp(act, 4)
+                it.leftMargin = dp(act, 8); it.topMargin = dp(act, 8)
             }
             bar.addView(back, backLp)
+
+            val header = CollapseHeader(bar, big, mini, baseExpanded, baseCollapsed,
+                    initialTopInsetPx = sbh, surfaceColor = pal.surface, scrolledColor = scrolledBg)
 
             val sv = android.widget.ScrollView(act)
             sv.id = R.id.m3_page_scroll
             sv.setBackgroundColor(pal.surface)
-            sv.setPadding(0, expandedPx, 0, 0)
+            sv.setPadding(0, header.expandedHeightPx, 0, 0)
             sv.clipToPadding = false
 
             val container = android.widget.FrameLayout(act)
             container.setBackgroundColor(pal.surface)
             container.addView(sv, android.widget.FrameLayout.LayoutParams(-1, -1))
-            container.addView(bar, android.widget.FrameLayout.LayoutParams(-1, expandedPx).also {
+            container.addView(bar, android.widget.FrameLayout.LayoutParams(-1, header.expandedHeightPx).also {
                 it.gravity = Gravity.TOP
             })
 
-            val header = CollapseHeader(bar, big, mini, expandedPx, collapsedPx)
-            // 与主页面同一套滚动行为：big 渐隐、mini 渐显、栏高 112 → 64dp 收缩
+            androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(container) { _, insets ->
+                val bars = insets.getInsets(
+                        androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                                androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+                val ime = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime())
+                header.updateInsets(bars.top, bars.left, bars.right)
+                sv.setPadding(bars.left, header.expandedHeightPx, bars.right, maxOf(bars.bottom, ime.bottom))
+                insets
+            }
+            requestApplyInsetsWhenAttached(container)
+
             sv.setOnScrollChangeListener { _, _, sy, _, _ ->
                 header.onScroll(sy)
                 pageScrollHook?.invoke(sy)
@@ -228,45 +313,60 @@ class M3Ui {
 
         /** alpha2.53: 用大标题页骨架替换普通 ScrollView（三页统一入口）。 */
         @JvmStatic
-        fun largeHeaderPage(act: Activity, pal: ThemeUtil.Palette, title: String): LargeHeaderPage {
-            val expanded = dp(act, HEADER_EXPANDED_DP)
-            val collapsed = dp(act, HEADER_COLLAPSED_DP)
-            val header = collapsingHeader(act, pal, title, expanded)
+        @JvmOverloads
+        fun largeHeaderPage(act: Activity, pal: ThemeUtil.Palette, title: String,
+                            extraBottomDp: Int = -1): LargeHeaderPage {
+            val sbh = statusBarHeightFallback(act)
+            val baseExpanded = dp(act, HEADER_EXPANDED_DP)
+            val resolvedBottomDp = if (extraBottomDp >= 0) extraBottomDp else {
+                val floatingNav = try {
+                    act.getSharedPreferences("cfg", 0).getInt("nav_mode", 1) == 1
+                } catch (_: Throwable) { true }
+                if (floatingNav) 96 else 16
+            }
+            val extraBottomPx = dp(act, resolvedBottomDp)
+            val header = collapsingHeader(act, pal, title, baseExpanded, sbh)
 
             val sv = android.widget.ScrollView(act)
-            // 3.2.10: 固定 id —— Activity 重建（切主题 / AMOLED 等设置）后，
-            // 系统 view state 机制才能按 id 认领并恢复滚动位置，否则页面上跳回顶部。
             sv.id = R.id.m3_page_scroll
             sv.setBackgroundColor(pal.surface)
-            sv.setPadding(0, expanded, 0, 0)
-            // 关键：默认 clipToPadding=true 会把顶部内边距区当成裁剪区，
-            // 内容滚上去就画不出来，标题栏收缩后中间空出一大片。
+            sv.setPadding(0, header.expandedHeightPx, 0, extraBottomPx)
             sv.clipToPadding = false
 
             val container = android.widget.FrameLayout(act)
             container.setBackgroundColor(pal.surface)
             container.addView(sv, android.widget.FrameLayout.LayoutParams(-1, -1))
-            val hlp = android.widget.FrameLayout.LayoutParams(-1, expanded)
+            val hlp = android.widget.FrameLayout.LayoutParams(-1, header.expandedHeightPx)
             hlp.gravity = Gravity.TOP
             container.addView(header.view, hlp)
+
+            androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(container) { _, insets ->
+                val bars = insets.getInsets(
+                        androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                                androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+                header.updateInsets(bars.top, bars.left, bars.right)
+                sv.setPadding(bars.left, header.expandedHeightPx, bars.right, bars.bottom + extraBottomPx)
+                insets
+            }
+            requestApplyInsetsWhenAttached(container)
 
             sv.setOnScrollChangeListener { _, _, sy, _, _ ->
                 header.onScroll(sy)
                 pageScrollHook?.invoke(sy)
             }
             header.apply(0f)
-            // 3.2.10: 重建后 ScrollView 是在自己的 onLayout 里还原滚动位置的，
-            // 那一刻 onScrollChange 已经派发完，大标题栏会停在展开态、把正文压住。
-            // 下一帧按真实 scrollY 补一次同步；正常进入时 scrollY=0，apply 内部去重直接返回。
             sv.post { header.onScroll(sv.scrollY) }
             return LargeHeaderPage(container, sv, header)
         }
 
         /** alpha2.53: 大标题栏本体 —— 底部对齐，随容器高度收缩自然上移。 */
         @JvmStatic
-        fun collapsingHeader(act: Activity, pal: ThemeUtil.Palette, title: String, heightPx: Int): CollapseHeader {
+        @JvmOverloads
+        fun collapsingHeader(act: Activity, pal: ThemeUtil.Palette, title: String,
+                             heightPx: Int, topInsetPx: Int = 0): CollapseHeader {
             val bar = android.widget.FrameLayout(act)
             bar.setBackgroundColor(pal.surface)
+            bar.setPadding(0, topInsetPx, 0, 0)
             // 抽屉模式左 68dp（给 48dp 菜单键让位）；悬浮导航栏模式没有菜单键，标题左对齐 16dp
             val floatingNav = act.getSharedPreferences("cfg", 0).getInt("nav_mode", 1) == 1
             val padL = dp(act, if (floatingNav) 16 else 68)
@@ -285,7 +385,7 @@ class M3Ui {
             blp.bottomMargin = dp(act, 16)
             bar.addView(big, blp)
 
-            // 收起态小标题：顶部对齐、与菜单键同一行，默认透明
+            // 收起态小标题：顶部对齐、与 48dp 菜单键在同一行垂直居中（topMargin=8dp），默认透明
             val mini = TextView(act)
             mini.text = title
             mini.isSingleLine = true
@@ -293,21 +393,23 @@ class M3Ui {
             mini.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             mini.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, HEADER_COLLAPSED_SP)
             mini.alpha = 0f
-            // 收缩态小标题占一行 48dp、垂直居中，正好与常驻的 48dp 菜单键同一中心线；
-            // 用 wrap_content + topMargin 估位置的话，字号变化会带得文字上下漂。
             mini.gravity = Gravity.CENTER_VERTICAL
             val mlp = android.widget.FrameLayout.LayoutParams(-1, dp(act, 48))
             mlp.gravity = Gravity.TOP
             mlp.leftMargin = padL
             mlp.rightMargin = dp(act, 16)
-            mlp.topMargin = dp(act, 4)
+            mlp.topMargin = dp(act, 8)
             bar.addView(mini, mlp)
 
-            val lp = LinearLayout.LayoutParams(-1, heightPx)
+            val lp = LinearLayout.LayoutParams(-1, heightPx + topInsetPx)
             bar.layoutParams = lp
+            val scrolledBg = if (pal.amoledOn) pal.card else pal.surfaceContainerHigh
             return CollapseHeader(bar, big, mini,
-                    dp(act, HEADER_EXPANDED_DP), dp(act, HEADER_COLLAPSED_DP),
-                    dp(act, 16), padL)
+                    heightPx, dp(act, HEADER_COLLAPSED_DP),
+                    dp(act, 16), padL,
+                    initialTopInsetPx = topInsetPx,
+                    surfaceColor = pal.surface,
+                    scrolledColor = scrolledBg)
         }
 
         @JvmStatic
@@ -343,17 +445,18 @@ class M3Ui {
         fun hairline(c: Context): Int =
                 Math.max(1, Math.round(c.resources.displayMetrics.density * 0.75f))
 
-        /** 沉浸式系统栏：随色板亮暗（浅色深色自适应） */
+        /** Edge-to-Edge 沉浸式系统栏：全透状态栏/导航栏 + 自适应亮暗图标 */
         @JvmStatic
         fun fitSystemBars(act: Activity, pal: ThemeUtil.Palette) {
-            act.window.statusBarColor = pal.surface
-            act.window.navigationBarColor = pal.surface
-            if (Build.VERSION.SDK_INT >= 30) {
-                val c = act.window.insetsController
-                c?.setSystemBarsAppearance(
-                        if (pal.dark) 0 else WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS)
-            }
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(act.window, false)
+            act.window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(pal.surface))
+            act.window.statusBarColor = android.graphics.Color.TRANSPARENT
+            act.window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            act.window.isNavigationBarContrastEnforced = false
+            act.window.isStatusBarContrastEnforced = false
+            val ic = androidx.core.view.WindowCompat.getInsetsController(act.window, act.window.decorView)
+            ic.isAppearanceLightStatusBars = !pal.dark
+            ic.isAppearanceLightNavigationBars = !pal.dark
         }
 
         /** M3 Top App Bar：并行一级页标题栏（无返回箭头，与主页平行，官方样式） */
@@ -484,11 +587,16 @@ class M3Ui {
         @JvmStatic
         fun applyCardLook(card: MaterialCardView, c: Context, pal: ThemeUtil.Palette, radiusDp: Int) {
             // 对齐 Android 16 Settings（M3 Expressive）的 Filled Card：
-            // 白底（card 容器色）+ **无描边** + 无高度，圆角 28dp，分层靠底色差而非描边。
+            // 非 AMOLED 下无描边靠色调层次区分；AMOLED 下补回发丝细描边防止卡片融进纯黑底。
             card.radius = dp(c, radiusDp).toFloat()
             card.setCardBackgroundColor(pal.card)
             card.cardElevation = 0f
-            card.strokeWidth = 0
+            if (pal.amoledOn) {
+                card.strokeWidth = hairline(c)
+                card.strokeColor = pal.cardStroke
+            } else {
+                card.strokeWidth = 0
+            }
         }
 
         /**
@@ -562,37 +670,22 @@ class M3Ui {
             return tv
         }
 
-        /** M3 列表导航行：图标 + 标题/副标题 + chevron。返回**裸行**，卡片由 groupCard 统一添加 */
+        /** M3 列表导航行：40dp 语义图标容器 + 标题/副标题 + chevron */
         @JvmStatic
         fun navRow(act: Activity, pal: ThemeUtil.Palette,
                    iconRes: Int, title: String, sub: String?,
                    onClick: Runnable?): LinearLayout {
-            // 3.3.1: 返回**裸行**（不再自带 MaterialCardView）。
-            // 卡片由 groupCard 统一添加 —— 一组一张卡 + 组内行间分隔线，
-            // 对齐 LSPosed 实测结构（见 groupCard 注释）。
             val row = LinearLayout(act)
             row.background = selectableBackground(act)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
-            // 与 listRow / switchRow 同一套行高分级：单行 56dp、双行 72dp。
-            // 这里原来固定 16dp 垂直内边距，注释掉副标题后行仍按双行撑开。
             val hasSubNav = !sub.isNullOrEmpty()
             val padVNav = dp(act, if (hasSubNav) 8 else 4)
             row.setPadding(dp(act, 16), padVNav, dp(act, 16), padVNav)
             row.minimumHeight = dp(act, if (hasSubNav) 72 else 56)
             if (iconRes != 0) {
-                // Android 16 Settings 样式：行首图标放在 48dp 圆形底色容器里，
-                // 底色按条目散列到不同色相（参考图中各分组图标颜色不同），
-                // 色相族取自主题的 primary container，保证与动态取色同源。
                 val chip = android.widget.FrameLayout(act)
-                val tintHsv = FloatArray(3)
-                android.graphics.Color.colorToHSV(pal.container, tintHsv)
-                tintHsv[0] = (tintHsv[0] + (iconRes % 5) * 52f) % 360f
-                val chipBg = android.graphics.Color.HSVToColor(tintHsv)
-                val glyphHsv = FloatArray(3)
-                android.graphics.Color.colorToHSV(pal.onContainer, glyphHsv)
-                glyphHsv[0] = tintHsv[0]
-                val chipFg = android.graphics.Color.HSVToColor(glyphHsv)
+                val (chipBg, chipFg) = iconChipColors(pal, iconRes)
                 chip.background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(chipBg)
@@ -601,8 +694,8 @@ class M3Ui {
                 ic.setImageResource(iconRes)
                 ic.imageTintList = ColorStateList.valueOf(chipFg)
                 chip.addView(ic, android.widget.FrameLayout.LayoutParams(
-                        dp(act, 24), dp(act, 24), Gravity.CENTER))
-                val ilp = LinearLayout.LayoutParams(dp(act, 48), dp(act, 48))
+                        dp(act, 22), dp(act, 22), Gravity.CENTER))
+                val ilp = LinearLayout.LayoutParams(dp(act, 40), dp(act, 40))
                 ilp.marginEnd = dp(act, 16)
                 row.addView(chip, ilp)
             }
@@ -629,27 +722,18 @@ class M3Ui {
             if (onClick != null) {
                 row.isClickable = true
                 row.setOnClickListener { onClick.run() }
-                // 可点击行给系统 ripple（原来由 MaterialCardView 提供）
-                val tv = android.util.TypedValue()
-                if (act.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
-                    row.setBackgroundResource(tv.resourceId)
-                }
             }
             return row
         }
 
-        /** M3 开关行：标题/副标题 + 开关。返回**裸行**，卡片由 groupCard 统一添加 */
+        /** M3 开关行：标题/副标题 + 开关（整行可点击联动开关） */
         @JvmStatic
         fun switchRow(act: Activity, pal: ThemeUtil.Palette, title: String, sub: String,
                       sw: com.google.android.material.materialswitch.MaterialSwitch): LinearLayout {
-            // 3.3.1: 返回**裸行**（不再自带 MaterialCardView）。
-            // 卡片由 groupCard 统一添加 —— 一组一张卡 + 组内行间分隔线。
             val row = LinearLayout(act)
             row.background = selectableBackground(act)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
-            // 行高按内容分级：单行 56dp、双行（标题 + 副标题）72dp。
-            // 统一压到 4dp 会把双行文字挤出卡片边界，统一留 16dp 又让单行空一大截。
             val hasSub = !sub.isNullOrEmpty()
             val padV = dp(act, if (hasSub) 8 else 4)
             row.setPadding(dp(act, 16), padV, dp(act, 16), padV)
@@ -671,6 +755,7 @@ class M3Ui {
             }
             row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(sw, LinearLayout.LayoutParams(-2, -2))
+            row.setOnClickListener { if (sw.isEnabled) sw.toggle() }
             return row
         }
 
@@ -801,6 +886,7 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
             value.setTextColor(pal.onVariant)
             value.isSingleLine = true
             val row = listRow(act, pal, 0, title, sub, value, null)
+            row.background = selectableBackground(act)
             // 无说明的下拉行（只有标题 + 当前值）按 56dp 单行节奏排，
             // 与「语言 / Language」那类条目一致；强行撑到 72dp 会显得中间空一块。
             if (sub.isNullOrEmpty()) row.minimumHeight = dp(act, 56)
@@ -891,35 +977,39 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
             return row
         }
 
-        /**
-         * 行组进出的标准动效：淡入 + 上滑 8dp。
-         *
-         * 与设置页「种子颜色」行用的是同一组 token（进场 MEDIUM1 + decelerate，
-         * 退场 SHORT4 + accelerate）—— 页面上凡是「开关控制某行出现」的地方手感必须一致，
-         * 否则一个滑一个蹦，一眼就看得出没打磨过。
-         *
-         * 退场要等动画结束才真正 GONE：立刻设 GONE 会让淡出无从播放，行是「啪」地消失的。
-         */
+        /** 行组进出的标准动效：MD3e Spring 物理过渡（联动分段圆角刷新）。 */
         @JvmStatic
         fun reveal(v: View, show: Boolean) {
-            if (show == (v.visibility == View.VISIBLE)) return   // 状态未变：不重放动画
-            v.animate().cancel()
-            val dy = dp(v.context, 8).toFloat()
+            val target = segmentContainerOf(v) ?: v
+            if (show == (target.visibility == View.VISIBLE)) return
+            val ctx = target.context
+            val group = target.parent as? LinearLayout
+            if (!Motion.animationsEnabled(ctx)) {
+                target.alpha = if (show) 1f else 0f
+                target.translationY = 0f
+                target.visibility = if (show) View.VISIBLE else View.GONE
+                refreshSegmentedGroup(group)
+                return
+            }
+            val dy = dp(ctx, 8).toFloat()
+            val spatial = Motion.defaultSpatialForce(ctx)
+            val effects = Motion.defaultEffectsForce(ctx)
             if (show) {
-                v.alpha = 0f
-                v.translationY = dy
-                v.visibility = View.VISIBLE
-                v.animate().alpha(1f).translationY(0f)
-                        .setDuration(Motion.MEDIUM1)
-                        .setInterpolator(Motion.enter())
-                        .start()
+                target.alpha = 0f
+                target.translationY = dy
+                target.visibility = View.VISIBLE
+                refreshSegmentedGroup(group)
+                Motion.springTo(target, androidx.dynamicanimation.animation.DynamicAnimation.TRANSLATION_Y, 0f, spatial)
+                Motion.springTo(target, androidx.dynamicanimation.animation.DynamicAnimation.ALPHA, 1f, effects)
             } else {
-                v.animate().alpha(0f).translationY(dy)
-                        .setDuration(Motion.SHORT4)
-                        .setInterpolator(Motion.exit())
-                        // alpha 为 0 才落 GONE：动画被新的 reveal(true) 打断时不会误藏
-                        .withEndAction { if (v.alpha == 0f) v.visibility = View.GONE }
-                        .start()
+                Motion.springTo(target, androidx.dynamicanimation.animation.DynamicAnimation.TRANSLATION_Y, dy, spatial)
+                Motion.springTo(target, androidx.dynamicanimation.animation.DynamicAnimation.ALPHA, 0f, effects) {
+                    if (target.alpha < 0.05f) {
+                        target.visibility = View.GONE
+                        target.translationY = 0f
+                        refreshSegmentedGroup(group)
+                    }
+                }
             }
         }
 
@@ -942,18 +1032,16 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
             //     （baseline 才是 secondaryContainer）
             //   · 容器色 = surfaceContainerLow（比页面底亮一档，靠高程+色差区分）
             // 尺寸：菜单项 48dp、项内左右 12dp、前导图标 20dp、项间距 2dp
-            val dk = ThemeUtil.isDark(c)
-            // 同上：菜单与页面同色系、略鲜艳一档
-            val menuColor = ThemeUtil.dyn(c, if (dk) "system_accent1_900" else "system_accent1_50", pal.card)
-            // 选中药丸用柔和一档，避免抢走整块视觉重心
-            val selBg = ThemeUtil.dyn(c, if (dk) "system_accent2_800" else "system_accent2_100", pal.container)
-            val selFg = ThemeUtil.dyn(c, if (dk) "system_accent2_50" else "system_accent2_900", pal.onContainer)
+            val menuColor = if (pal.amoledOn) pal.card else pal.surfaceContainerLow
+            val selBg = pal.tertiaryContainer
+            val selFg = pal.onTertiaryContainer
             val menu = LinearLayout(c)
             menu.orientation = LinearLayout.VERTICAL
             menu.setPadding(dp(c, 4), dp(c, 2), dp(c, 4), dp(c, 2))
             val bg = GradientDrawable()
             bg.cornerRadius = dp(c, 16).toFloat()
             bg.setColor(menuColor)
+            if (pal.amoledOn) bg.setStroke(hairline(c), pal.cardStroke)
             menu.background = bg
             menu.elevation = dp(c, 3).toFloat()
             menu.clipToOutline = true
@@ -1098,69 +1186,99 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
         }
 
 
+        /** M3 Filled Tonal Button（次要强动作，如次级操作 / 检测更新） */
+        @JvmStatic
+        fun tonalButton(act: Activity, pal: ThemeUtil.Palette, text: String,
+                        l: View.OnClickListener): MaterialButton {
+            val b = MaterialButton(act)
+            b.text = text
+            b.textSize = 14f
+            b.isAllCaps = false
+            b.setTextColor(pal.onSecondaryContainer)
+            b.backgroundTintList = ColorStateList.valueOf(pal.secondaryContainer)
+            b.gravity = Gravity.CENTER
+            b.setOnClickListener(l)
+            return b
+        }
+
         /**
-         * 按压缩放形变（形状插值）：M3 Expressive 的按钮按下会缩小圆角，但 material 1.14
-         * **没有** Widget.Material3Expressive.IconButton 这类样式给图标按钮用（编译验证不存在），
-         * 所以这里用官方 MaterialShapeDrawable 自己做同语义的插值：按下 → 圆角变小，松手 → 复原。
-         * 只动 shapeAppearanceModel，不改尺寸/背景/状态层，点击行为不受影响（触摸监听返回 false）。
+         * M3 Expressive 弹簧形状插值：支持 未选中(idleDp) / 选中(checkedDp) / 按下(pressedDp) 三态圆角切换。
          */
         @JvmStatic
-        fun attachPressMorph(c: Context, v: View, idleDp: Float, pressedDp: Float) {
+        @JvmOverloads
+        fun attachPressMorph(c: Context, v: View, idleDp: Float, pressedDp: Float, checkedDp: Float = idleDp) {
             val btn = v as? MaterialButton ?: return
             val density = c.resources.displayMetrics.density
-            var cur = idleDp * density
-            var anim: android.animation.ValueAnimator? = null
-            fun animateTo(target: Float) {
+            fun restPx(): Float = (if (btn.isChecked) checkedDp else idleDp) * density
+            var cur = restPx()
+            val holder = androidx.dynamicanimation.animation.FloatValueHolder(cur)
+            var anim: androidx.dynamicanimation.animation.SpringAnimation? = null
+
+            fun applyCorner(px: Float) {
+                cur = px
+                holder.value = px
+                btn.shapeAppearanceModel = btn.shapeAppearanceModel.toBuilder()
+                        .setAllCornerSizes(px).build()
+            }
+
+            fun animateTo(targetPx: Float) {
                 anim?.cancel()
-                val from = cur
-                anim = android.animation.ValueAnimator.ofFloat(from, target).also { a ->
-                    a.duration = 120
-                    a.interpolator = android.view.animation.DecelerateInterpolator()
-                    a.addUpdateListener {
-                        cur = it.animatedValue as Float
+                if (!Motion.animationsEnabled(c)) {
+                    applyCorner(targetPx)
+                    return
+                }
+                holder.value = cur
+                val force = Motion.fastSpatialForce(c)
+                anim = androidx.dynamicanimation.animation.SpringAnimation(holder).apply {
+                    spring = androidx.dynamicanimation.animation.SpringForce(targetPx)
+                            .setStiffness(force.stiffness)
+                            .setDampingRatio(force.dampingRatio)
+                    minimumVisibleChange = 0.5f
+                    addUpdateListener { _, value, _ ->
+                        cur = value
                         btn.shapeAppearanceModel = btn.shapeAppearanceModel.toBuilder()
-                                .setAllCornerSizes(cur).build()
+                                .setAllCornerSizes(value).build()
                     }
-                    a.start()
+                    start()
                 }
             }
-            fun applyIdle() {
-                cur = idleDp * density
-                btn.shapeAppearanceModel = btn.shapeAppearanceModel.toBuilder()
-                        .setAllCornerSizes(cur).build()
-            }
-            // ⚠️ M3 Expressive 的 icon-button 样式自带 state 形状（选中时更方），
-            // isChecked 一变就会把我们设的圆角覆盖掉 —— 表现就是「刚连上耳机、自动高亮当前档位时
-            // 轮廓是方形」。所以状态变化后再钉回 idle 圆角（同步一次 + 下一帧一次，防内部重设）。
+
+            applyCorner(cur)
             btn.addOnCheckedChangeListener { _, _ ->
-                applyIdle()
-                btn.post { applyIdle() }
+                val target = restPx()
+                if (!Motion.animationsEnabled(c) || !btn.isLaidOut) {
+                    anim?.cancel()
+                    applyCorner(target)
+                } else {
+                    animateTo(target)
+                }
+                btn.post {
+                    if (anim?.isRunning == true) {
+                        btn.shapeAppearanceModel = btn.shapeAppearanceModel.toBuilder()
+                                .setAllCornerSizes(cur).build()
+                    } else {
+                        applyCorner(restPx())
+                    }
+                }
             }
             btn.setOnTouchListener { _, e ->
                 when (e.actionMasked) {
                     android.view.MotionEvent.ACTION_DOWN -> animateTo(pressedDp * density)
                     android.view.MotionEvent.ACTION_UP,
-                    android.view.MotionEvent.ACTION_CANCEL -> animateTo(idleDp * density)
+                    android.view.MotionEvent.ACTION_CANCEL -> animateTo(restPx())
                 }
                 false
             }
         }
 
         /**
-         * 官方 M3 Icon Button（toggle 用法）+ 居中自绘图标。
-         *
-         * 结构：FrameLayout 里叠一层 MaterialButton（负责形状 / 状态层 / 按压形变 / disabled）+
-         * 一层居中 ImageView（放我们自绘的图标，位置与 padding 解耦）。
-         * 返回值的子视图 tag：`it_btn` = MaterialButton，`it_img` = ImageView，
-         * 调用方只需 isChecked / isEnabled + 换图，不要再手绘圆底和描边。
+         * 官方 M3 Expressive Icon Button（toggle 用法）：未选正圆 → 选中圆角方(14dp) → 按下收缩(10dp)。
          */
         @JvmStatic
         fun iconToggle(c: Context, pal: ThemeUtil.Palette,
                        icon: android.graphics.drawable.Drawable?,
                        sizeDp: Int = 56, iconDp: Int = 28): android.widget.FrameLayout {
             val holder = android.widget.FrameLayout(c)
-            // 用 Expressive 图标按钮样式：按下有官方形状形变（普通 materialIconButtonStyle 在
-            // 这套主题下不带动画，用户反馈「降噪/增益按钮按下去没有圆角→方形形变」）
             val btn = MaterialButton(c, null, com.google.android.material.R.attr.materialIconButtonStyle)
             btn.text = ""
             btn.isCheckable = true
@@ -1170,8 +1288,7 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
             btn.insetBottom = 0
             btn.setPadding(0, 0, 0, 0)
             btn.tag = "it_btn"
-            // 圆形 → 按下收成 12dp 圆角（与 M3 Expressive 按钮的按压缩角语义一致）
-            attachPressMorph(c, btn, sizeDp / 2f, 12f)
+            attachPressMorph(c, btn, sizeDp / 2f, 10f, 14f)
             btn.backgroundTintList = ColorStateList(
                     arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
                     intArrayOf(pal.primary, pal.container))
@@ -1292,55 +1409,126 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
             return t
         }
 
-        /** 官方分组卡片：GradientDrawable 圆角 LinearLayout（与外观卡同款已验证方案），行间淡分隔线 */
+        private const val TAG_SEGMENTED_GROUP = "m3_seg_group"
+        private const val TAG_SEGMENT_ITEM = "m3_seg_item"
+
+        /** 分段列表组内相邻两行对接角半径 (dp) 与组内行间距 (dp) */
+        const val RADIUS_SEGMENT_INNER = 4
+        const val SEGMENT_GAP_DP = 2
+
         @JvmStatic
-        fun groupCard(act: Activity, pal: ThemeUtil.Palette, vararg rows: View): MaterialCardView {
-            // 对齐 Android 16 Settings：**整组一张卡**，行与行之间只留 ~1dp 的**页面底色细缝**，
-            // 既不是可见灰线，也不是 8dp 间距 —— 视觉上「挨得很紧」。
-            val card = MaterialCardView(act)
-            applyCardLook(card, act, pal, RADIUS_CARD)
-            val box = LinearLayout(act)
-            box.orientation = LinearLayout.VERTICAL
-            rows.forEachIndexed { idx, r ->
-                if (idx > 0) {
-                    val gap = View(act)
-                    gap.setBackgroundColor(pal.surface)
-                    box.addView(gap, LinearLayout.LayoutParams(-1, dp(act, 1)))
-                }
-                box.addView(r, LinearLayout.LayoutParams(-1, -2))
-            }
-            card.addView(box, android.view.ViewGroup.LayoutParams(-1, -2))
-            return card
+        fun segmentedCornerRadiiDp(index: Int, visibleCount: Int): Pair<Int, Int> {
+            if (visibleCount <= 1) return RADIUS_CARD to RADIUS_CARD
+            val top = if (index == 0) RADIUS_CARD else RADIUS_SEGMENT_INNER
+            val bottom = if (index == visibleCount - 1) RADIUS_CARD else RADIUS_SEGMENT_INNER
+            return top to bottom
         }
 
-        /** 官方列表行：图标 + 标题/副标题 + 尾随控件（switchRow 同款已验证结构） */
+        private fun segmentContainerOf(v: View): View? {
+            val p = v.parent as? View ?: return null
+            return if (p is MaterialCardView && p.tag == TAG_SEGMENT_ITEM) p else null
+        }
+
+        @JvmStatic
+        fun refreshSegmentedGroup(group: LinearLayout?) {
+            if (group == null || group.tag != TAG_SEGMENTED_GROUP) return
+            val c = group.context
+            val visible = ArrayList<MaterialCardView>()
+            for (i in 0 until group.childCount) {
+                val seg = group.getChildAt(i) as? MaterialCardView ?: continue
+                if (seg.visibility != View.GONE) visible.add(seg)
+            }
+            val n = visible.size
+            for (i in 0 until n) {
+                val seg = visible[i]
+                val (topDp, bottomDp) = segmentedCornerRadiiDp(i, n)
+                val topPx = dp(c, topDp).toFloat()
+                val bottomPx = dp(c, bottomDp).toFloat()
+                seg.shapeAppearanceModel = seg.shapeAppearanceModel.toBuilder()
+                        .setTopLeftCornerSize(topPx)
+                        .setTopRightCornerSize(topPx)
+                        .setBottomLeftCornerSize(bottomPx)
+                        .setBottomRightCornerSize(bottomPx)
+                        .build()
+                val lp = seg.layoutParams as? LinearLayout.LayoutParams
+                if (lp != null) {
+                    val wantTop = if (i == 0) 0 else dp(c, SEGMENT_GAP_DP)
+                    if (lp.topMargin != wantTop) {
+                        lp.topMargin = wantTop
+                        seg.layoutParams = lp
+                    }
+                }
+            }
+        }
+
+        @JvmStatic
+        @JvmOverloads
+        fun setRowVisible(v: View, show: Boolean, animate: Boolean = false) {
+            if (animate) {
+                reveal(v, show)
+                return
+            }
+            val target = segmentContainerOf(v) ?: v
+            target.visibility = if (show) View.VISIBLE else View.GONE
+            refreshSegmentedGroup(target.parent as? LinearLayout)
+        }
+
+        @JvmStatic
+        fun iconChipBucket(key: Int): Int = Math.floorMod(key, 3)
+
+        @JvmStatic
+        fun iconChipColors(pal: ThemeUtil.Palette, key: Int): Pair<Int, Int> = when (iconChipBucket(key)) {
+            0 -> pal.container to pal.onContainer
+            1 -> pal.secondaryContainer to pal.onSecondaryContainer
+            else -> pal.tertiaryContainer to pal.onTertiaryContainer
+        }
+
+        /** Android 16 Settings 分段列表组：单行单张大圆角卡，多行按 2dp 间隙与 28/4dp 分段圆角排布。 */
+        @JvmStatic
+        fun groupCard(act: Activity, pal: ThemeUtil.Palette, vararg rows: View): View {
+            if (rows.size <= 1) {
+                val card = MaterialCardView(act)
+                applyCardLook(card, act, pal, RADIUS_CARD)
+                if (rows.size == 1) {
+                    card.addView(rows[0], android.view.ViewGroup.LayoutParams(-1, -2))
+                }
+                return card
+            }
+            val group = LinearLayout(act)
+            group.orientation = LinearLayout.VERTICAL
+            group.tag = TAG_SEGMENTED_GROUP
+            for (r in rows) {
+                val seg = MaterialCardView(act)
+                seg.tag = TAG_SEGMENT_ITEM
+                applyCardLook(seg, act, pal, RADIUS_CARD)
+                if (r.visibility == View.GONE) {
+                    seg.visibility = View.GONE
+                    r.visibility = View.VISIBLE
+                }
+                seg.addView(r, android.view.ViewGroup.LayoutParams(-1, -2))
+                group.addView(seg, LinearLayout.LayoutParams(-1, -2))
+            }
+            refreshSegmentedGroup(group)
+            return group
+        }
+
+        /** 官方列表行：40dp 语义图标容器 + 标题/副标题 + 尾随控件 */
         @JvmStatic
         fun listRow(act: Activity, pal: ThemeUtil.Palette,
                     iconRes: Int, title: String, sub: String?,
                     trailing: View?, onClick: Runnable?): LinearLayout {
             val row = LinearLayout(act)
-            row.background = selectableBackground(act)
+            val interactive = onClick != null || trailing is android.widget.CompoundButton
+            if (interactive) row.background = selectableBackground(act)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
-            // 行高按内容分级：单行 56dp、双行（标题 + 副标题）72dp。
-            // 统一压到 4dp 会把双行文字挤出卡片边界，统一留 16dp 又让单行空一大截。
             val hasSub = !sub.isNullOrEmpty()
             val padV = dp(act, if (hasSub) 8 else 4)
             row.setPadding(dp(act, 16), padV, dp(act, 16), padV)
             row.minimumHeight = dp(act, if (hasSub) 72 else 56)
             if (iconRes != 0) {
-                // Android 16 Settings 样式：行首图标放在 48dp 圆形底色容器里，
-                // 底色按条目散列到不同色相（参考图中各分组图标颜色不同），
-                // 色相族取自主题的 primary container，保证与动态取色同源。
                 val chip = android.widget.FrameLayout(act)
-                val tintHsv = FloatArray(3)
-                android.graphics.Color.colorToHSV(pal.container, tintHsv)
-                tintHsv[0] = (tintHsv[0] + (iconRes % 5) * 52f) % 360f
-                val chipBg = android.graphics.Color.HSVToColor(tintHsv)
-                val glyphHsv = FloatArray(3)
-                android.graphics.Color.colorToHSV(pal.onContainer, glyphHsv)
-                glyphHsv[0] = tintHsv[0]
-                val chipFg = android.graphics.Color.HSVToColor(glyphHsv)
+                val (chipBg, chipFg) = iconChipColors(pal, iconRes)
                 chip.background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(chipBg)
@@ -1349,8 +1537,8 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
                 ic.setImageResource(iconRes)
                 ic.imageTintList = ColorStateList.valueOf(chipFg)
                 chip.addView(ic, android.widget.FrameLayout.LayoutParams(
-                        dp(act, 24), dp(act, 24), Gravity.CENTER))
-                val ilp = LinearLayout.LayoutParams(dp(act, 48), dp(act, 48))
+                        dp(act, 22), dp(act, 22), Gravity.CENTER))
+                val ilp = LinearLayout.LayoutParams(dp(act, 40), dp(act, 40))
                 ilp.marginEnd = dp(act, 16)
                 row.addView(chip, ilp)
             }
@@ -1375,36 +1563,47 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
                 tlp.marginStart = dp(act, 16)
                 row.addView(trailing, tlp)
             }
-            if (onClick != null) row.setOnClickListener { onClick.run() }
+            if (onClick != null) {
+                row.setOnClickListener { onClick.run() }
+            } else if (trailing is android.widget.CompoundButton) {
+                row.setOnClickListener { if (trailing.isEnabled) trailing.toggle() }
+            }
             return row
         }
 
-        /**
-         * 页面统一入场动效：内容区里的标题/卡片自上而下依次淡入 + 上移 10dp。
-         *
-         * 主题设置页最早用的就是这套手感（进场 MEDIUM1 + decelerate、每项错开 30ms），
-         * 现在由 BaseActivity 在 onPostCreate 调用一次，所有二级页自动一致 —— 不必每个页面
-         * 各写一遍，也就不会出现「这个页面有动效、那个页面没有」。
-         *
-         * 优先在内容树里找 ScrollView（大标题页的内容都在其中），拿它的唯一子容器逐项动画；
-         * 找不到时退化为内容根的子项。系统关闭动画（animator scale = 0）时会立即完成。
-         */
+        /** 页面统一入场动效：MD3e spring physics（ANIMATOR_DURATION_SCALE=0 时直接就位）。 */
         @JvmStatic
         fun staggerInContent(content: android.view.ViewGroup?) {
             if (content == null) return
             val host = content.getChildAt(0) as? android.view.ViewGroup ?: return
             val container = findScrollBody(host) ?: host
-            val dy = dp(container.context, 10).toFloat()
+            val ctx = container.context
+            if (!Motion.animationsEnabled(ctx)) {
+                for (i in 0 until container.childCount) {
+                    val v = container.getChildAt(i) ?: continue
+                    v.alpha = 1f
+                    v.translationY = 0f
+                }
+                return
+            }
+            val dy = dp(ctx, 10).toFloat()
+            val spatial = Motion.defaultSpatialForce(ctx)
+            val effects = Motion.defaultEffectsForce(ctx)
+            val count = minOf(container.childCount, 8)
             for (i in 0 until container.childCount) {
                 val v = container.getChildAt(i) ?: continue
+                if (i >= count) {
+                    v.alpha = 1f
+                    v.translationY = 0f
+                    continue
+                }
                 v.animate().cancel()
                 v.alpha = 0f
                 v.translationY = dy
-                v.animate().alpha(1f).translationY(0f)
-                        .setStartDelay((i * 30L).coerceAtMost(240L))
-                        .setDuration(Motion.MEDIUM1)
-                        .setInterpolator(Motion.enter())
-                        .start()
+                v.postDelayed({
+                    Motion.springTo(v, androidx.dynamicanimation.animation.DynamicAnimation.TRANSLATION_Y, 0f, spatial)
+                    Motion.springTo(v, androidx.dynamicanimation.animation.DynamicAnimation.ALPHA, 1f, effects)
+                }, (i * 30L).coerceAtMost(240L))
             }
         }
 
@@ -1424,13 +1623,7 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
 }
 
 /**
- * M3 Motion 规范 token（m3.material.io/styles/motion）。
- *
- * 时长取 duration token、缓动取 easing token，不要在调用点写裸数字 ——
- * 否则同一个 App 里会散出 90/120/140/180/250/300 各种不成体系的时长，动效手感无法统一。
- *
- * 用法约定：**进场用 [enter]（decelerate），退场用 [exit]（accelerate）**。
- * M3 的观感依据是「进场从容停下、退场果断离开」，两者曲线方向相反，混用会显得迟钝。
+ * M3 / M3 Expressive Motion 规范 token 与 Spring 物理引擎。
  */
 object Motion {
     /** 小元件状态切换（开关、指示器形变） */
@@ -1444,13 +1637,98 @@ object Motion {
     /** 大容器、页面级过渡 */
     const val MEDIUM2 = 300L
 
+    /** M3 Expressive Spatial & Effects 弹簧刚度/阻尼规范常数 */
+    const val FAST_SPATIAL_STIFFNESS = 1400f
+    const val DEFAULT_SPATIAL_STIFFNESS = 700f
+    const val SLOW_SPATIAL_STIFFNESS = 300f
+    const val SPATIAL_DAMPING = 0.9f
+    const val FAST_EFFECTS_STIFFNESS = 3800f
+    const val DEFAULT_EFFECTS_STIFFNESS = 1600f
+    const val SLOW_EFFECTS_STIFFNESS = 800f
+    const val EFFECTS_DAMPING = 1.0f
+
     /** emphasized-decelerate：进场曲线 */
     private val EMPH_DECEL = android.view.animation.PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
     /** emphasized-accelerate：退场曲线 */
     private val EMPH_ACCEL = android.view.animation.PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
 
+    private val activeSprings = java.util.WeakHashMap<
+        View,
+        MutableMap<
+            androidx.dynamicanimation.animation.DynamicAnimation.ViewProperty,
+            androidx.dynamicanimation.animation.SpringAnimation
+        >
+    >()
+
     /** 进场缓动（配 SHORT3/SHORT4/MEDIUM1/MEDIUM2） */
     @JvmStatic fun enter(): android.view.animation.Interpolator = EMPH_DECEL
     /** 退场缓动 */
     @JvmStatic fun exit(): android.view.animation.Interpolator = EMPH_ACCEL
+
+    @JvmStatic
+    fun animationsEnabled(c: Context): Boolean = try {
+        android.provider.Settings.Global.getFloat(
+                c.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f) != 0f
+    } catch (_: Throwable) {
+        true
+    }
+
+    private fun resolveForce(c: Context, attrRes: Int, fallbackStiffness: Float, fallbackDamping: Float):
+            androidx.dynamicanimation.animation.SpringForce {
+        val fallback = androidx.dynamicanimation.animation.SpringForce()
+                .setStiffness(fallbackStiffness)
+                .setDampingRatio(fallbackDamping)
+        return try {
+            val resolved = com.google.android.material.motion.MotionUtils.resolveThemeSpringForce(c, attrRes, 0)
+            if (resolved.stiffness > 0f) resolved else fallback
+        } catch (_: Throwable) {
+            fallback
+        }
+    }
+
+    @JvmStatic
+    fun fastSpatialForce(c: Context): androidx.dynamicanimation.animation.SpringForce =
+            resolveForce(c, com.google.android.material.R.attr.motionSpringFastSpatial, FAST_SPATIAL_STIFFNESS, SPATIAL_DAMPING)
+
+    @JvmStatic
+    fun defaultSpatialForce(c: Context): androidx.dynamicanimation.animation.SpringForce =
+            resolveForce(c, com.google.android.material.R.attr.motionSpringDefaultSpatial, DEFAULT_SPATIAL_STIFFNESS, SPATIAL_DAMPING)
+
+    @JvmStatic
+    fun fastEffectsForce(c: Context): androidx.dynamicanimation.animation.SpringForce =
+            resolveForce(c, com.google.android.material.R.attr.motionSpringFastEffects, FAST_EFFECTS_STIFFNESS, EFFECTS_DAMPING)
+
+    @JvmStatic
+    fun defaultEffectsForce(c: Context): androidx.dynamicanimation.animation.SpringForce =
+            resolveForce(c, com.google.android.material.R.attr.motionSpringDefaultEffects, DEFAULT_EFFECTS_STIFFNESS, EFFECTS_DAMPING)
+
+    @JvmStatic
+    @JvmOverloads
+    fun springTo(
+        view: View,
+        property: androidx.dynamicanimation.animation.DynamicAnimation.ViewProperty,
+        target: Float,
+        force: androidx.dynamicanimation.animation.SpringForce,
+        onEnd: (() -> Unit)? = null
+    ) {
+        val map = activeSprings.getOrPut(view) { HashMap() }
+        map.remove(property)?.cancel()
+        if (!animationsEnabled(view.context)) {
+            property.setValue(view, target)
+            onEnd?.invoke()
+            return
+        }
+        val anim = androidx.dynamicanimation.animation.SpringAnimation(view, property)
+        anim.spring = androidx.dynamicanimation.animation.SpringForce(target)
+                .setStiffness(force.stiffness)
+                .setDampingRatio(force.dampingRatio)
+        map[property] = anim
+        anim.addEndListener { a, canceled, _, _ ->
+            if (map[property] === a) map.remove(property)
+            if (!canceled) onEnd?.invoke()
+        }
+        anim.start()
+    }
 }

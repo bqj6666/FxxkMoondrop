@@ -74,7 +74,11 @@ class OverviewFragment : Fragment() {
     private var gaiaStateVal: TextView? = null
     private var headsetStateVal: TextView? = null
     private var battVal: TextView? = null
-    private var devInfoCard: LinearLayout? = null
+    private var devInfoCard: View? = null
+    private var devInfoSpacer: View? = null
+    private var heroPulseAnim: android.animation.ValueAnimator? = null
+    private var dcControlCardWrapper: View? = null
+    private var dcControlSpacer: View? = null
     private var devNameVal: TextView? = null
     private var devMacVal: TextView? = null
     private var devProfileVal: TextView? = null
@@ -114,9 +118,11 @@ class OverviewFragment : Fragment() {
             val mac = i.getStringExtra("mac") ?: return
             requireActivity().runOnUiThread {
                 val gaia = GaiaBleClient.getInstance()
-                val generation = gaia.setCallback(gaiaUiCallback)
-                val appContext = c.applicationContext
-                Thread { gaia.forceReconnect(appContext, mac, gaiaUiCallback, generation) }.start()
+                if (!gaia.isConnected() && !gaia.isConnecting()) {
+                    val generation = gaia.setCallback(gaiaUiCallback)
+                    val appContext = c.applicationContext
+                    Thread { gaia.forceReconnect(appContext, mac, gaiaUiCallback, generation) }.start()
+                }
                 updateStatus()
             }
         }
@@ -157,9 +163,6 @@ class OverviewFragment : Fragment() {
         onVariantColor = onVariant
         ancIconCache = null // alpha2.28: invalidate icon cache on theme change
         cardSurfaceColor = cardColor
-        var statusBarH = 0
-        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
-        if (resId > 0) statusBarH = resources.getDimensionPixelSize(resId)
 
         val root = LinearLayout(requireContext())
         root.orientation = LinearLayout.VERTICAL
@@ -194,16 +197,19 @@ class OverviewFragment : Fragment() {
         silp.gravity = Gravity.CENTER
         statusIconChip!!.addView(statusIcon, silp)
         // 官方 Active 呼吸（1.0 -> 1.05, 1900ms REVERSE）
-        val pulse = android.animation.ValueAnimator.ofFloat(1f, 1.05f)
-        pulse.duration = 1900
-        pulse.repeatCount = android.animation.ValueAnimator.INFINITE
-        pulse.repeatMode = android.animation.ValueAnimator.REVERSE
-        pulse.addUpdateListener { a ->
-            val v = a.animatedValue as Float
-            statusIconChip!!.scaleX = v
-            statusIconChip!!.scaleY = v
+        if (Motion.animationsEnabled(requireContext())) {
+            val pulse = android.animation.ValueAnimator.ofFloat(1f, 1.05f)
+            pulse.duration = 1900
+            pulse.repeatCount = android.animation.ValueAnimator.INFINITE
+            pulse.repeatMode = android.animation.ValueAnimator.REVERSE
+            pulse.addUpdateListener { a ->
+                val v = a.animatedValue as Float
+                statusIconChip?.scaleX = v
+                statusIconChip?.scaleY = v
+            }
+            pulse.start()
+            heroPulseAnim = pulse
         }
-        pulse.start()
         heroRow.addView(statusIconChip, LinearLayout.LayoutParams(dp(44), dp(44)))
         val chipLp = statusIconChip!!.layoutParams as LinearLayout.LayoutParams
         chipLp.marginEnd = dp(14)
@@ -280,21 +286,23 @@ class OverviewFragment : Fragment() {
         // 三个值均取自既有数据源（GAIA 连接名 / HeadsetGate / 型号档案库），未连接时占位
         buildDeviceInfoCard(root)
 
-        root.addView(spacer(dp(16)))
+        val devSp = spacer(dp(16))
+        devSp.visibility = View.GONE
+        devInfoSpacer = devSp
+        root.addView(devSp)
 
         // ── 降噪控制（GAIA 直连）──
         ancTitle = TextView(requireContext())
         ancTitle!!.text = Lang.t("降噪控制", "Noise Control")
         ancTitle!!.textSize = 14f
         ancTitle!!.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        // alpha2.52: 与设置页 M3Ui.sectionTitle 统一（onSurfaceVariant），原先用 outline 偏暗
-        ancTitle!!.setTextColor(onVariant)
+        ancTitle!!.setTextColor(pal0.primary)
+        ancTitle!!.setPadding(dp(8), dp(4), dp(8), dp(8))
         root.addView(ancTitle, lp(false))
         // alpha2.7: 始终显示，未连接时按钮禁用（视觉置灰）
         ancTitle!!.visibility = View.VISIBLE
 
-        root.addView(spacer(dp(8)))
-        root.addView(spacer(dp(8)))
+        root.addView(spacer(dp(4)))
 
         // alpha1.20: 弹窗同款三按钮（圆形按钮 + 图标 + 小字），高亮=当前模式（与 Google 弹窗一致）
         // 3.0.5: 4 -> 5 列。自适应列初始隐藏，由 updateAncStatus 按设备能力决定可见性
@@ -334,8 +342,9 @@ class OverviewFragment : Fragment() {
             btn.insetBottom = 0
             btn.setPadding(0, 0, 0, 0)
             btn.tag = "anc_btn"
+            btn.contentDescription = AncProfileLib.modeNamesFull(requireContext())[fm]
             // 这四个按钮是内联建的不是 M3Ui.iconToggle，之前漏了按压形变（用户反馈「增益有、降噪没有」）
-            M3Ui.attachPressMorph(requireContext(), btn, 28f, 12f)
+            M3Ui.attachPressMorph(requireContext(), btn, 28f, 12f, checkedDp = 16f)
             // 未选中 = surfaceContainer 圆底 / 选中 = primary 底（M3 filled icon button toggle 的配色）
             btn.backgroundTintList = ColorStateList(
                     arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
@@ -424,12 +433,14 @@ class OverviewFragment : Fragment() {
         dcSpatialRow.tag = "dc_spatial_row"
         val sLabel = TextView(requireContext())
         sLabel.text = Lang.t("空间音频", "Spatial Audio")
-        sLabel.textSize = 12f
-        sLabel.setTextColor(onContainerColor)
+        sLabel.textSize = 14f
+        sLabel.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        sLabel.setTextColor(onSurfaceColor)
         dcSpatialRow.addView(sLabel, LinearLayout.LayoutParams(-2, -2))
         dcSpatialRow.addView(View(requireContext()), LinearLayout.LayoutParams(0, 1, 1f))
         val spatialSwitch = com.google.android.material.materialswitch.MaterialSwitch(requireContext())
         spatialSwitch.tag = "dc_spatial_switch"
+        spatialSwitch.contentDescription = Lang.t("空间音频", "Spatial Audio")
         M3Ui.standardSwitch(spatialSwitch, pal0)
         spatialSwitch.setOnCheckedChangeListener { _, isChecked ->
             if (!dcSwitchSyncing) {
@@ -448,22 +459,22 @@ class OverviewFragment : Fragment() {
         dcTrackingRow.tag = "dc_tracking_row"
         val tLabel = TextView(requireContext())
         tLabel.text = Lang.t("追踪模式", "Tracking Mode")
-        tLabel.textSize = 11f
-        tLabel.setTextColor(onContainerColor)
+        tLabel.textSize = 14f
+        tLabel.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        tLabel.setTextColor(onSurfaceColor)
         dcTrackingRow.addView(tLabel, LinearLayout.LayoutParams(-2, -2))
         dcTrackingRow.addView(View(requireContext()), LinearLayout.LayoutParams(0, 1, 1f))
         for (tm in 0..2) {
             val col = LinearLayout(requireContext())
             col.orientation = LinearLayout.VERTICAL
             col.gravity = Gravity.CENTER
-            // 官方 Icon Button（toggle）：形状/状态层/形变交给 MaterialButton，
-            // 图标仍是 DcIcons 自绘；不再手绘 OVAL 圆底 + 2dp 描边表示选中。
             val holder = M3Ui.iconToggle(requireContext(), pal0,
                     DcIcons.build(requireContext(), 0, tm, dp(24), onContainerColor), 48, 24)
             holder.tag = "dc_btn_spatial_" + tm
-            // 必须挂在 MaterialButton 上：按钮本身可点会吃掉事件，挂在 FrameLayout 上的
-            // listener 永远不触发 —— 之前就是这个错，表现是「点了没反应、但按钮自己来回亮」。
-            holder.findViewWithTag<View>("it_btn")?.setOnClickListener {
+            val trackBtn = holder.findViewWithTag<View>("it_btn")
+            trackBtn?.contentDescription = Lang.t("追踪模式", "Tracking Mode") + ": " +
+                    DeviceControlBridge.trackingLabels()[tm]
+            trackBtn?.setOnClickListener {
                 DeviceControlBridge.setTrackingModeByUser(tm)
                 refreshDcHighlight()
             }
@@ -471,10 +482,10 @@ class OverviewFragment : Fragment() {
             col.addView(holder, LinearLayout.LayoutParams(sz, sz))
             val lbl = TextView(requireContext())
             lbl.text = DeviceControlBridge.trackingLabels()[tm]
-            lbl.textSize = 11f
+            lbl.textSize = 12f
             lbl.gravity = Gravity.CENTER
             lbl.isSingleLine = true
-            lbl.setTextColor(onContainerColor)
+            lbl.setTextColor(onVariantColor)
             col.addView(lbl, LinearLayout.LayoutParams(-1, -2))
             val lp = LinearLayout.LayoutParams(-2, -2)
             lp.setMargins(dp(4), 0, dp(4), 0)
@@ -490,20 +501,22 @@ class OverviewFragment : Fragment() {
         dcGainRow.tag = "dc_gain_row"
         val gLabel = TextView(requireContext())
         gLabel.text = Lang.t("增益", "Gain")
-        gLabel.textSize = 12f
-        gLabel.setTextColor(onContainerColor)
+        gLabel.textSize = 14f
+        gLabel.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        gLabel.setTextColor(onSurfaceColor)
         dcGainRow.addView(gLabel, LinearLayout.LayoutParams(-2, -2))
         dcGainRow.addView(View(requireContext()), LinearLayout.LayoutParams(0, 1, 1f))
         for (gm in 0 until DeviceControlBridge.gainCount()) {
             val col = LinearLayout(requireContext())
             col.orientation = LinearLayout.VERTICAL
             col.gravity = Gravity.CENTER
-            // 官方 Icon Button（toggle）：形状/状态层/形变交给 MaterialButton，
-            // 图标仍是 DcIcons 自绘；不再手绘 OVAL 圆底 + 2dp 描边表示选中。
             val holder = M3Ui.iconToggle(requireContext(), pal0,
                     DcIcons.build(requireContext(), 1, gm, dp(24), onContainerColor), 48, 24)
             holder.tag = "dc_btn_gain_" + gm
-            holder.findViewWithTag<View>("it_btn")?.setOnClickListener {
+            val gainBtn = holder.findViewWithTag<View>("it_btn")
+            gainBtn?.contentDescription = Lang.t("增益", "Gain") + ": " +
+                    DeviceControlBridge.gainLabels()[gm]
+            gainBtn?.setOnClickListener {
                 DeviceControlBridge.setGain(gm)
                 refreshDcHighlight()
             }
@@ -511,10 +524,10 @@ class OverviewFragment : Fragment() {
             col.addView(holder, LinearLayout.LayoutParams(sz, sz))
             val lbl = TextView(requireContext())
             lbl.text = DeviceControlBridge.gainLabels()[gm]
-            lbl.textSize = 11f
+            lbl.textSize = 12f
             lbl.gravity = Gravity.CENTER
             lbl.isSingleLine = true
-            lbl.setTextColor(onContainerColor)
+            lbl.setTextColor(onVariantColor)
             col.addView(lbl, LinearLayout.LayoutParams(-1, -2))
             val lp = LinearLayout.LayoutParams(-2, -2)
             lp.setMargins(dp(4), 0, dp(4), 0)
@@ -530,8 +543,9 @@ class OverviewFragment : Fragment() {
         dcLedRow.tag = "dc_led_row"
         val lLabel = TextView(requireContext())
         lLabel.text = Lang.t("指示灯", "Indicator")
-        lLabel.textSize = 12f
-        lLabel.setTextColor(onContainerColor)
+        lLabel.textSize = 14f
+        lLabel.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        lLabel.setTextColor(onSurfaceColor)
         dcLedRow.addView(lLabel, LinearLayout.LayoutParams(-2, -2))
         dcLedRow.addView(View(requireContext()), LinearLayout.LayoutParams(0, 1, 1f))
         val ledNames = arrayOf(Lang.t("开", "On"), Lang.t("关", "Off"))
@@ -539,12 +553,12 @@ class OverviewFragment : Fragment() {
             val col = LinearLayout(requireContext())
             col.orientation = LinearLayout.VERTICAL
             col.gravity = Gravity.CENTER
-            // 官方 Icon Button（toggle）：形状/状态层/形变交给 MaterialButton，
-            // 图标仍是 DcIcons 自绘；不再手绘 OVAL 圆底 + 2dp 描边表示选中。
             val holder = M3Ui.iconToggle(requireContext(), pal0,
                     DcIcons.build(requireContext(), 2, lm, dp(24), onContainerColor), 48, 24)
             holder.tag = "dc_btn_led_" + lm
-            holder.findViewWithTag<View>("it_btn")?.setOnClickListener {
+            val ledBtn = holder.findViewWithTag<View>("it_btn")
+            ledBtn?.contentDescription = Lang.t("指示灯", "Indicator") + ": " + ledNames[lm]
+            ledBtn?.setOnClickListener {
                 DeviceControlBridge.setLed(lm)
                 refreshDcHighlight()
             }
@@ -552,10 +566,10 @@ class OverviewFragment : Fragment() {
             col.addView(holder, LinearLayout.LayoutParams(sz, sz))
             val lbl = TextView(requireContext())
             lbl.text = ledNames[lm]
-            lbl.textSize = 11f
+            lbl.textSize = 12f
             lbl.gravity = Gravity.CENTER
             lbl.isSingleLine = true
-            lbl.setTextColor(onContainerColor)
+            lbl.setTextColor(onVariantColor)
             col.addView(lbl, LinearLayout.LayoutParams(-1, -2))
             val lp = LinearLayout.LayoutParams(-2, -2)
             lp.setMargins(dp(4), 0, dp(4), 0)
@@ -574,13 +588,16 @@ class OverviewFragment : Fragment() {
             dcCodecRow.gravity = Gravity.CENTER_VERTICAL
             dcCodecRow.tag = "dc_${tagPrefix}_row"
             val codecLbl = TextView(requireContext())
-            codecLbl.text = ControlPanel.codecLabel(requireContext(), codec)
-            codecLbl.textSize = 12f
-            codecLbl.setTextColor(onContainerColor)
+            val codecName = ControlPanel.codecLabel(requireContext(), codec)
+            codecLbl.text = codecName
+            codecLbl.textSize = 14f
+            codecLbl.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            codecLbl.setTextColor(onSurfaceColor)
             dcCodecRow.addView(codecLbl, LinearLayout.LayoutParams(-2, -2))
             dcCodecRow.addView(View(requireContext()), LinearLayout.LayoutParams(0, 1, 1f))
             val codecSw = com.google.android.material.materialswitch.MaterialSwitch(requireContext())
             codecSw.tag = "dc_${tagPrefix}_switch"
+            codecSw.contentDescription = codecName
             M3Ui.standardSwitch(codecSw, pal0)
             codecSw.setOnCheckedChangeListener { _, isChecked ->
                 if (!dcSwitchSyncing) {
@@ -591,9 +608,15 @@ class OverviewFragment : Fragment() {
             dcCard.addView(dcCodecRow, LinearLayout.LayoutParams(-1, -2))
         }
 
-        root.addView(M3Ui.wrapInCard(requireContext(), ThemeUtil.Palette(requireContext()), dcCard), lp(false))
+        val dcWrap = M3Ui.wrapInCard(requireContext(), pal0, dcCard)
+        dcWrap.visibility = View.GONE
+        dcControlCardWrapper = dcWrap
+        root.addView(dcWrap, lp(false))
         dcControlCard = dcCard
-        root.addView(spacer(dp(8)))
+        val dcSp = spacer(dp(8))
+        dcSp.visibility = View.GONE
+        dcControlSpacer = dcSp
+        root.addView(dcSp)
 
         // 3.3.2: 设备被跳过时的主动提示（issue #12 教训）。
         //
@@ -653,7 +676,6 @@ class OverviewFragment : Fragment() {
         val outer = LinearLayout(requireContext())
         outer.orientation = LinearLayout.VERTICAL
         outer.setBackgroundColor(surface)
-        outer.setPadding(0, statusBarH, 0, 0)
 
         outer.addView(page.container, LinearLayout.LayoutParams(-1, 0, 1f))
 
@@ -769,9 +791,12 @@ class OverviewFragment : Fragment() {
             }
         }
 
-        // alpha2.38.8: 未连接或无 DC 功能时隐藏整个卡片，避免空背景残留
+        // alpha2.38.8: 未连接或无 DC 功能时隐藏整个卡片（含外层 MaterialCardView 壳与间距）
         val anyDcVisible = connected && (profile.hasSpatial || hasGain || profile.hasLed || anyCodecKnown)
-        card.visibility = if (anyDcVisible) View.VISIBLE else View.GONE
+        val dcVis = if (anyDcVisible) View.VISIBLE else View.GONE
+        card.visibility = dcVis
+        dcControlCardWrapper?.visibility = dcVis
+        dcControlSpacer?.visibility = dcVis
 
         val spSwitch = card.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("dc_spatial_switch")
         spSwitch?.let { sw ->
@@ -1017,37 +1042,17 @@ class OverviewFragment : Fragment() {
      *  alpha1.13: 自绘 Material 卡片（动态取色 + 深浅色），与连接弹窗视觉统一 */
     private fun showPermissionDialog(items: List<PermissionChecker.Item>) {
         val missing = PermissionChecker.countMissing(items)
-        val dlg = Dialog(requireContext())
-        val win = dlg.window
-        if (win != null) {
-            win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0x00000000))
-            win.setDimAmount(0.5f)
-        }
+        val pal = ThemeUtil.Palette(requireContext())
+        val (dlg, cardBody) = M3Ui.materialDialog(requireContext(), pal.primary, pal.card)
+        val onSurf = pal.onSurface
+        val onVariant = pal.onVariant
 
-        val accent = primaryColor
-        val onSurf = onSurfaceColor
-        val onVariant = onVariantColor
-        val cardColor = cardSurfaceColor
-        val density = resources.displayMetrics.density
-
-        val card = MaterialCardView(requireContext())
-        card.setRadius(28 * density)
-        card.setCardBackgroundColor(cardColor)
-        card.setStrokeColor((accent and 0x00FFFFFF) or 0x33000000)
-        card.setStrokeWidth((1.5f * density).toInt())
-        card.setCardElevation(16 * density)
-        val cardBody = LinearLayout(requireContext())
-        cardBody.orientation = LinearLayout.VERTICAL
-        cardBody.setPadding(dp(24), dp(22), dp(24), dp(24))
-        card.addView(cardBody, android.widget.FrameLayout.LayoutParams(-1, -2))
-
-        // 标题：缺失用主题色，全就绪用绿色（均已随深浅色取值）
-        val head = TextView(requireContext())
-        head.text = if (missing == 0) Lang.t("所有必要权限均已就绪", "All required permissions ready") else Lang.t("发现 ", "Found ") + missing + Lang.t(" 项权限缺失", " permission(s) missing")
-        head.textSize = 22f
-        head.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        head.setTextColor(if (missing == 0) green else accent)
-        head.gravity = Gravity.CENTER_HORIZONTAL
+        // 标题：缺失用主题色，全就绪用绿色（M3Ui.dialogTitle 左对齐 + 22sp titleLarge）
+        val head = M3Ui.dialogTitle(
+                requireContext(),
+                if (missing == 0) Lang.t("所有必要权限均已就绪", "All required permissions ready")
+                else Lang.t("发现 ", "Found ") + missing + Lang.t(" 项权限缺失", " permission(s) missing"),
+                if (missing == 0) pal.green else pal.primary)
         cardBody.addView(head, lp(false))
         cardBody.addView(spacer(dp(10)))
 
@@ -1065,7 +1070,7 @@ class OverviewFragment : Fragment() {
             dot.text = if (per.ok) "✔" else "✘"
             dot.textSize = 16f
             dot.typeface = Typeface.create("sans-serif-black", Typeface.NORMAL)
-            dot.setTextColor(if (per.ok) green else red)
+            dot.setTextColor(if (per.ok) pal.green else pal.red)
             row.addView(dot, LinearLayout.LayoutParams(dp(34), -2))
 
             val col = LinearLayout(requireContext())
@@ -1084,12 +1089,10 @@ class OverviewFragment : Fragment() {
             row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
 
             if (!per.ok) {
-                // alpha1.13: 缺失项底色/水波纹随深浅色适配（深色用白色半透明）
                 val bg = GradientDrawable()
                 bg.setColor(if (isDark()) 0x14FFFFFF else 0x0A000000)
                 bg.cornerRadius = dp(12).toFloat()
-                val rd = M3Ui.pressRipple(requireContext(), bg)
-                row.background = rd
+                row.background = M3Ui.pressRipple(requireContext(), bg)
                 row.setOnClickListener { fixPermission(per) }
             }
             box.addView(row, lp(false))
@@ -1097,31 +1100,16 @@ class OverviewFragment : Fragment() {
         sv.addView(box, FrameLayout.LayoutParams(-1, -2))
         cardBody.addView(sv, LinearLayout.LayoutParams(-1, -2))
 
-        // M3 TextButton 风格按钮（主题色文字 + 水波纹）
         val btnRow = LinearLayout(requireContext())
         btnRow.gravity = Gravity.END
-        btnRow.addView(makeMaterialTextButton(if (missing == 0) Lang.t("知道了", "Got it") else Lang.t("稍后处理", "Later"),
-                accent) { dlg.dismiss() })
+        btnRow.addView(M3Ui.textButton(
+                requireContext(),
+                pal,
+                if (missing == 0) Lang.t("知道了", "Got it") else Lang.t("稍后处理", "Later")) { dlg.dismiss() })
         cardBody.addView(btnRow, lp(false))
 
-        dlg.setContentView(card)
         dlg.setCanceledOnTouchOutside(true)
         dlg.show()
-        if (win != null) {
-            val wlp = win.attributes
-            wlp.width = (resources.displayMetrics.widthPixels - 48 * density).toInt()
-            wlp.height = android.view.WindowManager.LayoutParams.WRAP_CONTENT
-            win.attributes = wlp
-        }
-
-        // 入场动画（与连接悬浮卡片一致：fade + scale 300ms）
-        card.alpha = 0f
-        card.scaleX = 0.96f
-        card.scaleY = 0.96f
-        card.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                .setDuration(Motion.MEDIUM2)
-                .setInterpolator(Motion.enter())
-                .start()
     }
 
     /** 跳转授权：运行时权限 / 电池优化 / 打开 App */
@@ -1276,13 +1264,19 @@ class OverviewFragment : Fragment() {
     private fun runRoot(cmd: String): String? = RootShell.exec(cmd)
 
     override fun onDestroyView() {
+        heroPulseAnim?.cancel()
+        heroPulseAnim = null
         dismissCodecDialog()
         viewHandler.removeCallbacksAndMessages(null)
         autoRefreshHandler.removeCallbacks(autoRefreshRunnable)
         refreshBtn?.removeCallbacks(hideRefreshBar)
         refreshBtn = null
         refreshSpin = null
+        devInfoCard = null
+        devInfoSpacer = null
         dcControlCard = null
+        dcControlCardWrapper = null
+        dcControlSpacer = null
         codecQuerying = false
         super.onDestroyView()
         DeviceControlBridge.setStateListener(null)
@@ -1470,7 +1464,7 @@ class OverviewFragment : Fragment() {
             try { DeviceControlBridge.fetchAll() } catch (_: Exception) { }
         } else {
             val mac = HeadsetGate.getConnectedMac(requireContext())
-            if (mac != null) {
+            if (mac != null && (force || !gaia.isConnecting())) {
                 val generation = gaia.setCallback(gaiaUiCallback)
                 // alpha1.4: 前台刷新强制重连（重新解析 LE 地址/扫描）
                 // alpha1.36: 移出主线程（原主线程 BLE 重连 + 阻塞探测导致 ANR）
@@ -1491,16 +1485,13 @@ class OverviewFragment : Fragment() {
         statusBadge?.text = badgeText()
         // alpha1.4: 降噪控制区块仅随真实耳机连接显示（模拟按钮不影响）
         val realConnected = HeadsetGate.getConnectedMac(requireContext()) != null
-        // 3.2.10: 判据修正 —— moonProcState 取自 serviceState()，说的是「后台监听服务是否在跑」，
-        // 而 enable 默认 true，于是它几乎恒为「✅ 运行中」。拿它当 GAIA 连接状态，结果是
-        // 蓝牙刚连上、GAIA 还没握手的窗口期里，降噪按钮已经显示成可用，点下去毫无反应。
-        // 真正的 GAIA 连接态只有 GaiaBleClient 知道 —— 等它握手成功再放行按钮。
-        val gaiaConnected = try {
-            GaiaBleClient.getInstance().isConnected()
+        // 3.2.10: 判据修正 —— 等待 GAIA 服务发现真正就绪再解锁降噪按钮。
+        val gaiaReady = try {
+            GaiaBleClient.getInstance().isGaiaReady()
         } catch (_: Throwable) {
             false
         }
-        val ancEnabled = realConnected && gaiaConnected
+        val ancEnabled = realConnected && gaiaReady
         // 3.2.7: 设备已连接且能力探测**明确判定无 ANC**（probe.status()==2）时，
         // 整个降噪区块（标题 + 按钮行）隐藏。此前是无条件显示，于是像 U.C.T.S(MD-OWS-014)
         // 这种硬件本身就没有降噪的型号，主界面会挂着一排点了没反应的降噪按钮（issue #9）。
@@ -1730,28 +1721,38 @@ class OverviewFragment : Fragment() {
                 Lang.t("设备地址", "Device address"), 4), LinearLayout.LayoutParams(-1, -2))
         card.addView(makeStatusRow(R.drawable.ic_tune,
                 Lang.t("型号档案", "Model profile"), 5), LinearLayout.LayoutParams(-1, -2))
-        // alpha2.52: 未连接 GAIA 时整卡隐藏（名称/地址/档案均无意义）
-        card.visibility = View.GONE
-        devInfoCard = card
-        root.addView(M3Ui.wrapInCard(requireContext(), ThemeUtil.Palette(requireContext()), card), lp(false))
+        // alpha2.52: 未连接 GAIA 时整卡（含外层 MaterialCardView 壳）隐藏
+        val wrapped = M3Ui.wrapInCard(requireContext(), ThemeUtil.Palette(requireContext()), card)
+        wrapped.visibility = View.GONE
+        devInfoCard = wrapped
+        root.addView(wrapped, lp(false))
     }
 
     private val DASH = "—"
+
+    private fun applyStatusChip(tv: TextView?, active: Boolean, pal: ThemeUtil.Palette) {
+        tv ?: return
+        val bg = tv.background as? GradientDrawable
+        bg?.setColor(if (active) pal.container else pal.surfaceContainerHigh)
+        tv.setTextColor(if (active) pal.onContainer else pal.onVariant)
+    }
 
     /** alpha2.4: 刷新运行状态面板（GAIA / 耳机 / 电量） */
     private fun updateStatusPanel() {
         val gVal = gaiaStateVal ?: return
         val gaia = GaiaBleClient.getInstance()
         val g = gaia.isConnected()
+        val pNow = ThemeUtil.Palette(requireContext())
         gVal.text = if (g) Lang.t("已连接", "Connected") else Lang.t("未连接", "Not connected")
-        gVal.setTextColor(if (g) green else onVariantColor)
+        applyStatusChip(gVal, g, pNow)
         val mac = HeadsetGate.getConnectedMac(requireContext())
         val sim = GaiaBleClient.isSimConnected()
         val hs = if (mac != null) Lang.t("已连接", "Connected") else (if (sim) Lang.t("已连接（模拟）", "Connected (simulated)") else Lang.t("未连接", "Not connected"))
         headsetStateVal?.text = hs
-        headsetStateVal?.setTextColor(if (mac != null || sim) green else onVariantColor)
-        // alpha2.52: 设备信息卡仅在 GAIA 已连接时显示
+        applyStatusChip(headsetStateVal, mac != null || sim, pNow)
+        // alpha2.52: 设备信息卡与间距仅在 GAIA 已连接时显示
         devInfoCard?.visibility = if (g) View.VISIBLE else View.GONE
+        devInfoSpacer?.visibility = if (g) View.VISIBLE else View.GONE
         val dn = GaiaBleClient.getInstance().getConnectedDeviceName()
         devNameVal?.text = dn ?: DASH
         devMacVal?.text = mac ?: DASH

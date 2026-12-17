@@ -1,29 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- M3 语义色 token：与 ThemeUtil.Palette 取值一一对应，供未显式着色的官方组件取用，避免回落 baseline 紫。
-     本文件是 API<31 或「动态取色关闭」时的静态兜底；values-v31 里同样的角色指向系统动态 neutral 调色板，
-     两份必须保持**同一套 tone 关系**（页面底 t94 < 卡片 t98，描边 t80、次级文字 t30），否则开/关动态色会跳变。 -->
+<!-- Canonical Material 3 Expressive semantic color tokens (Light static fallback). -->
 <resources>
     <color name="m3_primary">#FF6750A4</color>
     <color name="m3_on_primary">#FFFFFFFF</color>
-    <color name="m3_primary_container">#FFE8DEF8</color>
+    <color name="m3_primary_container">#FFEADDFF</color>
     <color name="m3_on_primary_container">#FF21005D</color>
+    <color name="m3_secondary">#FF625B71</color>
+    <color name="m3_on_secondary">#FFFFFFFF</color>
     <color name="m3_secondary_container">#FFE8DEF8</color>
     <color name="m3_on_secondary_container">#FF1D192B</color>
-    <!-- 页面底色 = surfaceContainer(tone94)，卡片 = surface(tone98)：层级靠 4 档 tone 差，
-         不需要再往底色掺黑（掺黑会破坏壁纸中性色，也不属于任何 M3 角色）。 -->
-    <color name="m3_surface">#FFECECF0</color>
-    <color name="m3_surface_container">#FFFEFBFF</color>
-    <color name="m3_surface_container_high">#FFF4F2F7</color>
-    <color name="m3_surface_container_highest">#FFE3E2E7</color>
-    <color name="m3_surface_variant">#FFE3E2E7</color>
-    <color name="m3_on_surface">#FF1C1B1F</color>
-    <color name="m3_on_surface_variant">#FF46464B</color>
-    <color name="m3_outline">#FF76777C</color>
-    <color name="m3_outline_variant">#FFC7C6CB</color>
+    <color name="m3_tertiary">#FF7D5260</color>
+    <color name="m3_on_tertiary">#FFFFFFFF</color>
+    <color name="m3_tertiary_container">#FFFFD8E4</color>
+    <color name="m3_on_tertiary_container">#FF31111D</color>
+
+    <color name="m3_surface">#FFFEF7FF</color>
+    <color name="m3_surface_container_lowest">#FFFFFFFF</color>
+    <color name="m3_surface_container_low">#FFF7F2FA</color>
+    <color name="m3_surface_container">#FFF3EDF7</color>
+    <color name="m3_surface_container_high">#FFECE6F0</color>
+    <color name="m3_surface_container_highest">#FFE6E0E9</color>
+    <color name="m3_surface_variant">#FFE7E0EC</color>
+    <color name="m3_on_surface">#FF1D1B20</color>
+    <color name="m3_on_surface_variant">#FF49454F</color>
+    <color name="m3_outline">#FF79747E</color>
+    <color name="m3_outline_variant">#FFCAC4D0</color>
+
+    <color name="m3_error">#FFB3261E</color>
+    <color name="m3_on_error">#FFFFFFFF</color>
+    <color name="m3_error_container">#FFF9DEDC</color>
+    <color name="m3_on_error_container">#FF410E0B</color>
+
+    <color name="m3_inverse_surface">#FF322F35</color>
+    <color name="m3_inverse_on_surface">#FFF5EFF7</color>
+    <color name="m3_inverse_primary">#FFD0BCFF</color>
+
     <color name="m3_green">#FF2E7D32</color>
     <color name="m3_red">#FFB3261E</color>
 
-    <!-- AMOLED 纯黑模式专用（card/surface 同为纯黑，靠极低抬高区分层级） -->
+    <!-- AMOLED 纯黑模式专用 -->
     <color name="m3_amoled_card">#FF101010</color>
     <color name="m3_amoled_container">#FF1C1C1C</color>
     <color name="m3_amoled_surface_container_highest">#FF262626</color>

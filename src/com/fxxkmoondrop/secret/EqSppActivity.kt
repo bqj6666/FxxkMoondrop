@@ -26,9 +26,7 @@ class EqSppActivity : BaseActivity() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(pal.surface)
-        val sbh = resources.getIdentifier("status_bar_height", "dimen", "android")
-                .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
-        root.setPadding(dp(12), sbh + dp(8), dp(12), dp(16))
+        M3Ui.applyEdgeToEdgePadding(root, dp(12), dp(8), dp(12), dp(16))
 
         val header = LinearLayout(this)
         header.orientation = LinearLayout.HORIZONTAL
@@ -77,14 +75,15 @@ class EqSppActivity : BaseActivity() {
     private fun addBtn(parent: LinearLayout, text: String, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
         val b = TextView(this)
         b.text = text
-        b.textSize = 13f
+        b.textSize = 14f
         b.gravity = Gravity.CENTER
+        b.minimumHeight = dp(48)
         b.setTextColor(pal.primary)
         b.setPadding(dp(10), dp(10), dp(10), dp(10))
         b.background = M3Ui.pressRipple(this, null)
         b.setOnClickListener { onClick() }
         if (onLong != null) b.setOnLongClickListener { onLong(); true }
-        val lp = LinearLayout.LayoutParams(0, dp(44), 1f); lp.marginEnd = dp(6)
+        val lp = LinearLayout.LayoutParams(0, dp(48), 1f); lp.marginEnd = dp(6)
         parent.addView(b, lp)
     }
 
@@ -115,15 +114,14 @@ class EqSppActivity : BaseActivity() {
         val addr = addr ?: run { pickDevice(); return }
         Thread {
             val ok = MoondropSpp.connect(addr)
+            val p = if (ok) MoondropSpp.readPreset() else null
+            val c = if (ok) MoondropSpp.readCurve() else null
             ui.post {
                 line(if (ok) "OK" else "E",
                         if (ok) Lang.t("SPP 连接成功", "SPP connected") else Lang.t("SPP 连接失败", "SPP connect failed"))
                 if (ok) {
-                    // 能力探测：不问型号，直接问协议
-                    val p = MoondropSpp.readPreset()
                     line("I", Lang.t("预设查询：", "preset query: ") +
                             (p?.joinToString("") { String.format("%02x", it) } ?: "-"))
-                    val c = MoondropSpp.readCurve()
                     if (c != null) {
                         lastCurve = c
                         line("I", Lang.t("曲线读取：", "curve read: ") + c.size + Lang.t(" 字节", " bytes"))

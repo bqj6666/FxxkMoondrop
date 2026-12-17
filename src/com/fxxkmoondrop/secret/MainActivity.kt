@@ -111,8 +111,6 @@ class MainActivity : BaseFragmentActivity(), NavigationEventDispatcherOwner,
         if (savedInstanceState != null) curTab = savedInstanceState.getInt(KEY_TAB, 1)
 
         val pal = ThemeUtil.Palette(this)
-        window.setStatusBarColor(pal.surface)
-        window.setNavigationBarColor(pal.surface)
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -130,15 +128,30 @@ class MainActivity : BaseFragmentActivity(), NavigationEventDispatcherOwner,
         menuBtn.background = M3Ui.pressRipple(this, null)
         menuBtn.contentDescription = Lang.t("打开菜单", "Open menu")
         menuBtn.setOnClickListener { openDrawer() }
+        val d = resources.displayMetrics.density
         val sbhPx = resources.getIdentifier("status_bar_height", "dimen", "android")
                 .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
-        val mlp = FrameLayout.LayoutParams(
-                (48 * resources.displayMetrics.density).toInt(),
-                (48 * resources.displayMetrics.density).toInt())
+        val mlp = FrameLayout.LayoutParams((48 * d).toInt(), (48 * d).toInt())
         mlp.gravity = android.view.Gravity.TOP or android.view.Gravity.START
-        mlp.topMargin = sbhPx + (4 * resources.displayMetrics.density).toInt()
-        mlp.leftMargin = (4 * resources.displayMetrics.density).toInt()
+        mlp.topMargin = sbhPx + (8 * d).toInt()
+        mlp.leftMargin = (4 * d).toInt()
         contentWrap.addView(menuBtn, mlp)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(menuBtn) { v, insets ->
+            val bars = insets.getInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                            androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+            val lp = v.layoutParams as? FrameLayout.LayoutParams
+            if (lp != null) {
+                val wantTop = bars.top + (8 * d).toInt()
+                val wantLeft = bars.left + (4 * d).toInt()
+                if (lp.topMargin != wantTop || lp.leftMargin != wantLeft) {
+                    lp.topMargin = wantTop
+                    lp.leftMargin = wantLeft
+                    v.layoutParams = lp
+                }
+            }
+            insets
+        }
         contentHost = contentWrap
         menuButton = menuBtn
         root.addView(contentWrap, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -159,6 +172,7 @@ class MainActivity : BaseFragmentActivity(), NavigationEventDispatcherOwner,
         val drawerPanel = buildDrawer(pal, drawer)
         drawer.addView(drawerPanel, panelParams)
         setContentView(drawer)
+        M3Ui.fitSystemBars(this, pal)
         drawerRef = drawer
         panelRef = drawerPanel
         drawer.addDrawerListener(object : androidx.drawerlayout.widget.DrawerLayout.SimpleDrawerListener() {
@@ -188,15 +202,6 @@ class MainActivity : BaseFragmentActivity(), NavigationEventDispatcherOwner,
             // 抽屉会自己再弹一次（实测切语言后必现）。
             intent?.removeExtra("open_drawer")
             drawer.postDelayed({ drawer.openDrawer(drawerPanel) }, 400)
-        }
-        // 状态栏/导航栏 insets：必须等 DecorView 创建后再设置（否则 getInsetsController NPE）
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false)
-            val appr = if (pal.dark) 0 else (WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                    or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
-            window.insetsController?.setSystemBarsAppearance(appr,
-                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                            or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
         }
 
         recoverMonitoring()
@@ -600,10 +605,26 @@ class MainActivity : BaseFragmentActivity(), NavigationEventDispatcherOwner,
         }
         val bar = buildFloatingNav(pal)
         floatNav = bar
+        val d = resources.displayMetrics.density
         val lp = android.widget.FrameLayout.LayoutParams(-2, -2)
         lp.gravity = android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL
-        lp.bottomMargin = (24 * resources.displayMetrics.density).toInt()
+        lp.bottomMargin = (24 * d).toInt()
         contentHost?.addView(bar, lp)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(bar) { v, insets ->
+            val bars = insets.getInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                            androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+            val navLp = v.layoutParams as? android.widget.FrameLayout.LayoutParams
+            if (navLp != null) {
+                val wantBottom = (16 * d).toInt() + bars.bottom
+                if (navLp.bottomMargin != wantBottom) {
+                    navLp.bottomMargin = wantBottom
+                    v.layoutParams = navLp
+                }
+            }
+            insets
+        }
+        androidx.core.view.ViewCompat.requestApplyInsets(bar)
         navHidden = false
         bindScrollToNav()
     }
@@ -611,7 +632,7 @@ class MainActivity : BaseFragmentActivity(), NavigationEventDispatcherOwner,
     private class NavCell(val tab: Int, val cell: LinearLayout,
                           val icon: android.widget.ImageView, val label: TextView)
 
-    /** 悬浮胶囊导航栏：三个入口，选中项展开名字（ChangeBounds + Fade 过渡）。 */
+    /** 悬浮胶囊导航栏：M3 Expressive 浮动工具栏容器 + Ripple 胶囊 + Spring 收放。 */
     private fun buildFloatingNav(pal: ThemeUtil.Palette): View {
         val d = resources.displayMetrics.density
         fun p2(v: Int) = (v * d).toInt()
@@ -620,9 +641,12 @@ class MainActivity : BaseFragmentActivity(), NavigationEventDispatcherOwner,
         row.gravity = android.view.Gravity.CENTER
         row.setPadding(p2(8), p2(8), p2(8), p2(8))
         val bg = android.graphics.drawable.GradientDrawable()
-        bg.cornerRadius = p2(28).toFloat()
-        bg.setColor(pal.card)
+        bg.cornerRadius = p2(32).toFloat()
+        bg.setColor(if (pal.amoledOn) pal.card else pal.surfaceContainerHigh)
+        bg.setStroke(M3Ui.hairline(this), pal.cardStroke)
         row.background = bg
+        row.elevation = p2(6).toFloat()
+        row.outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
 
         val cells = ArrayList<NavCell>()
         floatNavRow = row
@@ -634,14 +658,19 @@ class MainActivity : BaseFragmentActivity(), NavigationEventDispatcherOwner,
             cell.gravity = android.view.Gravity.CENTER
             cell.setPadding(p2(14), 0, p2(14), 0)
             val cellBg = android.graphics.drawable.GradientDrawable()
-            cellBg.cornerRadius = p2(20).toFloat()
-            cell.background = cellBg
+            cellBg.cornerRadius = p2(24).toFloat()
+            val mask = android.graphics.drawable.GradientDrawable()
+            mask.cornerRadius = p2(24).toFloat()
+            mask.setColor(android.graphics.Color.WHITE)
+            cell.background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf((pal.onSurface and 0x00FFFFFF) or 0x1F000000),
+                    cellBg, mask)
             val ic = android.widget.ImageView(this)
             ic.setImageResource(iconRes)
             cell.addView(ic, LinearLayout.LayoutParams(p2(24), p2(24)))
             val tv = TextView(this)
             tv.text = labelText
-            tv.textSize = 13f
+            tv.textSize = 14f
             tv.isSingleLine = true
             tv.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             val tlp = LinearLayout.LayoutParams(-2, -2)
@@ -687,7 +716,8 @@ class MainActivity : BaseFragmentActivity(), NavigationEventDispatcherOwner,
         val cells = floatNavCells ?: return
         for (c in cells) {
             val sel = c.tab == curTab
-            (c.cell.background as? android.graphics.drawable.GradientDrawable)
+            ((c.cell.background as? android.graphics.drawable.RippleDrawable)
+                    ?.getDrawable(0) as? android.graphics.drawable.GradientDrawable)
                     ?.setColor(if (sel) pal.secondaryContainer else android.graphics.Color.TRANSPARENT)
             c.icon.imageTintList = android.content.res.ColorStateList.valueOf(
                     if (sel) pal.onSecondaryContainer else pal.onVariant)
@@ -723,13 +753,14 @@ class MainActivity : BaseFragmentActivity(), NavigationEventDispatcherOwner,
 
     private fun hideShowNav(show: Boolean) {
         val v = floatNav ?: return
-        v.animate().cancel()
-        val dy = if (show) 0f else v.height.toFloat() + 32f
-        v.animate().translationY(dy)
-                .alpha(if (show) 1f else 0f)
-                .setDuration(if (show) Motion.MEDIUM1 else Motion.SHORT4)
-                .setInterpolator(if (show) Motion.enter() else Motion.exit())
-                .start()
+        val d = resources.displayMetrics.density
+        val bottomM = (v.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.bottomMargin
+                ?: (24 * d).toInt()
+        val dy = if (show) 0f else v.height.toFloat() + bottomM + 16f * d
+        Motion.springTo(v, androidx.dynamicanimation.animation.DynamicAnimation.TRANSLATION_Y,
+                dy, Motion.defaultSpatialForce(this))
+        Motion.springTo(v, androidx.dynamicanimation.animation.DynamicAnimation.ALPHA,
+                if (show) 1f else 0f, Motion.fastEffectsForce(this))
     }
 
     /** 左边缘手势排除：DrawerLayout 的边缘滑动要能用，必须让系统返回手势让位。 */
@@ -953,10 +984,17 @@ class MainActivity : BaseFragmentActivity(), NavigationEventDispatcherOwner,
         val cr = px(16).toFloat()
         panelBg.cornerRadii = floatArrayOf(0f, 0f, cr, cr, cr, cr, 0f, 0f)
         panel.background = panelBg
-        // 显式让出状态栏：banner 顶到屏幕外会被状态栏／通知横幅压掉一截
+        // 显式让出系统栏与刘海屏：保留 frame-0 初值并在 attach 时由真实 WindowInsetsCompat 更新
         val sbhDrawer = resources.getIdentifier("status_bar_height", "dimen", "android")
                 .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
         panel.setPadding(0, sbhDrawer + px(8), 0, px(12))
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(panel) { v, insets ->
+            val bars = insets.getInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                            androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(bars.left, bars.top + px(8), 0, bars.bottom + px(12))
+            insets
+        }
 
         // 品牌区：内缩的独立胶囊卡（四角全圆），默认透明；有图时裁圆角并按图取对比色文字
         val bannerH = px(120)

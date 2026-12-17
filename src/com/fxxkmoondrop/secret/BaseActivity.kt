@@ -63,7 +63,7 @@ object NightMode {
  * 于是切深/浅色时能看见「闪一下」。把背景提前换成目标 palette.surface，
  * 过渡那一帧就是新色，观感上不再闪。
  */
-private fun Activity.recreateSmooth() {
+private fun Activity.recreateWithSurfaceBg() {
     runCatching {
         val p = ThemeUtil.Palette(this)
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(p.surface))
@@ -72,7 +72,12 @@ private fun Activity.recreateSmooth() {
 }
 
 abstract class ThemeAware : Activity() {
-    private var appliedMode = Int.MIN_VALUE
+    private var appliedThemeSig: String? = null
+
+    protected fun recreateSmooth() {
+        appliedThemeSig = ThemeUtil.themeSignature(this)
+        recreateWithSurfaceBg()
+    }
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(NightMode.wrap(newBase))
@@ -80,7 +85,7 @@ abstract class ThemeAware : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        appliedMode = ThemeUtil.themeMode(this)
+        appliedThemeSig = ThemeUtil.themeSignature(this)
     }
 
     override fun onPostCreate(savedInstanceState: Bundle?) {
@@ -91,16 +96,21 @@ abstract class ThemeAware : Activity() {
 
     override fun onResume() {
         super.onResume()
-        val now = ThemeUtil.themeMode(this)
-        if (appliedMode != Int.MIN_VALUE && now != appliedMode) {
-            appliedMode = now
+        val now = ThemeUtil.themeSignature(this)
+        if (appliedThemeSig != null && now != appliedThemeSig) {
+            appliedThemeSig = now
             recreateSmooth()
         }
     }
 }
 
 abstract class ThemeAwareFragmentActivity : FragmentActivity() {
-    private var appliedMode = Int.MIN_VALUE
+    private var appliedThemeSig: String? = null
+
+    protected fun recreateSmooth() {
+        appliedThemeSig = ThemeUtil.themeSignature(this)
+        recreateWithSurfaceBg()
+    }
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(NightMode.wrap(newBase))
@@ -108,7 +118,7 @@ abstract class ThemeAwareFragmentActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        appliedMode = ThemeUtil.themeMode(this)
+        appliedThemeSig = ThemeUtil.themeSignature(this)
     }
 
     override fun onPostCreate(savedInstanceState: Bundle?) {
@@ -118,9 +128,9 @@ abstract class ThemeAwareFragmentActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        val now = ThemeUtil.themeMode(this)
-        if (appliedMode != Int.MIN_VALUE && now != appliedMode) {
-            appliedMode = now
+        val now = ThemeUtil.themeSignature(this)
+        if (appliedThemeSig != null && now != appliedThemeSig) {
+            appliedThemeSig = now
             recreateSmooth()
         }
     }

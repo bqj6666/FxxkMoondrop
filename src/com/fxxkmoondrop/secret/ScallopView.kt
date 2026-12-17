@@ -47,17 +47,11 @@ class ScallopView(ctx: Context, private val fillColor: Int,
         }
     }
 
-    init {
-        val scale = android.provider.Settings.Global.getFloat(
-                ctx.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-        if (scale == 0f) {
-            spin.duration = 1
-            breathe.duration = 1
-        }
-    }
+    private val animEnabled = Motion.animationsEnabled(ctx)
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (!animEnabled) return
         if (!spin.isStarted) spin.start()
         if (!breathe.isStarted) breathe.start()
     }
