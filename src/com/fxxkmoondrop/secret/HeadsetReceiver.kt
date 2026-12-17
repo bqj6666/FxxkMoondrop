@@ -123,19 +123,10 @@ class HeadsetReceiver : BroadcastReceiver() {
         }
     }
 
-    /** 最近一次唤醒服务的时间戳：连接过程中 ACL / A2DP / HFP 会连发几个广播，
-     *  1 秒内只唤醒一次即可（pollConnected 本身幂等，这里只是省掉重复开销）。 */
-    @Volatile private var sLastWakeMs = 0L
-
-    /**
-     * 立即唤醒检测服务做一次增量轮询（复用既有的 BT_EVENT 通道，不新增机制）。
-     *
-     * Background starts remain subject to Android policy; do not bypass it with wakeup polling.
-     */
     private fun wakeDetectService(c: Context) {
         if (!KeepAlive.enabled(c)) return
-        val now = System.currentTimeMillis()
-        if (now - sLastWakeMs < 1000L) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (sLastWakeMs != 0L && now - sLastWakeMs < 1000L) return
         sLastWakeMs = now
         try {
             KeepAlive.wake(c)
@@ -149,6 +140,9 @@ class HeadsetReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "MoondropHeadset"
+
+        /** 最近一次唤醒服务的时间戳：跨实例共享，避免 PrefsProvider 每次新建 Receiver 时防抖失效。 */
+        @Volatile private var sLastWakeMs = 0L
 
         // alpha1.15: FastPair 弹窗三模式按钮 -> GAIA 降噪控制
         private const val ACTION_FP_MODE = "com.fxxkmoondrop.secret.FASTPAIR_MODE_CHANGED"

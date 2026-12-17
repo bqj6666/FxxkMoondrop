@@ -75,6 +75,20 @@ class HeadsetDetectService : Service() {
             }
             return null
         }
+
+        internal fun isCurrentLinkStillPresent(
+            curAddr: String,
+            nowKeys: Collection<String>,
+            resolveAlias: (String) -> String? = { null }
+        ): Boolean = nowKeys.any { key ->
+            val idx = key.indexOf('|')
+            if (idx <= 0) return@any false
+            val addr = key.substring(0, idx)
+            addr.equals(curAddr, ignoreCase = true) ||
+                resolveAlias(addr)?.equals(curAddr, ignoreCase = true) == true ||
+                (addr.length >= 12 && curAddr.length >= 12 &&
+                    addr.substring(0, 12).equals(curAddr.substring(0, 12), ignoreCase = true))
+        }
     }
 
     private var receiver: HeadsetReceiver? = null
@@ -272,8 +286,8 @@ class HeadsetDetectService : Service() {
             AppLog.i(TAG, "GAIA connected: " + address + " protocol=" + GaiaBleClient.getInstance().activeProtocol())
             // 连接后读一次支持列表（只读，官方同款），结果由 DeviceFeatures 缓存。
             // 延后 1.5s：onConnected 时写特征可能还没就绪，立即写会静默失败（实测无回包）。
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                runCatching { GaiaBleClient.getInstance().requestSupportedFeatures() }
+            handler.postDelayed({
+                if (!stopping) runCatching { GaiaBleClient.getInstance().requestSupportedFeatures() }
             }, 1500L)
             lastGaiaFetchMs = 0
             // alpha1.4: 延迟等 notification descriptor 写完后请求电量/降噪模式
@@ -331,8 +345,8 @@ class HeadsetDetectService : Service() {
             // alpha1.0: GAIA 已连接时每 30 秒刷新一次电量
             val gaia = GaiaBleClient.getInstance()
             if (gaia.isConnected()) {
-                val now = System.currentTimeMillis()
-                if (now - lastGaiaFetchMs > 30000) {
+                val now = SystemClock.elapsedRealtime()
+                if (lastGaiaFetchMs == 0L || now - lastGaiaFetchMs > 30000L) {
                     lastGaiaFetchMs = now
                     gaia.fetchBatteryLevels()
                 }
@@ -431,6 +445,7 @@ class HeadsetDetectService : Service() {
                 val idx = key.indexOf('|')
                 val addr = key.substring(0, idx)
                 val nm = key.substring(idx + 1)
+                hasMoondrop = true
                 PopupGate.tryShowConnectedDeferred(this, addr, nm)
                 // 退避期内不再发起 GAIA 连接（失败重试风暴会让耳机固件崩溃）。
                 // 但如果这次检测到的是**另一副**耳机，立刻解除退避 —— 否则旧地址的
@@ -447,7 +462,6 @@ class HeadsetDetectService : Service() {
                         continue
                     }
                 }
-                hasMoondrop = true
                 // alpha2.18: 同族设备（前缀12位相同）GAIA 已连时不重复发起（双地址自我反馈防护）
                 val gaia = GaiaBleClient.getInstance()
                 if (gaia.isConnected()) {
@@ -537,13 +551,10 @@ class HeadsetDetectService : Service() {
                     // 原本这里无条件 disconnect()，A 断开会把还连着的 B 一起掐掉。
                     val gaiaNow = GaiaBleClient.getInstance()
                     val cur = gaiaNow.deviceAddress
-                    // 判据改为「当前连接的地址是否还在本轮快照里」。
-                    // 原实现只比较地址前 12 位（同一副耳机的 BR/EDR 与 LE 别名在前 12 位相同）
-                    // 会被当成同一副耳机 —— 任一别名从快照消失就误判「我们的耳机走了」，
-                    // 于是主动断开 GAIA，形成「测一下就掉线、接着疯狂重连、又弹窗」的循环。
-                    val curStillThere = cur != null && now.any {
-                        val i2 = it.indexOf('|')
-                        i2 > 0 && it.substring(0, i2).equals(cur, ignoreCase = true)
+                    // 判据：当前连接地址本身、通过 resolveLeAddress 解析后的 LE 别名、
+                    // 或前 12 位同族地址仍在 now 中，说明这副耳机仍在线，不得因某条 profile/别名退出而误断 GAIA。
+                    val curStillThere = cur != null && isCurrentLinkStillPresent(cur, now) { a ->
+                        try { GaiaBleClient.resolveLeAddress(adapter, adapter.getRemoteDevice(a)) } catch (_: Exception) { null }
                     }
                     val isOurLink = gaiaNow.isConnected() && cur != null && !curStillThere
                     if (isOurLink) {

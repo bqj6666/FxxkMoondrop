@@ -55,6 +55,7 @@ class DeviceMatcher {
          * 兼容既有调用点，无需改动。
          */
         @JvmStatic
+        @Synchronized
         fun isMoondrop(name: String?): Boolean {
             if (name == null) return false
             val n = name.lowercase(Locale.ROOT)
@@ -71,6 +72,7 @@ class DeviceMatcher {
          * 配对表里的其他设备（车机、其他耳机、手环）。
          */
         @JvmStatic
+        @Synchronized
         fun allowProbe(name: String?): Boolean {
             if (isMoondrop(name)) return true
             val n = norm(name) ?: return false
@@ -79,6 +81,7 @@ class DeviceMatcher {
 
         /** 服务发现确认该设备存在 GAIA / 9ECA 服务：记住它，此后全链路放行。 */
         @JvmStatic
+        @Synchronized
         fun learn(ctx: Context?, name: String?) {
             val n = norm(name) ?: return
             rejected.remove(n)
@@ -89,6 +92,7 @@ class DeviceMatcher {
 
         /** 服务发现确认该设备既无 GAIA 也无 9ECA：记入拒绝名单，避免反复探测。 */
         @JvmStatic
+        @Synchronized
         fun reject(ctx: Context?, name: String?) {
             val n = norm(name) ?: return
             if (learned.contains(n)) return

@@ -209,6 +209,7 @@ class GaiaPacketHandler(
     /** 解析 Moondrop 私有协议响应帧：[0xA5][0x01][frameType][msgId][seq][len][payload] */
     fun handleSrcPacket(value: ByteArray) {
         try {
+            if (value.size < 6) return
             AppLog.d(TAG, "SRC RX " + AppLog.hex(value))
             if ((value[0].toInt() and 0xFF) != 0xA5 || (value[1].toInt() and 0xFF) != 0x01) return
             val frameType = value[2].toInt() and 0xFF
@@ -261,8 +262,13 @@ class GaiaPacketHandler(
                 " getMap=" + (getMap?.contentToString() ?: "null"))
         AppLog.d(TAG, "ancModeParse path=" + probe.ancPath + " dev=" + dev + " ui=" + mode)
         if (mode >= 0) {
-            ancCallbackProvider()?.let { cb ->
-                handler.post { cb.onAncModeResult(mode) }
+            val ancCb = ancCallbackProvider()
+            if (ancCb != null) {
+                handler.post { ancCb.onAncModeResult(mode) }
+            } else {
+                callbackProvider()?.let { cb ->
+                    handler.post { cb.onAncMode(mode) }
+                }
             }
         }
     }

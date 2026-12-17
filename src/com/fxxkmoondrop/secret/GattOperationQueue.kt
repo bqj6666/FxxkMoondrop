@@ -65,30 +65,29 @@ internal class GattOperationQueue(
     }
 
     private fun drain() {
-        if (session == null || active != null) return
-        val op = waiting.poll()
-        if (op == null) {
-            val action = idle
-            idle = null
-            action?.invoke()
+        while (session != null && active == null) {
+            val op = waiting.poll()
+            if (op == null) {
+                val action = idle
+                idle = null
+                action?.invoke()
+                return
+            }
+            if (!op.isCurrent()) continue
+            active = op
+            val task = Runnable {
+                if (active === op) fail("GATT ${op.kind} callback timeout")
+            }
+            timeout = task
+            schedule(task, 10_000L)
+            val accepted = try { op.start() } catch (e: Exception) {
+                fail("GATT ${op.kind} threw: ${e.message}")
+                return
+            }
+            // Only definite rejection/completion errors are safe to skip for optional work.
+            if (!accepted && active === op) finish(op, "GATT ${op.kind} rejected")
             return
         }
-        if (!op.isCurrent()) {
-            drain()
-            return
-        }
-        active = op
-        val task = Runnable {
-            if (active === op) fail("GATT ${op.kind} callback timeout")
-        }
-        timeout = task
-        schedule(task, 10_000L)
-        val accepted = try { op.start() } catch (e: Exception) {
-            fail("GATT ${op.kind} threw: ${e.message}")
-            return
-        }
-        // Only definite rejection/completion errors are safe to skip for optional work.
-        if (!accepted && active === op) finish(op, "GATT ${op.kind} rejected")
     }
 
     private fun fail(message: String) {

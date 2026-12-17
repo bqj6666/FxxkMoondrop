@@ -345,7 +345,10 @@ object DeviceDetailsPanel {
             // 只回收真正死透的（既没挂窗口也没父容器），别把还在屏幕上的那份清掉。
             if (!v.isAttachedToWindow && v.parent == null && v.windowToken == null) dead.add(v)
         }
-        for (d in dead) nameByRoot.remove(d)
+        for (d in dead) {
+            nameByRoot.remove(d)
+            enabledByRoot.remove(d)
+        }
         for (r in roots.keys) refresh(r, state)
     }
 

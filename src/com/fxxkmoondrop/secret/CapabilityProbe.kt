@@ -25,6 +25,8 @@ class CapabilityProbe(
     private val isConnected: () -> Boolean,
     private val isGattReady: () -> Boolean,
     private val lock: Any = Any(),
+    private val onNoResponseTimeout: () -> Unit = {},
+    private val scheduleDelayed: (Runnable, Long) -> Unit = { r, d -> handler.postDelayed(r, d) },
     private val writeCommand: (Int, Int, ByteArray) -> Unit
 ) {
     companion object {
@@ -65,9 +67,11 @@ class CapabilityProbe(
 
     private var featurePages = 0
     @Volatile private var featurePageTimeout: Runnable? = null
+    private var probeGeneration = 0L
 
     /** 重置全部探测状态（断开/重连/设备切换时调用） */
     fun reset(): Unit = synchronized(lock) {
+        probeGeneration++
         featurePageTimeout?.let { handler.removeCallbacks(it) }
         featurePageTimeout = null
         featurePages = 0
@@ -116,6 +120,7 @@ class CapabilityProbe(
     /** 启动能力探测阶梯（在 onServicesDiscovered 成功后调用） */
     fun startProbes(): Unit = synchronized(lock) {
         if (featurePageTimeout != null) return // Do not restart the device's pagination cursor.
+        val gen = probeGeneration
         // alpha2.41.4: 节流 —— 8s 内重复调用（RFCOMM 重连风暴）只轻量补发，
         // 跳过 ANC 阶梯与超时重发链，防止探测循环叠加。
         val now = android.os.SystemClock.elapsedRealtime()
@@ -125,10 +130,11 @@ class CapabilityProbe(
             writeCommand(GaiaConstants.FEATURE_BASIC, GaiaConstants.CMD_GET_SUPPORTED_FEATURES, ByteArray(0))
             writeCommand(GaiaConstants.FEATURE_BASIC, GaiaConstants.CMD_GET_VARIANT, ByteArray(0))
             // 幂等兜底：确保探测终态（若上一轮还没结束，3.5s 后强制收口）
-            handler.postDelayed({ synchronized(lock) {
-                if (!probeDone && featurePageTimeout == null) {
+            scheduleDelayed(Runnable { synchronized(lock) {
+                if (gen == probeGeneration && !probeDone && featurePageTimeout == null) {
                     probeDone = true
                     try { AncBridge.sendAncStatus(status()) } catch (_: Exception) { }
+                    if (!basicAlive && features.isEmpty()) onNoResponseTimeout()
                 }
             } }, PROBE_TIMEOUT_MS)
             return
@@ -139,48 +145,40 @@ class CapabilityProbe(
         writeCommand(GaiaConstants.FEATURE_BASIC, GaiaConstants.CMD_GET_SUPPORTED_FEATURES, ByteArray(0))
         writeCommand(GaiaConstants.FEATURE_BASIC, GaiaConstants.CMD_GET_VARIANT, ByteArray(0))
 
+        val probePairs = arrayOf(
+            intArrayOf(GaiaConstants.F_AUDIO_CURATION, GaiaConstants.CMD_AC_GET_MODE),
+            intArrayOf(GaiaConstants.F_AUDIO_CURATION, GaiaConstants.CMD_AC_GET_SWITCH_CONF),
+            intArrayOf(GaiaConstants.FEATURE_ANC_V2, GaiaConstants.CMD_GET_CURRENT_MODE),
+            intArrayOf(GaiaConstants.FEATURE_ANC_V2, GaiaConstants.CMD_AC_GET_SWITCH_CONF)
+        )
         if (!acProbeActive) {
             acProbeActive = true
-            val probePairs = arrayOf(
-                intArrayOf(GaiaConstants.F_AUDIO_CURATION, GaiaConstants.CMD_AC_GET_MODE),
-                intArrayOf(GaiaConstants.F_AUDIO_CURATION, GaiaConstants.CMD_AC_GET_SWITCH_CONF),
-                intArrayOf(GaiaConstants.FEATURE_ANC_V2, GaiaConstants.CMD_GET_CURRENT_MODE),
-                intArrayOf(GaiaConstants.FEATURE_ANC_V2, GaiaConstants.CMD_AC_GET_SWITCH_CONF)
-            )
             for (i in probePairs.indices) {
                 val f = probePairs[i][0]
                 val c = probePairs[i][1]
-                handler.postDelayed({ synchronized(lock) {
-                    if (isConnected() && isGattReady()) writeCommand(f, c, ByteArray(0))
+                scheduleDelayed(Runnable { synchronized(lock) {
+                    if (gen == probeGeneration && isConnected() && isGattReady()) writeCommand(f, c, ByteArray(0))
                 } }, PROBE_DELAY_BASE + i * PROBE_DELAY_STEP)
             }
         }
 
         // 超时自愈：阶梯重发（仅一次），二次超时强制收口
-        handler.postDelayed({ synchronized(lock) {
-            if (isConnected() && isGattReady() && ancPath == GaiaCommands.ANC_PATH_UNKNOWN &&
-                    featurePageTimeout == null) {
+        scheduleDelayed(Runnable { synchronized(lock) {
+            if (gen == probeGeneration && isConnected() && isGattReady() &&
+                    ancPath == GaiaCommands.ANC_PATH_UNKNOWN && featurePageTimeout == null) {
                 Log.w(TAG, "capability probe timeout, re-send (basicAlive=" + basicAlive + ")")
                 writeCommand(GaiaConstants.FEATURE_BASIC, GaiaConstants.CMD_GET_SUPPORTED_FEATURES, ByteArray(0))
                 writeCommand(GaiaConstants.FEATURE_BASIC, GaiaConstants.CMD_GET_VARIANT, ByteArray(0))
-                if (!acProbeActive) {
-                    acProbeActive = true
-                    val pairs = arrayOf(
-                        intArrayOf(GaiaConstants.F_AUDIO_CURATION, GaiaConstants.CMD_AC_GET_MODE),
-                        intArrayOf(GaiaConstants.F_AUDIO_CURATION, GaiaConstants.CMD_AC_GET_SWITCH_CONF),
-                        intArrayOf(GaiaConstants.FEATURE_ANC_V2, GaiaConstants.CMD_GET_CURRENT_MODE),
-                        intArrayOf(GaiaConstants.FEATURE_ANC_V2, GaiaConstants.CMD_AC_GET_SWITCH_CONF)
-                    )
-                    for (i in pairs.indices) {
-                        val f = pairs[i][0]
-                        val c = pairs[i][1]
-                        handler.postDelayed({ synchronized(lock) {
-                            if (isConnected() && isGattReady()) writeCommand(f, c, ByteArray(0))
-                        } }, PROBE_DELAY_BASE + i * PROBE_DELAY_STEP)
-                    }
+                acProbeActive = true
+                for (i in probePairs.indices) {
+                    val f = probePairs[i][0]
+                    val c = probePairs[i][1]
+                    scheduleDelayed(Runnable { synchronized(lock) {
+                        if (gen == probeGeneration && isConnected() && isGattReady()) writeCommand(f, c, ByteArray(0))
+                    } }, PROBE_DELAY_BASE + i * PROBE_DELAY_STEP)
                 }
-                handler.postDelayed({ synchronized(lock) {
-                    if (!probeDone && featurePageTimeout == null) {
+                scheduleDelayed(Runnable { synchronized(lock) {
+                    if (gen == probeGeneration && !probeDone && featurePageTimeout == null) {
                         probeDone = true
                         Log.w(TAG, "probe finalized by timeout, basicAlive=" + basicAlive +
                                 " features=" + features.sorted().joinToString(",") +
@@ -189,6 +187,7 @@ class CapabilityProbe(
                                 " features=" + features.sorted().joinToString(",") +
                                 " -> ancPath=" + ancPath)
                         try { AncBridge.sendAncStatus(status()) } catch (_: Exception) { }
+                        if (!basicAlive && features.isEmpty()) onNoResponseTimeout()
                     }
                 } }, PROBE_TIMEOUT_MS)
             }

@@ -24,9 +24,11 @@ object MoondropSpp {
     private const val TAG = "MoondropSpp"
     private val SPP: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 
-    private var socket: BluetoothSocket? = null
-    private var ins: InputStream? = null
-    private var outs: OutputStream? = null
+    @Volatile private var socket: BluetoothSocket? = null
+    @Volatile private var ins: InputStream? = null
+    @Volatile private var outs: OutputStream? = null
+
+    private fun monotonicMs(): Long = System.nanoTime() / 1_000_000L
 
     fun isConnected(): Boolean = try { socket?.isConnected == true } catch (_: Throwable) { false }
 
@@ -36,6 +38,7 @@ object MoondropSpp {
      * 实测个别水月雨设备只接受其中一种建链方式（安全 RFCOMM 会被拒、通道 1 才行），
      * 所以按「安全 -> 不安全 -> 反射通道 1」依次试，日志里写明哪条成功，别只报一句失败。
      */
+    @Synchronized
     fun connect(address: String): Boolean {
         disconnect()
         val adapter = try { BluetoothAdapter.getDefaultAdapter() } catch (_: Throwable) { null } ?: return false
@@ -46,8 +49,9 @@ object MoondropSpp {
                 "insecure" to { dev.createInsecureRfcommSocketToServiceRecord(SPP) }
         )
         for ((name, make) in attempts) {
+            var s: BluetoothSocket? = null
             try {
-                val s = make()
+                s = make()
                 s.connect()
                 socket = s
                 ins = s.inputStream
@@ -55,6 +59,7 @@ object MoondropSpp {
                 Log.i(TAG, "spp connected ($name) -> $address")
                 return true
             } catch (t: Throwable) {
+                try { s?.close() } catch (_: Throwable) { }
                 Log.w(TAG, "spp connect fail ($name): $t")
             }
         }
@@ -62,6 +67,7 @@ object MoondropSpp {
         return false
     }
 
+    @Synchronized
     fun disconnect() {
         try { ins?.close() } catch (_: Throwable) { }
         try { outs?.close() } catch (_: Throwable) { }
@@ -114,18 +120,18 @@ object MoondropSpp {
      * 所以按命令字过滤：应答命令字 = 请求命令字 | 0x01（实测 0A05 → 0B05）。
      */
     fun request(payload: ByteArray, timeoutMs: Int = 1500, expectCmd: Int = -1): ByteArray? {
-        val o = outs ?: return null
-        val i = ins ?: return null
         val want = if (expectCmd >= 0) expectCmd else (payload[2].toInt() and 0xFF)
         return try {
             synchronized(this) {
+                val o = outs ?: return@synchronized null
+                val i = ins ?: return@synchronized null
                 val tx = frame(payload)
                 rx.reset()
                 Log.i(TAG, "tx " + hex(tx))
                 o.write(tx); o.flush()
-                val deadline = System.currentTimeMillis() + timeoutMs
+                val deadline = monotonicMs() + timeoutMs
                 val buf = ByteArray(512)
-                while (System.currentTimeMillis() < deadline) {
+                while (monotonicMs() < deadline) {
                     while (true) {
                         val f = nextFrame() ?: break
                         val cmd = f[6].toInt() and 0xFF
@@ -137,6 +143,10 @@ object MoondropSpp {
                     }
                     if (i.available() > 0) {
                         val n = i.read(buf)
+                        if (n < 0) {
+                            disconnect()
+                            return@synchronized null
+                        }
                         if (n > 0) rx.write(buf, 0, n)
                     } else {
                         Thread.sleep(20)
@@ -147,6 +157,7 @@ object MoondropSpp {
             }
         } catch (t: Throwable) {
             Log.w(TAG, "request fail: $t")
+            disconnect()
             null
         }
     }
@@ -248,6 +259,7 @@ object MoondropSpp {
      * ⚠️ 不写死 39 字节：不同型号的频点数量/参数长度可能不同，
      * 一律以「读回来多少就写回多少」为准，保证同一套协议的各型号都能用。
      */
+    @Synchronized
     fun writeCurve(params: ByteArray): Boolean {
         if (params.isEmpty()) return false
         val o = outs ?: return false
@@ -262,6 +274,7 @@ object MoondropSpp {
             true
         } catch (t: Throwable) {
             Log.w(TAG, "writeCurve fail: $t")
+            disconnect()
             false
         }
     }

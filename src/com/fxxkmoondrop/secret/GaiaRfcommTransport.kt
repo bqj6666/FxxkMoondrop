@@ -50,6 +50,8 @@ class GaiaRfcommTransport internal constructor(
         private val SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805f9b34fb")
         /** burst 静默期（ms）：线路连续安静这么久就认定一个 burst 结束 */
         private const val QUIET_MS = 45L
+        private const val MAX_BURST_BYTES = 4096
+        private const val MAX_BURST_MS = 250L
 
         /** 传输帧（官方 RFCOMM 封装）：FF | Ver | Flags | Len | PDU */
         private const val MODE_FRAMED_V4 = 0
@@ -65,6 +67,8 @@ class GaiaRfcommTransport internal constructor(
         private const val MODE_TRY_MS = 3500L
     }
 
+    private fun monotonicMs(): Long = System.nanoTime() / 1_000_000L
+
     @Volatile private var socket: Socket? = null
     // A retired transport is never reused, including after a cancelled connect.
     private var closed = false
@@ -76,6 +80,8 @@ class GaiaRfcommTransport internal constructor(
 
     /** 本次连接是否已收到过至少一个有效 PDU（用于锁定发送封装） */
     @Volatile private var receivedAny = false
+    /** 本次连接是否已至少发出一包（未发包前收到耳机主动推包不应锁定封装） */
+    @Volatile private var hasSentAny = false
     /** 连接建立时刻（封装轮换计时基准） */
     @Volatile private var connectedAt = 0L
     /** 已锁定的发送封装；-1 = 尚未锁定，仍在轮换 */
@@ -126,7 +132,7 @@ class GaiaRfcommTransport internal constructor(
                 if (closed || socket !== s) return false
                 connected = true
                 running = true
-                connectedAt = System.currentTimeMillis()
+                connectedAt = monotonicMs()
                 readThread = Thread({ readLoop() }, "GaiaRfcomm-Reader").apply { isDaemon = true; start() }
             }
             true
@@ -141,7 +147,7 @@ class GaiaRfcommTransport internal constructor(
     private fun currentMode(): Int {
         val locked = lockedMode
         if (locked >= 0) return locked
-        val elapsed = System.currentTimeMillis() - connectedAt
+        val elapsed = (monotonicMs() - connectedAt).coerceAtLeast(0L)
         val idx = ((elapsed / MODE_TRY_MS) % MODE_NAMES.size).toInt()
         return when (idx) {
             MODE_FRAMED_V3 -> MODE_FRAMED_V3
@@ -150,9 +156,9 @@ class GaiaRfcommTransport internal constructor(
         }
     }
 
-    /** 收到有效回包：锁定当前发送封装（此后不再轮换）。 */
+    /** 收到有效回包：锁定当前发送封装（仅在已发送过请求时锁定，此后不再轮换）。 */
     private fun markReceived() {
-        if (receivedAny) return
+        if (receivedAny || !hasSentAny) return
         receivedAny = true
         val m = lastSentMode
         lockedMode = m
@@ -200,6 +206,7 @@ class GaiaRfcommTransport internal constructor(
         try {
             val mode = currentMode()
             lastSentMode = mode
+            hasSentAny = true
             val out = when (mode) {
                 MODE_BARE -> packet
                 MODE_FRAMED_V3 -> wrap(packet, 3)
@@ -232,6 +239,7 @@ class GaiaRfcommTransport internal constructor(
         try { readThread?.interrupt() } catch (_: Exception) { }
         readThread = null
         receivedAny = false
+        hasSentAny = false
         lockedMode = -1
         connectedAt = 0L
         Log.d(TAG, "RFCOMM disconnected")
@@ -254,7 +262,7 @@ class GaiaRfcommTransport internal constructor(
      *
      * SPP 的 InputStream 是流式的，没有消息边界。
      * 策略：阻塞读到首批字节 → 短暂等待 50ms → 读走已到达的后续字节拼成 burst →
-     * 交给 GaiaRfcommFramer 切分（FF 帧按 Len 精确切、裸 PDU 按帧起始/burst 结束切），
+     * 交给 GaiaRfcommFramer 切分（FF 帧按 Len 字段切、裸 PDU 按帧起始/burst 结束切），
      * 切出的每个 PDU 逐个回调 onPacket。
      */
     private fun readLoop() {
@@ -274,27 +282,30 @@ class GaiaRfcommTransport internal constructor(
                 if (n == 0) continue
                 if (!running) break
 
-                // 3.0.2: 累积到静默期结束（旧实现只 sleep 固定 50ms 再查一次
-                // available()，且 read(full, n, avail) 的返回值不检查 —— 少读时
-                // 尾部会被 ByteArray 的 0x00 填充，凭空造出假字节污染帧缓冲）。
-                val acc = ArrayList<Byte>(n)
-                for (i in 0 until n) acc.add(buf[i])
-                var quietSince = System.currentTimeMillis()
+                // 3.0.2: 累积到静默期结束（上限 MAX_BURST_BYTES / MAX_BURST_MS，防止连续数据流无限撑爆缓冲）。
+                val acc = java.io.ByteArrayOutputStream(n)
+                acc.write(buf, 0, n)
+                val burstStart = monotonicMs()
+                var quietSince = burstStart
                 while (running) {
-                    if (System.currentTimeMillis() - quietSince >= QUIET_MS) break
+                    val now = monotonicMs()
+                    if (now - quietSince >= QUIET_MS || acc.size() >= MAX_BURST_BYTES ||
+                            now - burstStart >= MAX_BURST_MS) break
                     val avail = try { input.available() } catch (_: Exception) { 0 }
                     if (avail <= 0) {
                         Thread.sleep(5)
                         continue
                     }
-                    val tmp = ByteArray(if (avail > 512) 512 else avail)
+                    val room = MAX_BURST_BYTES - acc.size()
+                    val toRead = minOf(avail, 512, room)
+                    if (toRead <= 0) break
+                    val tmp = ByteArray(toRead)
                     val r = try { input.read(tmp, 0, tmp.size) } catch (_: Exception) { -1 }
                     if (r <= 0) break
-                    for (i in 0 until r) acc.add(tmp[i])
-                    quietSince = System.currentTimeMillis()
+                    acc.write(tmp, 0, r)
+                    quietSince = monotonicMs()
                 }
-                val burst = ByteArray(acc.size)
-                for (i in acc.indices) burst[i] = acc[i]
+                val burst = acc.toByteArray()
                 Log.d(TAG, "RX burst(" + burst.size + ") " + toHex(burst))
 
                 // 静默期结束 -> 该 burst 已完整，按 burstEnd=true 切分

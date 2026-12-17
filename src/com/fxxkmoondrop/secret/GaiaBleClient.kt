@@ -83,7 +83,7 @@ class GaiaBleClient private constructor(
     private var monitorCallback: Callback? = null
     private var callbackGeneration = 0L
     private val connectionLeases = HashSet<Any>()
-    private var gatt: BluetoothGatt? = null
+    @Volatile private var gatt: BluetoothGatt? = null
     private var cmdChar: BluetoothGattCharacteristic? = null
     private var respChar: BluetoothGattCharacteristic? = null
     private var dataChar: BluetoothGattCharacteristic? = null
@@ -96,7 +96,7 @@ class GaiaBleClient private constructor(
     var deviceAddress: String? = null
     @Volatile private var connectedDeviceName: String? = null
         private set
-    private var connected = false
+    @Volatile private var connected = false
 
     /**
      * GAIA 链路真正就绪（服务发现成功、可以收发 GAIA 报文了）。
@@ -117,7 +117,11 @@ class GaiaBleClient private constructor(
     @Volatile private var protocolRefuted = false
     // alpha2.38.9: RFCOMM/SPP transport (for Classic BT devices like Pudding)
     @Volatile private var useRfcomm = false
+    @Volatile private var rfcommProtocolVerified = false
     private var rfcommTransport: GaiaRfcommTransport? = null
+    private val rfcommWriteExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "GaiaRfcomm-Writer").apply { isDaemon = true }
+    }
     @Volatile private var connectionGeneration = 0L
     private var ancCallback: AncControlCallback? = null
     private var dcBridge: DeviceControlCallback? = null
@@ -137,11 +141,19 @@ class GaiaBleClient private constructor(
 
     // alpha2.27: 能力探测委托给独立状态机
     private val probe = CapabilityProbe(
-        handler,
-        { connected },
-        { gatt != null || useRfcomm },
-        this,
-        { f, c, p -> writeCommand(f, c, p) }
+        handler = handler,
+        isConnected = { connected },
+        isGattReady = { gatt != null || useRfcomm },
+        lock = this,
+        onNoResponseTimeout = {
+            if (useRfcomm && !rfcommProtocolVerified) {
+                if (protocolRefuted) {
+                    DeviceMatcher.reject(context, connectedDeviceName)
+                }
+                failSession("RFCOMM device did not respond to GAIA")
+            }
+        },
+        writeCommand = { f, c, p -> writeCommand(f, c, p) }
     )
 
     // alpha2.27: 包解析委托给独立处理器
@@ -303,17 +315,20 @@ class GaiaBleClient private constructor(
                         Log.w(GaiaConstants.TAG, "bad LE addr from broadcast: " + a)
                         return
                     }
-                    Log.d(GaiaConstants.TAG, "LE addr from FastPairHook: " + a)
-                    // alpha2.41.9: 广播来源只作内存候选，等 GAIA/9ECA 服务确认后才持久化
-                    cachedLeAddress = a
-                    invalidLeAddrs.remove(a)
-                    if (!connected) {
-                        candidates = arrayOf(a)
-                        candidateIdx = 0
-                        attemptCount = 0
-                        connect(context!!, a)
-                    } else if (!a.equals(deviceAddress, ignoreCase = true)) {
-                        Log.d(GaiaConstants.TAG, "le addr changed while connected: " + a + " (kept current)")
+                    synchronized(this@GaiaBleClient) {
+                        if (callback == null && monitorCallback == null && connectionLeases.isEmpty()) return
+                        Log.d(GaiaConstants.TAG, "LE addr from FastPairHook: " + a)
+                        // alpha2.41.9: 广播来源只作内存候选，等 GAIA/9ECA 服务确认后才持久化
+                        cachedLeAddress = a
+                        invalidLeAddrs.remove(a)
+                        if (!connected) {
+                            candidates = arrayOf(a)
+                            candidateIdx = 0
+                            attemptCount = 0
+                            connect(context ?: c.applicationContext, a)
+                        } else if (!a.equals(deviceAddress, ignoreCase = true)) {
+                            Log.d(GaiaConstants.TAG, "le addr changed while connected: " + a + " (kept current)")
+                        }
                     }
                 }
             }
@@ -405,6 +420,7 @@ class GaiaBleClient private constructor(
         callback = null
         monitorCallback = null
         connectionLeases.clear()
+        lastConnectedAddr = null
         callbackGeneration++
         disconnect()
     }
@@ -445,8 +461,8 @@ class GaiaBleClient private constructor(
                 } catch (_: Exception) { }
             }
         }
-        // alpha2.42: RFCOMM/SPP 已连时直接复用，避免 detect 轮询的 connect() 断开 RFCOMM
-        if (useRfcomm && connected) return true
+        // alpha2.42: RFCOMM/SPP 已连到同一目标时直接复用，切换设备则重建链路
+        if (useRfcomm && connected && address.equals(deviceAddress, ignoreCase = true)) return true
         if (connected && address.equals(deviceAddress, ignoreCase = true)) return true
         if (isConnecting() && (rfcommTransport != null || address.equals(deviceAddress, ignoreCase = true))) return true
         // alpha2.42: 每次新连接尝试重置 RFCOMM 标志（默认兜底；detect 每5s触发一次 connect）
@@ -467,14 +483,14 @@ class GaiaBleClient private constructor(
                 Log.d(GaiaConstants.TAG, "using resolved LE address " + addr)
             } else {
                 val targetName = device?.name
-                val canUseCachedLe = cachedLeAddress != null &&
+                var canUseCachedLe = cachedLeAddress != null &&
                         !invalidLeAddrs.contains(cachedLeAddress!!.uppercase()) &&
                         (cachedLeName == null || cachedLeName.equals(targetName, ignoreCase = true))
                 val cand2 = candidates
                 if (cand2 == null || cand2.isEmpty()) {
                     buildCandidates(addr)
-                    if (canUseCachedLe && candidates != null && candidates!!.isNotEmpty()) {
-                        val le = cachedLeAddress!!.uppercase()
+                    val le = cachedLeAddress?.uppercase()
+                    if (canUseCachedLe && le != null && candidates != null && candidates!!.isNotEmpty()) {
                         val first = candidates!![0]
                         if (first != null && first.equals(le, true) && !addr.equals(le, true)) {
                             addr = le
@@ -492,6 +508,7 @@ class GaiaBleClient private constructor(
                             val bad = cachedLeAddress!!.uppercase()
                             invalidLeAddrs.add(bad)
                             clearCachedLe()
+                            canUseCachedLe = false
                             cachedLeTries = 0
                             Log.w(GaiaConstants.TAG, "cached LE addr unusable after "
                                     + GaiaConstants.CACHED_LE_MAX_TRIES + " tries -> dropped: " + bad)
@@ -504,8 +521,8 @@ class GaiaBleClient private constructor(
                     // 否则每次轮询都重排一次、把 start 打回 0 —— 于是候选推进的结果被反复覆盖，
                     // 一旦缓存的 LE 地址失效（耳机换过地址：蓝牙重启 / 重新配对），
                     // 就永远停在它上面打转（日志：反复 connectGatt(同一地址) (cand 0/N)）。
-                    if (canUseCachedLe && attemptCount == 0) {
-                        val le = cachedLeAddress!!.uppercase()
+                    val le = cachedLeAddress?.uppercase()
+                    if (canUseCachedLe && attemptCount == 0 && le != null) {
                         val reordered = LinkedHashSet<String>()
                         reordered.add(le)
                         for (c in cand2) { if (c != null) reordered.add(c.uppercase()) }
@@ -1097,6 +1114,7 @@ class GaiaBleClient private constructor(
         leAddrReceiver = null
         disconnectInternal()
         deviceAddress = null
+        lastConnectedAddr = null
         callback?.onDisconnected(addr ?: "")
     }
 
@@ -1105,6 +1123,7 @@ class GaiaBleClient private constructor(
         connectionGeneration++
         connected = false
         gaiaReady = false
+        rfcommProtocolVerified = false
         pendingDeadline = null
         pendingCodec = null
         pendingCodecTarget = null
@@ -1166,7 +1185,7 @@ class GaiaBleClient private constructor(
                         advanceCandidate()
                     }
                     failSession("Bluetooth connection/setup timeout")
-                    if (exhausted && connectionGeneration == generation + 1) {
+                    if (exhausted && connectionGeneration == generation + 1 && shouldKeepRetrying()) {
                         // BLE 连不上且候选已耗尽：若是经典蓝牙设备，改走 RFCOMM(SPP)。
                         // Pudding(MD-TWS-056) 就属于这类 —— 它的回退实现早就写好，
                         // 但此前从来没有调用点，于是表现成无限「连接超时 + 重新扫描」。
@@ -1178,6 +1197,7 @@ class GaiaBleClient private constructor(
                         val classic = dev != null &&
                                 dev.type != android.bluetooth.BluetoothDevice.DEVICE_TYPE_LE
                         postSessionDelayed({
+                            if (!shouldKeepRetrying()) return@postSessionDelayed
                             if (classic && dev != null) tryRfcommFallback(dev) else startGenericScan()
                         }, 1000)
                     }
@@ -1229,9 +1249,7 @@ class GaiaBleClient private constructor(
         val generation = connectionGeneration
         val transport = GaiaRfcommTransport(
             handler,
-            { packet -> synchronized(this) {
-                if (generation == connectionGeneration && useRfcomm) packetHandler.handlePacket(packet)
-            } },
+            { packet -> handleRfcommPacket(generation, packet) },
             {
                 // Drain callbacks posted by the final packet before clearing session work.
                 handler.post { retireRfcomm(generation) }
@@ -1262,6 +1280,19 @@ class GaiaBleClient private constructor(
     }
 
     @Synchronized
+    internal fun handleRfcommPacket(generation: Long, packet: ByteArray) {
+        if (generation != connectionGeneration || !useRfcomm) return
+        if (!rfcommProtocolVerified && packet.size >= 4) {
+            val vendor = ((packet[0].toInt() and 0xFF) shl 8) or (packet[1].toInt() and 0xFF)
+            if (vendor == GaiaConstants.GAIA_VENDOR) {
+                rfcommProtocolVerified = true
+                DeviceMatcher.learn(context, connectedDeviceName)
+            }
+        }
+        packetHandler.handlePacket(packet)
+    }
+
+    @Synchronized
     private fun retireRfcomm(generation: Long) {
         if (generation != connectionGeneration) return
         val address = deviceAddress ?: ""
@@ -1280,9 +1311,9 @@ class GaiaBleClient private constructor(
             return
         }
         useRfcomm = true
+        rfcommProtocolVerified = false
         connectedDeviceName = name ?: connectedDeviceName
         markReady()
-        DeviceMatcher.learn(context, connectedDeviceName)
         probe.reset()
         probe.startProbes()
         if (generation != connectionGeneration) return
@@ -1647,7 +1678,6 @@ class GaiaBleClient private constructor(
     }
 
     /** alpha2.28: writeCommand delegates to sendGaia (single write path) */
-    @Synchronized
     private fun writeCommand(feature: Int, command: Int, payload: ByteArray) {
         val packet = GaiaCommands.v3Packet(feature, command, payload)
         Log.d(GaiaConstants.TAG, "TX feature=0x" + Integer.toHexString(feature) +
@@ -1655,15 +1685,24 @@ class GaiaBleClient private constructor(
         sendGaia(packet)
     }
 
-    @Synchronized
     fun sendGaia(packet: ByteArray) {
-        if (useRfcomm) {
-            rfcommTransport?.send(packet)
-            return
+        val rfcomm: GaiaRfcommTransport?
+        synchronized(this) {
+            if (useRfcomm) {
+                rfcomm = rfcommTransport
+            } else {
+                val g = gatt; val ch = cmdChar
+                if (g == null || ch == null) { callback?.onError("GAIA 未连接"); return }
+                enqueueWrite(g, ch, packet)
+                return
+            }
         }
-        val g = gatt; val ch = cmdChar
-        if (g == null || ch == null) { callback?.onError("GAIA 未连接"); return }
-        enqueueWrite(g, ch, packet)
+        val transport = rfcomm ?: return
+        if (android.os.Looper.getMainLooper() != null) {
+            rfcommWriteExecutor.execute { transport.send(packet) }
+        } else {
+            transport.send(packet)
+        }
     }
 
     private fun enqueueWrite(g: BluetoothGatt, ch: BluetoothGattCharacteristic, packet: ByteArray,
@@ -1671,9 +1710,16 @@ class GaiaBleClient private constructor(
         val value = packet.copyOf()
         return gattOperations.enqueue(g, GattOperationQueue.Kind.WRITE, ch, isCurrent = { start.asBoolean }) {
             submitGattWrite(ch.properties) { writeType ->
-                ch.value = value
-                ch.writeType = writeType
-                g.writeCharacteristic(ch)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    g.writeCharacteristic(ch, value, writeType) == android.bluetooth.BluetoothStatusCodes.SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    run {
+                        ch.value = value
+                        ch.writeType = writeType
+                        g.writeCharacteristic(ch)
+                    }
+                }
             }
         }
     }
@@ -1742,12 +1788,11 @@ class GaiaBleClient private constructor(
                 Log.d(GaiaConstants.TAG, "connected name=" + connectedDeviceName +
                         " ancProfile=" + AncProfileLib.matchedProfileName(connectedDeviceName) +
                         " leAddrVerified=" + leAddrVerified)
-                refreshGattCache(g)
                 AppLog.i(GaiaConstants.TAG, "GATT connected " + deviceAddress + " -> discovering services")
                 emptySvcRetries = 0   // 3.3.2: 新会话重新开始计数
                 if (deviceAddress != null) lastConnectedAddr = deviceAddress
                 // alpha2.41.9: GATT 已连接 != 服务已验证，持久化统一交给 onServicesDiscovered
-                // 确认 GAIA/9ECA 之后再写（此前这里会把"只有 GATT、没有 GAIA"的地址写进缓存）
+                // 确认 GAIA/9ECA 之后再写（此前这里会把“只有 GATT、没有 GAIA”的地址写进缓存）
                 armPendingDeadline()
                 val accepted = try { g.discoverServices() } catch (_: Exception) { false }
                 if (!accepted) failSession("GAIA 服务发现失败")
@@ -1760,7 +1805,7 @@ class GaiaBleClient private constructor(
                 // 连不上 -> 断开回调 status=0 -> 原地不处理 -> 下轮轮询又拿同一个地址去连，
                 // 永远换不到下一个候选（日志表现为反复 "connectGatt(auto) <同一地址> (cand 0/N)"）。
                 // 耳机换过 LE 地址（重连/重配对）后这就是死循环；把这种情况纳入推进即可自愈。
-                if (status != BluetoothGatt.GATT_SUCCESS || !everConnected) {
+                if ((status != BluetoothGatt.GATT_SUCCESS || !everConnected) && shouldKeepRetrying()) {
                     attemptCount++
                     Log.d(GaiaConstants.TAG, "unexpected disconnect, attemptCount=" + attemptCount +
                             " candidates=" + (candidates?.size ?: 0) + " idx=" + candidateIdx)
@@ -1779,7 +1824,7 @@ class GaiaBleClient private constructor(
                     } else {
                         // alpha2.40.x: 单候选或无候选时，服务发现阶段断连(如 status=147) 不能静默卡住。
                         // 记录地址并延迟重连同一地址；首次失败后回退 TRANSPORT_AUTO（dual-mode TWS 更稳）。
-                        val retryAddr = lastConnectedAddr ?: deviceAddress
+                        val retryAddr = deviceAddress ?: lastConnectedAddr
                         if (retryAddr != null) {
                             if (!transportAutoTried) {
                                 // alpha2.40.x: 首次失败 -> 回退 TRANSPORT_AUTO（dual-mode TWS 更稳）
@@ -1835,22 +1880,23 @@ class GaiaBleClient private constructor(
                 AppLog.i(GaiaConstants.TAG, "GATT services(" + (g.services?.size ?: 0) + "): " +
                         (g.services?.joinToString(" ") { it.uuid.toString() } ?: "?"))
                 val service = g.getService(GaiaConstants.UUID_SERVICE)
-                val hasGaia = service != null
+                val foundCmdChar = service?.getCharacteristic(GaiaConstants.UUID_COMMAND)
+                val hasGaia = service != null && foundCmdChar != null
                 if (hasGaia) {
                     AppLog.i(GaiaConstants.TAG, "protocol: GAIA service present (QCC 系)")
                     transportAutoTried = false
                     if (deviceAddress != null) lastConnectedAddr = deviceAddress
-                    cmdChar = service.getCharacteristic(GaiaConstants.UUID_COMMAND)
+                    cmdChar = foundCmdChar
                     respChar = service.getCharacteristic(GaiaConstants.UUID_RESPONSE)
                     dataChar = service.getCharacteristic(GaiaConstants.UUID_DATA)
-                    if (cmdChar == null) {
+                    enableNotification(respChar)
+                    enableNotification(dataChar, required = false)
+                } else {
+                    if (service != null) {
                         Log.w(GaiaConstants.TAG, "GAIA service 存在但缺 command 特征")
                     } else {
-                        enableNotification(respChar)
-                        enableNotification(dataChar, required = false)
+                        Log.d(GaiaConstants.TAG, "GAIA service not present（疑为蓝讯 9ECA 设备）")
                     }
-                } else {
-                    Log.d(GaiaConstants.TAG, "GAIA service not present（疑为蓝讯 9ECA 设备）")
                 }
                 if (g !== gatt) return
                 var hasSrc9 = false
@@ -1910,6 +1956,7 @@ class GaiaBleClient private constructor(
                                             + " -> 第 " + emptySvcRetries + " 次延迟重试；设备="
                                             + (g.device?.name ?: "?"))
                             val target = g
+                            if (emptySvcRetries == 1) refreshGattCache(g)
                             postSessionDelayed({
                                 // ① 这一轮 gatt 已被替换/关闭 -> 重试没有意义。
                                 //    对失效的 BluetoothGatt 调 discoverServices() 不会报错，
@@ -1933,18 +1980,26 @@ class GaiaBleClient private constructor(
                                     false
                                 }
                                 if (!ok) {
-                                    AppLog.w(GaiaConstants.TAG,
-                                            "retry discoverServices 返回 false -> 退回 RFCOMM")
-                                    tryRfcommFallback(target.device)
+                                    if (shouldKeepRetrying()) {
+                                        AppLog.w(GaiaConstants.TAG,
+                                                "retry discoverServices 返回 false -> 退回 RFCOMM")
+                                        tryRfcommFallback(target.device)
+                                    } else {
+                                        failSession("No GAIA/9ECA service")
+                                    }
                                 }
                             }, EMPTY_SVC_RETRY_DELAY_MS)
                             return
                         }
-                        AppLog.w(GaiaConstants.TAG,
-                                "GATT 服务列表持续为空（已重试 " + emptySvcRetries
-                                        + " 次）-> 退回 RFCOMM；设备="
-                                        + (g.device?.name ?: "?"))
-                        tryRfcommFallback(g.device)
+                        if (shouldKeepRetrying()) {
+                            AppLog.w(GaiaConstants.TAG,
+                                    "GATT 服务列表持续为空（已重试 " + emptySvcRetries
+                                            + " 次）-> 退回 RFCOMM；设备="
+                                            + (g.device?.name ?: "?"))
+                            tryRfcommFallback(g.device)
+                        } else {
+                            failSession("No GAIA/9ECA service")
+                        }
                         return
                     }
                     // 服务发现成功、但 GATT 里两个协议服务都没有 -> 协议指纹证伪（唯一可拉黑依据）
@@ -1967,7 +2022,13 @@ class GaiaBleClient private constructor(
                                     + " has no GAIA/9ECA service, bad cache cleared")
                         }
                     }
-                    tryRfcommFallback(g.device)
+                    if (shouldKeepRetrying()) {
+                        tryRfcommFallback(g.device)
+                    } else {
+                        DeviceMatcher.reject(context,
+                                runCatching { g.device?.name }.getOrNull() ?: connectedDeviceName ?: cachedLeName)
+                        failSession("No GAIA/9ECA service")
+                    }
                     return
                 }
                 // Descriptor setup is bounded per operation, independently of discovery time.
@@ -2014,19 +2075,31 @@ class GaiaBleClient private constructor(
             }
             gattOperations.enqueue(g, GattOperationQueue.Kind.DESCRIPTOR, d, onRejected) {
                 if (!g.setCharacteristicNotification(ch, true)) false else {
-                    d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    g.writeDescriptor(d)
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        g.writeDescriptor(d, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == android.bluetooth.BluetoothStatusCodes.SUCCESS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        run {
+                            d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                            g.writeDescriptor(d)
+                        }
+                    }
                 }
             }
         }
 
+        @Deprecated("Deprecated in API 33")
+        @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic) {
-            synchronized(this@GaiaBleClient) { handleCharacteristicChanged(g, ch) }
+            synchronized(this@GaiaBleClient) { handleCharacteristicChanged(g, ch, ch.value) }
         }
 
-        private fun handleCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic) {
+        override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray) {
+            synchronized(this@GaiaBleClient) { handleCharacteristicChanged(g, ch, value) }
+        }
+
+        private fun handleCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray?) {
             if (g !== gatt) return
-            val value = ch.value
             if (value == null || value.size < 2) return
             if (ch === srcRespChar || ch === srcNotifyChar) {
                 val sc = srcClient
@@ -2038,15 +2111,21 @@ class GaiaBleClient private constructor(
             }
         }
 
+        @Deprecated("Deprecated in API 33")
+        @Suppress("DEPRECATION")
         override fun onCharacteristicRead(g: BluetoothGatt, ch: BluetoothGattCharacteristic, status: Int) {
-            synchronized(this@GaiaBleClient) { handleCharacteristicRead(g, ch, status) }
+            synchronized(this@GaiaBleClient) { handleCharacteristicRead(g, ch, ch.value, status) }
         }
 
-        private fun handleCharacteristicRead(g: BluetoothGatt, ch: BluetoothGattCharacteristic, status: Int) {
+        override fun onCharacteristicRead(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
+            synchronized(this@GaiaBleClient) { handleCharacteristicRead(g, ch, value, status) }
+        }
+
+        private fun handleCharacteristicRead(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray?, status: Int) {
             if (g !== gatt) return
             if (!gattOperations.complete(g, GattOperationQueue.Kind.READ, ch, status) || g !== gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) return
-            val value = ch.value ?: return
+            if (value == null) return
             if (srcClient != null && (ch === srcCapChar || ch === srcInfoChar || ch === srcRespChar)) {
                 srcClient?.onCharacteristicRead(ch, status, value)
                 return
