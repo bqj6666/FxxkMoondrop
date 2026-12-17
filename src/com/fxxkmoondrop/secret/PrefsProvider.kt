@@ -148,6 +148,14 @@ class PrefsProvider : ContentProvider() {
                         DeviceControlBridge.setLdacEnabled(enabled, generation)
                     }
                 }
+                "set_codec" -> {
+                    val codec = uri.getQueryParameter("codec")?.toIntOrNull()
+                    val enabled = uri.getQueryParameter("enabled")?.toBooleanStrictOrNull()
+                    val generation = uri.getQueryParameter("generation")?.toLongOrNull()
+                    if (codec != null && enabled != null && generation != null) {
+                        DeviceControlBridge.setCodecEnabled(codec, enabled, generation)
+                    }
+                }
             }
         } catch (th: Throwable) { Log.e("PrefsProvider", "dc_cmd err", th) }
         val c = MatrixCursor(arrayOf("_key", "_value"))
@@ -156,8 +164,11 @@ class PrefsProvider : ContentProvider() {
         c.addRow(arrayOf<Any>("headTracking", DeviceControlBridge.spatialUiMode()))
         c.addRow(arrayOf<Any>("gain", DeviceControlBridge.getGainLevel()))
         c.addRow(arrayOf<Any>("led", DeviceControlBridge.getLedState()))
-        c.addRow(arrayOf<Any>("ldac", DeviceControlBridge.getLdacState()))
+        c.addRow(arrayOf<Any>("ldac", DeviceControlBridge.getCodecState(CodecState.LDAC)))
+        c.addRow(arrayOf<Any>("lhdc", DeviceControlBridge.getCodecState(CodecState.LHDC)))
+        c.addRow(arrayOf<Any>("lc3", DeviceControlBridge.getCodecState(CodecState.LC3)))
         c.addRow(arrayOf<Any>("ldacPending", if (DeviceControlBridge.isLdacPending()) 1 else 0))
+        c.addRow(arrayOf<Any>("pendingCodec", DeviceControlBridge.getPendingCodec()))
         c.addRow(arrayOf<Any>("generation", g.getConnectionGeneration()))
         c.addRow(arrayOf<Any>("connected", if (g.isConnected()) 1 else 0))
         // 第 2 项：GAIA 就绪（服务发现完成，命令真的发得出去）。面板可交互判据用它。

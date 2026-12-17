@@ -205,32 +205,48 @@ class GaiaReceiveValidationTest {
         }
     }
 
-    @Test fun `only validated LDAC GET responses publish state and SET ACKs trigger a read`() {
-        val states = mutableListOf<Int>()
-        var acknowledgements = 0
+    @Test fun `only validated codec GET responses publish state and SET ACKs trigger a read`() {
+        val events = mutableListOf<Pair<Int, Int>>()
+        val acks = mutableListOf<Int>()
         val handler = GaiaPacketHandler(Handler(), { null }, { null }, probe,
                 { AncProfileLib.DEFAULT_MAP }, { null }, { _, _ -> }, { null },
-                { states.add(it) }, { acknowledgements++ })
+                { codec, state -> events.add(codec to state) }, { codec -> acks.add(codec) })
         fun reply(command: Int, payload: ByteArray, type: Int = GaiaCommands.TYPE_RESPONSE) {
             handler.handlePacket(GaiaCommands.v3PacketVendor(GaiaConstants.GAIA_VENDOR,
                     GaiaConstants.FEATURE_CODEC_TYPE, type, command, payload))
         }
         CodecState.clear()
         try {
-            for (command in listOf(GaiaConstants.CMD_CODEC_GET_LC3_STATE,
-                    GaiaConstants.CMD_CODEC_GET_LHDC_STATE)) reply(command, byteArrayOf(1))
-            reply(GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(-1))
-            reply(GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(1), GaiaCommands.TYPE_NOTIFICATION)
-            reply(GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(1), 3)
-            reply(GaiaConstants.CMD_CODEC_SET_LDAC_STATE, byteArrayOf())
-            assertEquals(1, acknowledgements)
-            assertTrue(states.isEmpty())
+            for (cmd in listOf(GaiaConstants.CMD_CODEC_GET_LC3_STATE,
+                    GaiaConstants.CMD_CODEC_GET_LDAC_STATE,
+                    GaiaConstants.CMD_CODEC_GET_LHDC_STATE)) {
+                reply(cmd, byteArrayOf())
+                reply(cmd, byteArrayOf(-1))
+                reply(cmd, byteArrayOf(2))
+                reply(cmd, byteArrayOf(1, 0))
+                reply(cmd, byteArrayOf(1), GaiaCommands.TYPE_NOTIFICATION)
+                reply(cmd, byteArrayOf(1), 3)
+            }
+            assertTrue(events.isEmpty())
+            assertFalse(CodecState.isKnown(CodecState.LC3))
             assertFalse(CodecState.isKnown(CodecState.LDAC))
-            reply(GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(1))
+            assertFalse(CodecState.isKnown(CodecState.LHDC))
+
+            reply(GaiaConstants.CMD_CODEC_SET_LC3_STATE, byteArrayOf())
+            reply(GaiaConstants.CMD_CODEC_SET_LDAC_STATE, byteArrayOf())
+            reply(GaiaConstants.CMD_CODEC_SET_LHDC_STATE, byteArrayOf())
+            assertEquals(listOf(CodecState.LC3, CodecState.LDAC, CodecState.LHDC), acks)
+
+            reply(GaiaConstants.CMD_CODEC_GET_LC3_STATE, byteArrayOf(1))
             reply(GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(0))
-            assertEquals(listOf(1, 0), states)
-            assertTrue(CodecState.isKnown(CodecState.LC3))
-            assertTrue(CodecState.isKnown(CodecState.LHDC))
+            reply(GaiaConstants.CMD_CODEC_GET_LHDC_STATE, byteArrayOf(1))
+            assertEquals(
+                listOf(CodecState.LC3 to 1, CodecState.LDAC to 0, CodecState.LHDC to 1),
+                events
+            )
+            assertTrue(CodecState.isKnown(CodecState.LC3) && CodecState.isOn(CodecState.LC3))
+            assertTrue(CodecState.isKnown(CodecState.LDAC) && !CodecState.isOn(CodecState.LDAC))
+            assertTrue(CodecState.isKnown(CodecState.LHDC) && CodecState.isOn(CodecState.LHDC))
         } finally {
             CodecState.clear()
         }

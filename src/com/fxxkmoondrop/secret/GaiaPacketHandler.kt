@@ -29,10 +29,10 @@ class GaiaPacketHandler(
     private val ancGetMapProvider: () -> IntArray?,
     private val batteryBroadcastSender: (Int, Int) -> Unit,
     private val deviceControlCallbackProvider: () -> GaiaBleClient.DeviceControlCallback?,
-    private val onLdacResult: (Int) -> Unit = { state ->
-        deviceControlCallbackProvider()?.let { cb -> handler.post { cb.onLdacResult(state) } }
+    private val onCodecResult: (Int, Int) -> Unit = { codec, state ->
+        deviceControlCallbackProvider()?.let { cb -> handler.post { cb.onCodecResult(codec, state) } }
     },
-    private val onLdacSetAck: () -> Unit = {}
+    private val onCodecSetAck: (Int) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "GaiaPacketHandler"
@@ -80,15 +80,15 @@ class GaiaPacketHandler(
                         val codec = CodecState.onResponse(command, payload)
                         if (codec >= 0) {
                             probe.onFeatureResponseSeen(GaiaConstants.FEATURE_CODEC_TYPE)
-                            if (codec == CodecState.LDAC) {
-                                val state = if (CodecState.isOn(CodecState.LDAC)) 1 else 0
-                                onLdacResult(state)
-                            }
+                            val state = if (CodecState.isOn(codec)) 1 else 0
+                            onCodecResult(codec, state)
                         }
                     }
-                    GaiaConstants.CMD_CODEC_SET_LDAC_STATE -> {
-                        Log.d(TAG, "LDAC SET ACK")
-                        onLdacSetAck()
+                    GaiaConstants.CMD_CODEC_SET_LC3_STATE,
+                    GaiaConstants.CMD_CODEC_SET_LDAC_STATE,
+                    GaiaConstants.CMD_CODEC_SET_LHDC_STATE -> {
+                        Log.d(TAG, "Codec SET ACK cmd=0x" + Integer.toHexString(command))
+                        onCodecSetAck(command)
                     }
                 }
             } else if (feature == GaiaConstants.FEATURE_BASIC &&

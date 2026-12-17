@@ -24,8 +24,8 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     @Volatile private var headTracking = -1
     @Volatile private var gainDeviceLevel = -1
     @Volatile private var ledState = -1
-    @Volatile private var ldacState = -1
-    @Volatile private var ldacPending = false
+    private val codecStates = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+    @Volatile private var pendingCodec = -1
     @Volatile private var version = 0
     @Volatile private var stateListener: (() -> Unit)? = null
 
@@ -93,10 +93,17 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
             userClosedTracking = userClosedTrackingPref())
     fun getGainLevel(): Int = if (gainDeviceLevel >= 0) gainMap.indexOf(gainDeviceLevel) else -1
     fun getLedState(): Int = ledState
-    fun getLdacState(): Int = ldacState
-    fun isLdacKnown(): Boolean = ldacState in 0..1
-    fun isLdacOn(): Boolean = ldacState == 1
-    fun isLdacPending(): Boolean = ldacPending
+    fun getCodecState(codec: Int): Int = codecStates[codec] ?: -1
+    fun isCodecKnown(codec: Int): Boolean = getCodecState(codec) in 0..1
+    fun isCodecOn(codec: Int): Boolean = getCodecState(codec) == 1
+    fun getPendingCodec(): Int = pendingCodec
+    fun isCodecPending(codec: Int): Boolean = pendingCodec == codec
+    fun isAnyCodecPending(): Boolean = pendingCodec >= 0
+
+    fun getLdacState(): Int = getCodecState(CodecState.LDAC)
+    fun isLdacKnown(): Boolean = isCodecKnown(CodecState.LDAC)
+    fun isLdacOn(): Boolean = isCodecOn(CodecState.LDAC)
+    fun isLdacPending(): Boolean = isCodecPending(CodecState.LDAC)
 
     override fun onSpatialResult(state: Int) {
         spatialState = state
@@ -124,15 +131,23 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
         notifyStateChanged()
     }
 
-    override fun onLdacResult(state: Int) {
-        ldacState = if (state in 0..1) state else -1
+    override fun onCodecResult(codec: Int, state: Int) {
+        if (state in 0..1) codecStates[codec] = state else codecStates.remove(codec)
         notifyStateChanged()
     }
 
-    override fun onLdacPending(pending: Boolean) {
-        ldacPending = pending
+    override fun onCodecPending(codec: Int, pending: Boolean) {
+        if (pending) {
+            pendingCodec = codec
+        } else if (pendingCodec == codec) {
+            pendingCodec = -1
+        }
         notifyStateChanged()
     }
+
+    override fun onLdacResult(state: Int) = onCodecResult(CodecState.LDAC, state)
+
+    override fun onLdacPending(pending: Boolean) = onCodecPending(CodecState.LDAC, pending)
 
     override fun onDeviceControlError(message: String) {
         Log.w(TAG, "DC error: " + message)
@@ -159,9 +174,12 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     }
 
     @JvmStatic
-    fun fetchLdac() {
-        GaiaBleClient.getInstance().fetchLdac()
+    fun fetchCodec(codec: Int) {
+        GaiaBleClient.getInstance().fetchCodec(codec)
     }
+
+    @JvmStatic
+    fun fetchLdac() = fetchCodec(CodecState.LDAC)
 
     @JvmStatic
     fun setSpatialEnabled(enabled: Boolean) {
@@ -238,11 +256,17 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
         stateListener?.invoke()
     }
 
+    @JvmOverloads
     @JvmStatic
-    fun setLdacEnabled(enabled: Boolean, generation: Long? = null) {
-        Log.d(TAG, "setLdacEnabled=" + enabled)
-        GaiaBleClient.getInstance().setLdac(enabled, generation)
+    fun setCodecEnabled(codec: Int, enabled: Boolean, generation: Long? = null) {
+        Log.d(TAG, "setCodecEnabled codec=" + codec + " enabled=" + enabled)
+        GaiaBleClient.getInstance().setCodec(codec, enabled, generation)
     }
+
+    @JvmOverloads
+    @JvmStatic
+    fun setLdacEnabled(enabled: Boolean, generation: Long? = null) =
+        setCodecEnabled(CodecState.LDAC, enabled, generation)
 
     @JvmStatic
     fun fetchAll() {
@@ -253,14 +277,15 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
             c.fetchGain()
             c.fetchLed()
             c.fetchHeadTracking()
-            c.fetchLdac()
+            for (codec in CodecState.ALL) c.fetchCodec(codec)
         } catch (e: Exception) { Log.w(TAG, "fetchAll error", e) }
     }
 
     @JvmStatic
     fun reset() {
-        spatialState = -1; headTracking = -1; gainDeviceLevel = -1; ledState = -1; ldacState = -1
-        ldacPending = false
+        spatialState = -1; headTracking = -1; gainDeviceLevel = -1; ledState = -1
+        codecStates.clear()
+        pendingCodec = -1
         CodecState.clear()
         notifyStateChanged()
     }

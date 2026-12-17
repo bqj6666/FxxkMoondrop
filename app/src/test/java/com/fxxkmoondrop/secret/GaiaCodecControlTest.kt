@@ -39,14 +39,17 @@ class GaiaCodecControlTest {
         client.setDcBridge(DeviceControlBridge)
     }
 
-    private fun reply(state: Int) {
-        CodecState.onResponse(GaiaConstants.CMD_CODEC_GET_LDAC_STATE, byteArrayOf(state.toByte()))
-        GaiaBleClient::class.java.getDeclaredMethod("onLdacResult", Int::class.javaPrimitiveType)
-                .apply { isAccessible = true }.invoke(client, state)
+    private fun reply(state: Int) = reply(CodecState.LDAC, state)
+
+    private fun reply(codec: Int, state: Int) {
+        val getCmd = GaiaCommands.codecGetCommand(codec)
+        CodecState.onResponse(getCmd, byteArrayOf(state.toByte()))
+        GaiaBleClient::class.java.getDeclaredMethod("onCodecResult", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(client, codec, state)
     }
 
     private fun packets() = GaiaRfcommFramer().feed(socket.outputStream.toByteArray(), true)
-    private fun timeout() = field("ldacChangeTimeout").get(client) as Runnable
+    private fun timeout() = field("codecChangeTimeout").get(client) as Runnable
 
     @Test fun `unknown codec and unready connections cannot send or invent LDAC state`() {
         DeviceControlBridge.setLdacEnabled(true)
@@ -144,6 +147,79 @@ class GaiaCodecControlTest {
         client.fetchLdac()
         assertTrue(DeviceControlBridge.isLdacOn())
         assertTrue(CodecState.isOn(CodecState.LDAC))
+        assertTrue(packets().isEmpty())
+    }
+
+    @Test fun `LHDC and LC3 full fetch set confirm and timeout readback cycle`() {
+        client.fetchCodec(CodecState.LHDC)
+        client.fetchCodec(CodecState.LC3)
+        val initial = packets()
+        assertEquals(2, initial.size)
+        assertArrayEquals(GaiaCommands.codecGetLhdc(), initial[0])
+        assertArrayEquals(GaiaCommands.codecGetLc3(), initial[1])
+
+        reply(CodecState.LHDC, 0)
+        reply(CodecState.LC3, 1)
+        assertTrue(DeviceControlBridge.isCodecKnown(CodecState.LHDC) && !DeviceControlBridge.isCodecOn(CodecState.LHDC))
+        assertTrue(DeviceControlBridge.isCodecKnown(CodecState.LC3) && DeviceControlBridge.isCodecOn(CodecState.LC3))
+
+        DeviceControlBridge.setCodecEnabled(CodecState.LHDC, true)
+        assertTrue(DeviceControlBridge.isCodecPending(CodecState.LHDC))
+        assertTrue(DeviceControlBridge.isAnyCodecPending())
+        assertFalse(DeviceControlBridge.isCodecPending(CodecState.LC3))
+        assertArrayEquals(GaiaCommands.codecSetLhdc(1), packets()[2])
+
+        reply(CodecState.LHDC, 1)
+        assertFalse(DeviceControlBridge.isAnyCodecPending())
+        assertTrue(DeviceControlBridge.isCodecOn(CodecState.LHDC))
+
+        DeviceControlBridge.setCodecEnabled(CodecState.LC3, false)
+        assertTrue(DeviceControlBridge.isCodecPending(CodecState.LC3))
+        timeout().run()
+        assertFalse(DeviceControlBridge.isAnyCodecPending())
+        val after = packets()
+        assertEquals(5, after.size)
+        assertArrayEquals(GaiaCommands.codecSetLc3(0), after[3])
+        assertArrayEquals(GaiaCommands.codecGetLc3(), after[4])
+    }
+
+    @Test fun `pending codec switch blocks concurrent switches for other codecs`() {
+        reply(CodecState.LHDC, 0)
+        reply(CodecState.LDAC, 0)
+        reply(CodecState.LC3, 0)
+        client.setCodec(CodecState.LHDC, true)
+        assertEquals(CodecState.LHDC, DeviceControlBridge.getPendingCodec())
+
+        client.setCodec(CodecState.LDAC, true)
+        client.setCodec(CodecState.LC3, true)
+        assertEquals(CodecState.LHDC, DeviceControlBridge.getPendingCodec())
+        assertArrayEquals(GaiaCommands.codecSetLhdc(1), packets().single())
+    }
+
+    @Test fun `fetchCodec still probes after unrelated feature responses and ignores unknown codecs`() {
+        val probe = field("probe").get(client) as CapabilityProbe
+        probe.onFeatureResponseSeen(GaiaConstants.FEATURE_ANC_V2)
+        for (codec in CodecState.ALL) client.fetchCodec(codec)
+        val initial = packets()
+        assertEquals(3, initial.size)
+        assertArrayEquals(GaiaCommands.codecGetLdac(), initial[0])
+        assertArrayEquals(GaiaCommands.codecGetLhdc(), initial[1])
+        assertArrayEquals(GaiaCommands.codecGetLc3(), initial[2])
+
+        client.fetchCodec(99)
+        client.setCodec(99, true)
+        assertEquals(3, packets().size)
+    }
+
+    @Test fun `simulated fetch and set work for LHDC and LC3`() {
+        GaiaBleClient.setSimConnected(true)
+        for (codec in listOf(CodecState.LHDC, CodecState.LC3)) {
+            client.fetchCodec(codec)
+            client.setCodec(codec, true)
+            client.fetchCodec(codec)
+            assertTrue(DeviceControlBridge.isCodecOn(codec))
+            assertTrue(CodecState.isOn(codec))
+        }
         assertTrue(packets().isEmpty())
     }
 }

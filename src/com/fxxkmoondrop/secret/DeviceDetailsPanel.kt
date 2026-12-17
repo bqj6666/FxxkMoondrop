@@ -19,7 +19,7 @@ object DeviceDetailsPanel {
     // alpha2.39.1: 每个 root 当前连接状态，用于未连接时拦截命令（isEnabled 之外的双保险）
     private val enabledByRoot = java.util.IdentityHashMap<View, Boolean>()
     private val stateByRoot = java.util.WeakHashMap<View, ControlPanel.State>()
-    private val ldacDialogs = java.util.WeakHashMap<View, android.app.AlertDialog>()
+    private val codecDialogs = java.util.WeakHashMap<View, Pair<Int, android.app.AlertDialog>>()
     // alpha2.39.2: 移除设置详情页面板的大色块背景（曾用设置页 colorBackground），改为透明让内容融入系统列表，避免突兀色块
     private const val TRANSPARENT_BG = 0x00000000
 
@@ -44,8 +44,10 @@ object DeviceDetailsPanel {
         val windRow = ControlPanel.buildWindRow(ctx, pal) { on ->
             safeCommand(Command.SetAncMode(ControlPanel.windTargetMode(on)))
         }
-        val ldacRow = ControlPanel.buildLdacRow(ctx, pal) { on ->
-            confirmLdacToggle(root, on, safeCommand)
+        val codecRows = CodecState.ALL.map { codec ->
+            ControlPanel.buildCodecRow(ctx, pal, codec) { on ->
+                confirmCodecToggle(root, codec, on, safeCommand)
+            }
         }
 
         val callbacks = object : ControlPanel.Callbacks {
@@ -75,7 +77,7 @@ object DeviceDetailsPanel {
             android.util.Log.w("FxxkMoondropPanel", "gain row build fail", t)
         }
 
-        val dcCard = ControlPanel.buildDcCard(ctx, pal, callbacks, cardBg = bg, windRow = windRow, ldacRow = ldacRow)
+        val dcCard = ControlPanel.buildDcCard(ctx, pal, callbacks, cardBg = bg, windRow = windRow, codecRows = codecRows)
         // 直接**移除** ControlPanel 自带的旧增益行：只设 GONE 会在 refreshDcCard 里被重新设回 VISIBLE
         try {
             // 只有「自绘面板」模式才移除官方那排旧样式增益按钮；
@@ -96,16 +98,16 @@ object DeviceDetailsPanel {
         refresh(root, st)
         root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {}
-            override fun onViewDetachedFromWindow(v: View) { ldacDialogs.remove(v)?.dismiss() }
+            override fun onViewDetachedFromWindow(v: View) { codecDialogs.remove(v)?.second?.dismiss() }
         })
         return root
     }
 
-    private fun confirmLdacToggle(root: View, enabled: Boolean, onCommand: (Command) -> Unit) {
+    private fun confirmCodecToggle(root: View, codec: Int, enabled: Boolean, onCommand: (Command) -> Unit) {
         val state = stateByRoot[root] ?: return
         refresh(root, state)
-        if (!root.isAttachedToWindow || !state.connected || !state.gaiaReady || state.ldacPending ||
-                state.ldacState !in 0..1 || ldacDialogs[root] != null) return
+        if (!root.isAttachedToWindow || !state.connected || !state.gaiaReady || state.isAnyCodecPending() ||
+                state.codecState(codec) !in 0..1 || codecDialogs[root] != null) return
         var host = root.context
         while (host is android.content.ContextWrapper && host !is android.app.Activity) {
             val base = host.baseContext
@@ -114,30 +116,31 @@ object DeviceDetailsPanel {
         }
         val activity = host as? android.app.Activity ?: return
         if (activity.isFinishing || activity.isDestroyed) return
+        val name = ControlPanel.codecShortName(codec)
         val dialog = android.app.AlertDialog.Builder(root.context)
-                .setTitle(if (enabled) Lang.t(root.context, "开启 LDAC", "Enable LDAC")
-                        else Lang.t(root.context, "关闭 LDAC", "Disable LDAC"))
+                .setTitle(if (enabled) Lang.t(root.context, "开启 $name", "Enable $name")
+                        else Lang.t(root.context, "关闭 $name", "Disable $name"))
                 .setMessage(Lang.t(root.context,
-                        "切换 LDAC 与非 LDAC 音频会重启耳机并自动重连。确认继续？",
-                        "Switching between LDAC and non-LDAC audio restarts and reconnects the earbuds. Continue?"))
+                        "切换 $name 与非 $name 音频会重启耳机并自动重连。确认继续？",
+                        "Switching between $name and non-$name audio restarts and reconnects the earbuds. Continue?"))
                 .setPositiveButton(Lang.t(root.context, "确认", "Confirm")) { _, _ ->
                     val current = stateByRoot[root]
                     if (root.isAttachedToWindow && current?.connected == true && current.gaiaReady &&
-                            current.ldacState in 0..1 && !current.ldacPending &&
+                            current.codecState(codec) in 0..1 && !current.isAnyCodecPending() &&
                             current.connectionGeneration == state.connectionGeneration) {
-                        onCommand(Command.SetLdacEnabled(enabled, state.connectionGeneration))
+                        onCommand(Command.SetCodecEnabled(codec, enabled, state.connectionGeneration))
                     }
                 }
                 .setNegativeButton(Lang.t(root.context, "取消", "Cancel"), null)
                 .create()
         dialog.setOnDismissListener {
-            ldacDialogs.remove(root)
+            codecDialogs.remove(root)
             stateByRoot[root]?.let { refresh(root, it) }
         }
-        ldacDialogs[root] = dialog
+        codecDialogs[root] = codec to dialog
         try { dialog.show() } catch (t: android.view.WindowManager.BadTokenException) {
-            ldacDialogs.remove(root)
-            android.util.Log.w("FxxkMoondropPanel", "LDAC dialog host closed", t)
+            codecDialogs.remove(root)
+            android.util.Log.w("FxxkMoondropPanel", "$name dialog host closed", t)
         }
     }
 
@@ -244,9 +247,11 @@ object DeviceDetailsPanel {
     fun refresh(root: View, state: ControlPanel.State, profile: AncProfileLib.DcProfile) {
         latestState = state
         val previous = stateByRoot.put(root, state)
-        if (!state.connected || !state.gaiaReady || state.ldacState !in 0..1 ||
-                previous?.connectionGeneration != state.connectionGeneration) {
-            ldacDialogs.remove(root)?.dismiss()
+        val activeDialog = codecDialogs[root]
+        if (activeDialog != null && (!state.connected || !state.gaiaReady ||
+                        state.codecState(activeDialog.first) !in 0..1 ||
+                        previous?.connectionGeneration != state.connectionGeneration)) {
+            codecDialogs.remove(root)?.second?.dismiss()
         }
         // 第 2 项：可交互判据 = **GAIA 就绪**，不是「蓝牙已连」。
         // 蓝牙链路挂上后服务发现还要一段时间，窗口期内点击必然失败，
@@ -259,9 +264,11 @@ object DeviceDetailsPanel {
         if (windRow != null) {
             ControlPanel.refreshWindRow(windRow, state, ThemeUtil.Palette(root.context))
         }
-        val ldacRow = root.findViewWithTag<LinearLayout>(ControlPanel.ROW_LDAC)
-        if (ldacRow != null) {
-            ControlPanel.refreshLdacRow(ldacRow, state)
+        for (codec in CodecState.ALL) {
+            val codecRow = root.findViewWithTag<LinearLayout>(ControlPanel.codecRowTag(codec))
+            if (codecRow != null) {
+                ControlPanel.refreshCodecRow(codecRow, codec, state)
+            }
         }
         // 自绘降噪行：按设置显示/隐藏，按当前档位高亮
         val ancRow = root.findViewWithTag<LinearLayout>("fxxk_anc_row")
@@ -349,5 +356,6 @@ object DeviceDetailsPanel {
         data class SetGain(val level: Int) : Command()
         data class SetLed(val state: Int) : Command()
         data class SetLdacEnabled(val enabled: Boolean, val generation: Long) : Command()
+        data class SetCodecEnabled(val codec: Int, val enabled: Boolean, val generation: Long) : Command()
     }
 }

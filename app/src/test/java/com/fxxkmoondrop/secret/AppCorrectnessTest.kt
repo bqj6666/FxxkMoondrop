@@ -85,4 +85,55 @@ class AppCorrectnessTest {
         assertFalse(DeviceControlBridge.isLdacKnown())
         assertFalse(CodecState.isKnown(CodecState.LDAC))
     }
+
+    @Test fun allCodecsTrackStatePendingAndResetIndependently() {
+        assertArrayEquals(
+            intArrayOf(CodecState.LDAC, CodecState.LHDC, CodecState.LC3),
+            CodecState.ALL
+        )
+        for (codec in CodecState.ALL) {
+            assertFalse(DeviceControlBridge.isCodecKnown(codec))
+            assertFalse(DeviceControlBridge.isCodecOn(codec))
+            assertFalse(DeviceControlBridge.isCodecPending(codec))
+            assertEquals(-1, DeviceControlBridge.getCodecState(codec))
+        }
+        assertFalse(DeviceControlBridge.isAnyCodecPending())
+        assertEquals(-1, DeviceControlBridge.getPendingCodec())
+
+        DeviceControlBridge.onCodecResult(CodecState.LHDC, 1)
+        DeviceControlBridge.onCodecResult(CodecState.LC3, 0)
+        assertTrue(DeviceControlBridge.isCodecKnown(CodecState.LHDC) && DeviceControlBridge.isCodecOn(CodecState.LHDC))
+        assertTrue(DeviceControlBridge.isCodecKnown(CodecState.LC3) && !DeviceControlBridge.isCodecOn(CodecState.LC3))
+        assertFalse(DeviceControlBridge.isCodecKnown(CodecState.LDAC))
+
+        DeviceControlBridge.onCodecPending(CodecState.LHDC, true)
+        assertTrue(DeviceControlBridge.isAnyCodecPending())
+        assertEquals(CodecState.LHDC, DeviceControlBridge.getPendingCodec())
+        assertTrue(DeviceControlBridge.isCodecPending(CodecState.LHDC))
+        assertFalse(DeviceControlBridge.isCodecPending(CodecState.LC3))
+
+        DeviceControlBridge.onCodecPending(CodecState.LHDC, false)
+        assertFalse(DeviceControlBridge.isAnyCodecPending())
+        assertEquals(-1, DeviceControlBridge.getPendingCodec())
+
+        val uiState = ControlPanel.State(
+            connected = true, gaiaReady = true,
+            ancMode = 0, spatialOn = false, spatialUiMode = -1,
+            gainLevel = 0, ledOn = false,
+            hasSpatial = false, hasGain = false, hasLed = false,
+            ldacState = 0, lhdcState = 1, lc3State = 1,
+            pendingCodec = CodecState.LHDC
+        )
+        assertEquals(0, uiState.codecState(CodecState.LDAC))
+        assertEquals(1, uiState.codecState(CodecState.LHDC))
+        assertEquals(1, uiState.codecState(CodecState.LC3))
+        assertTrue(uiState.isAnyCodecPending())
+
+        DeviceControlBridge.reset()
+        for (codec in CodecState.ALL) {
+            assertFalse(DeviceControlBridge.isCodecKnown(codec))
+            assertEquals(-1, DeviceControlBridge.getCodecState(codec))
+        }
+        assertFalse(DeviceControlBridge.isAnyCodecPending())
+    }
 }

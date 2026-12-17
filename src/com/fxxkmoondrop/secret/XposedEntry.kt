@@ -1448,6 +1448,12 @@ class XposedEntry : XposedModule() {
                     b.appendQueryParameter("enabled", cmd.enabled.toString())
                     b.appendQueryParameter("generation", cmd.generation.toString())
                 }
+                is DeviceDetailsPanel.Command.SetCodecEnabled -> {
+                    b.appendQueryParameter("action", "set_codec")
+                    b.appendQueryParameter("codec", cmd.codec.toString())
+                    b.appendQueryParameter("enabled", cmd.enabled.toString())
+                    b.appendQueryParameter("generation", cmd.generation.toString())
+                }
             }
             ctx.contentResolver.query(b.build(), null, null, null, null)?.close()
             Log.d(TAG, "device command sent: ${cmd::class.simpleName}")
@@ -1482,9 +1488,10 @@ class XposedEntry : XposedModule() {
             val b = android.net.Uri.parse("content://com.fxxkmoondrop.secret.prefs/dc_cmd")
                 .buildUpon().appendQueryParameter("action", "fetch")
             val cur = ctx.contentResolver.query(b.build(), null, null, null, null) ?: return null
-            var anc = 0; var spatial = 0; var headTracking = -1; var gain = 0; var led = 0; var ldac = -1; var connected = 0
+            var anc = 0; var spatial = 0; var headTracking = -1; var gain = 0; var led = 0
+            var ldac = -1; var lhdc = -1; var lc3 = -1; var connected = 0
             var gaia = 0; var modes = IntArray(0); var showWind = true
-            var ldacPending = false; var generation = 0L
+            var ldacPending = false; var pendingCodec = -1; var generation = 0L
             cur.use {
                 while (it.moveToNext()) {
                     val k = it.getString(0)
@@ -1506,13 +1513,17 @@ class XposedEntry : XposedModule() {
                         "gain" -> gain = v
                         "led" -> led = v
                         "ldac" -> ldac = v
+                        "lhdc" -> lhdc = v
+                        "lc3" -> lc3 = v
                         "ldacPending" -> ldacPending = v == 1
+                        "pendingCodec" -> pendingCodec = v
                         "connected" -> connected = v
                         "gaia" -> gaia = v
                         "showWind" -> showWind = v == 1
                     }
                 }
             }
+            val resolvedPending = if (pendingCodec >= 0) pendingCodec else if (ldacPending) CodecState.LDAC else -1
             val profile = AncProfileLib.resolveDc(deviceName)
             val st = ControlPanel.State(
                 connected = connected == 1,
@@ -1528,8 +1539,11 @@ class XposedEntry : XposedModule() {
                 hasGain = profile.hasGain,
                 hasLed = profile.hasLed,
                 ldacState = ldac,
-                ldacPending = ldacPending,
-                connectionGeneration = generation
+                ldacPending = resolvedPending == CodecState.LDAC,
+                connectionGeneration = generation,
+                lhdcState = lhdc,
+                lc3State = lc3,
+                pendingCodec = resolvedPending
             )
             lastDcState = st
             return st
@@ -1663,6 +1677,7 @@ class XposedEntry : XposedModule() {
                 val boolExtra = intent.getBooleanExtra("enabled", false)
                 val levelExtra = intent.getIntExtra("level", -1)
                 val stateExtra = intent.getIntExtra("state", -1)
+                val codecExtra = intent.getIntExtra("codec", -1)
                 try {
                     when (stringExtra) {
                         "set_anc_v2_mode" -> setAncV2Mode(cl, intExtra)
@@ -1692,6 +1707,10 @@ class XposedEntry : XposedModule() {
                         "set_ldac" -> {
                             Log.d(TAG, "set_ldac enabled=" + boolExtra)
                             DeviceControlBridge.setLdacEnabled(boolExtra)
+                        }
+                        "set_codec" -> {
+                            Log.d(TAG, "set_codec codec=" + codecExtra + " enabled=" + boolExtra)
+                            if (codecExtra >= 0) DeviceControlBridge.setCodecEnabled(codecExtra, boolExtra)
                         }
                         "ping" -> {
                             Log.d(TAG, "ping received")

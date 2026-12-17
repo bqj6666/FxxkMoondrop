@@ -15,6 +15,9 @@ object CodecState {
     const val LDAC = GaiaCommands.CODEC_LDAC
     const val LHDC = GaiaCommands.CODEC_LHDC
 
+    @JvmField
+    val ALL = intArrayOf(LDAC, LHDC, LC3)
+
     /** codec 常量 → 最近一次读到的状态（true=开）。 */
     private val states = HashMap<Int, Boolean>()
 

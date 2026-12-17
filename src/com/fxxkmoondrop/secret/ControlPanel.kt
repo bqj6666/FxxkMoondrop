@@ -57,8 +57,20 @@ object ControlPanel {
         /** 耳机端 LDAC 状态（feature 0x10 GET_LDAC_STATE）：-1 未知/不支持，0 关闭，1 开启。 */
         val ldacState: Int = -1,
         val ldacPending: Boolean = false,
-        val connectionGeneration: Long = 0
-    )
+        val connectionGeneration: Long = 0,
+        val lhdcState: Int = -1,
+        val lc3State: Int = -1,
+        val pendingCodec: Int = -1
+    ) {
+        fun codecState(codec: Int): Int = when (codec) {
+            CodecState.LDAC -> ldacState
+            CodecState.LHDC -> lhdcState
+            CodecState.LC3 -> lc3State
+            else -> -1
+        }
+
+        fun isAnyCodecPending(): Boolean = ldacPending || pendingCodec >= 0
+    }
 
     /** 抗风档的 UI 档位号（[AncProfileLib.modeNamesFull] 顺序固定：0 关 / 1 降噪 / 2 透传 / 3 抗风）。 */
     const val WIND_UI_MODE = AncProfileLib.UI_MODE_WIND
@@ -71,10 +83,40 @@ object ControlPanel {
 
     private const val SWITCH_WIND = "fxxk_wind_switch"
 
-    /** LDAC 开关行标记（详情页面板按它找行）。 */
+    /** LDAC / LHDC / LC3 开关行标记（详情页面板按它找行）。 */
     const val ROW_LDAC = "fxxk_ldac_row"
+    const val ROW_LHDC = "fxxk_lhdc_row"
+    const val ROW_LC3 = "fxxk_lc3_row"
 
     private const val SWITCH_LDAC = "fxxk_ldac_switch"
+
+    fun codecRowTag(codec: Int): String = when (codec) {
+        CodecState.LDAC -> ROW_LDAC
+        CodecState.LHDC -> ROW_LHDC
+        CodecState.LC3 -> ROW_LC3
+        else -> "fxxk_codec_${codec}_row"
+    }
+
+    private fun codecSwitchTag(codec: Int): String = when (codec) {
+        CodecState.LDAC -> SWITCH_LDAC
+        CodecState.LHDC -> "fxxk_lhdc_switch"
+        CodecState.LC3 -> "fxxk_lc3_switch"
+        else -> "fxxk_codec_${codec}_switch"
+    }
+
+    fun codecShortName(codec: Int): String = when (codec) {
+        CodecState.LDAC -> "LDAC"
+        CodecState.LHDC -> "LHDC"
+        CodecState.LC3 -> "LC3"
+        else -> "Codec"
+    }
+
+    fun codecLabel(ctx: Context, codec: Int): String = when (codec) {
+        CodecState.LDAC -> Lang.t(ctx, "LDAC 高清音频", "LDAC Audio")
+        CodecState.LHDC -> Lang.t(ctx, "LHDC 高清音频", "LHDC Audio")
+        CodecState.LC3 -> Lang.t(ctx, "LC3 音频", "LC3 Audio")
+        else -> codecShortName(codec)
+    }
 
     /** 程序化 setChecked 时用它挡住回调，避免把界面回填当成用户操作又发一条命令。 */
     private val syncing = java.util.WeakHashMap<android.widget.CompoundButton, Boolean>()
@@ -162,35 +204,50 @@ object ControlPanel {
         setCheckedSilently(sw, state.ancMode == WIND_UI_MODE)
     }
 
-    /** LDAC 开关行（与抗风行同款样式，仅在耳机响应 GET_LDAC_STATE 后显示）。 */
-    fun buildLdacRow(ctx: Context, pal: ThemeUtil.Palette, onToggle: (Boolean) -> Unit): LinearLayout {
-        val row = buildSwitchRow(ctx, pal, ROW_LDAC + "_inner", SWITCH_LDAC,
-                Lang.t(ctx, "LDAC 高清音频", "LDAC Audio"))
-        row.findViewWithTag<android.widget.CompoundButton>(SWITCH_LDAC)?.setOnCheckedChangeListener { v, checked ->
+    /** Codec 开关行（与抗风行同款样式，仅在耳机响应对应 GET 命令后显示）。 */
+    fun buildCodecRow(
+        ctx: Context,
+        pal: ThemeUtil.Palette,
+        codec: Int,
+        onToggle: (Boolean) -> Unit
+    ): LinearLayout {
+        val rowTag = codecRowTag(codec)
+        val switchTag = codecSwitchTag(codec)
+        val row = buildSwitchRow(ctx, pal, rowTag + "_inner", switchTag, codecLabel(ctx, codec))
+        row.findViewWithTag<android.widget.CompoundButton>(switchTag)?.setOnCheckedChangeListener { v, checked ->
             if (syncing.containsKey(v)) return@setOnCheckedChangeListener
             onToggle(checked)
         }
         val unit = LinearLayout(ctx)
         unit.orientation = LinearLayout.VERTICAL
-        unit.tag = ROW_LDAC
+        unit.tag = rowTag
         unit.addView(row, LinearLayout.LayoutParams(-1, -2))
         unit.addView(spacer(ctx, (4 * ctx.resources.displayMetrics.density).toInt()))
         unit.visibility = View.GONE
         return unit
     }
 
-    /** 刷新 LDAC 开关：ldacState 0/1 显示，-1 隐藏；未就绪置灰。 */
-    fun refreshLdacRow(row: LinearLayout, state: State) {
-        val supported = state.ldacState in 0..1
+    /** LDAC 开关行兼容包装。 */
+    fun buildLdacRow(ctx: Context, pal: ThemeUtil.Palette, onToggle: (Boolean) -> Unit): LinearLayout =
+        buildCodecRow(ctx, pal, CodecState.LDAC, onToggle)
+
+    /** 刷新指定 Codec 开关：state 0/1 显示，-1 隐藏；未就绪或任意 codec 切换中时置灰。 */
+    fun refreshCodecRow(row: LinearLayout, codec: Int, state: State) {
+        val codecState = state.codecState(codec)
+        val supported = codecState in 0..1
         row.visibility = if (state.connected && supported) View.VISIBLE else View.GONE
-        val sw = row.findViewWithTag<android.widget.CompoundButton>(SWITCH_LDAC) ?: return
-        val enabled = state.connected && state.gaiaReady && supported && !state.ldacPending
+        val sw = row.findViewWithTag<android.widget.CompoundButton>(codecSwitchTag(codec)) ?: return
+        val enabled = state.connected && state.gaiaReady && supported && !state.isAnyCodecPending()
         sw.isEnabled = enabled
         sw.isClickable = enabled
         sw.isFocusable = enabled
         sw.alpha = if (enabled) 1f else 0.4f
-        setCheckedSilently(sw, state.ldacState == 1)
+        setCheckedSilently(sw, codecState == 1)
     }
+
+    /** 刷新 LDAC 开关兼容包装。 */
+    fun refreshLdacRow(row: LinearLayout, state: State) =
+        refreshCodecRow(row, CodecState.LDAC, state)
 
     /** 设置页原版开关；[buildSettingsSwitch] 拿不到时退回平台 Switch + 动态色。 */
     private fun buildSwitch(ctx: Context, pal: ThemeUtil.Palette, tag: String): android.widget.CompoundButton =
@@ -211,7 +268,7 @@ object ControlPanel {
         try { sw.isChecked = checked } finally { syncing.remove(sw) }
     }
 
-    /** 构建功能控制面板卡片（增益 / 指示灯 / LDAC；空间音频与头部追踪由官方详情页自己那两行承担）。 */
+    /** 构建功能控制面板卡片（增益 / 指示灯 / Codec；空间音频与头部追踪由官方详情页自己那两行承担）。 */
     fun buildDcCard(
         ctx: Context,
         pal: ThemeUtil.Palette,
@@ -219,8 +276,10 @@ object ControlPanel {
         cardBg: Int? = null,
         /** 可选的开关式快捷行（如抗风），排在本卡片最上面，与其它行同一套边距。 */
         windRow: View? = null,
-        /** 可选的 LDAC 开关行，排在抗风行下方。 */
-        ldacRow: View? = null
+        /** 可选的 LDAC 开关行（兼容参数），排在抗风行下方。 */
+        ldacRow: View? = null,
+        /** 可选的 Codec 开关行列表，排在抗风行下方。 */
+        codecRows: List<View> = emptyList()
     ): LinearLayout {
         val dp = { px: Int -> (px * ctx.resources.displayMetrics.density).toInt() }
         val containerCol = pal.container
@@ -235,7 +294,10 @@ object ControlPanel {
             // 行后间距由 [buildWindRow] 的整块自带：整块隐藏时不会残留一段空白。
             card.addView(windRow, LinearLayout.LayoutParams(-1, -2))
         }
-        if (ldacRow != null) {
+        for (codecRow in codecRows) {
+            card.addView(codecRow, LinearLayout.LayoutParams(-1, -2))
+        }
+        if (ldacRow != null && ldacRow !in codecRows) {
             card.addView(ldacRow, LinearLayout.LayoutParams(-1, -2))
         }
         val bg = GradientDrawable()
@@ -359,10 +421,12 @@ object ControlPanel {
         gainRow?.visibility = if (profile.hasGain) View.VISIBLE else View.GONE
         ledRow?.visibility = if (profile.hasLed) View.VISIBLE else View.GONE
 
-        // 抗风 / LDAC 开关行也在这个卡里：任一可见时整卡就得在。
+        // 抗风 / 编解码器开关行也在这个卡里：任一可见时整卡就得在。
         val windVisible = card.findViewWithTag<LinearLayout>(ROW_WIND)?.visibility == View.VISIBLE
-        val ldacVisible = card.findViewWithTag<LinearLayout>(ROW_LDAC)?.visibility == View.VISIBLE
-        val anyVisible = profile.hasGain || profile.hasLed || windVisible || ldacVisible
+        val codecVisible = CodecState.ALL.any {
+            card.findViewWithTag<LinearLayout>(codecRowTag(it))?.visibility == View.VISIBLE
+        }
+        val anyVisible = profile.hasGain || profile.hasLed || windVisible || codecVisible
         card.visibility = if (anyVisible) View.VISIBLE else View.GONE
 
         // alpha2.39.1: 禁用态用暗中性灰（dark 下 onVariant 偏浅会发白），不发白
