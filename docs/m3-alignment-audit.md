@@ -1,3 +1,5 @@
+[文档首页](README.md) ｜ [English docs](en/README.md) ｜ [返回项目主页](../README.md)
+
 # Material 3 对齐审计
 
 - 日期：2026-10-22

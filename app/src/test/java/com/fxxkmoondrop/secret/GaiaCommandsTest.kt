@@ -12,7 +12,7 @@ import org.junit.Test
  * GaiaCommands 帧构造 / 能力位图解析 / ANC 映射 的 JVM 单元测试。
  *
  * 纯字节逻辑，不依赖 Android 框架，`./gradlew test` 可直接运行。
- * 期望值来源：ADAPTATION.md 铁证 + 官方 App 逆向（真机抓包 / 官方源码逐条核对）。
+ * 期望值来源：docs/adaptation.md 铁证 + 官方 App 逆向（真机抓包 / 官方源码逐条核对）。
  */
 class GaiaCommandsTest {
 

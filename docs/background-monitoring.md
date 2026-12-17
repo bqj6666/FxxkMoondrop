@@ -1,3 +1,5 @@
+[Docs home](en/README.md) | [中文文档首页](README.md) | [Back to project](../README.en.md)
+
 # Background monitoring and battery use
 
 The background-monitor switch requires both existing `enable` and `auto_service` preferences.
