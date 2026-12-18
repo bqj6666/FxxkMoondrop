@@ -6,13 +6,13 @@ plugins {
 
 android {
     namespace = "com.fxxkmoondrop.secret"
-    // 已彻底移除 Miuix/Compose 轨，targetSdk 回归 36；material-color-utilities 5.0.1 要求 compileSdk >= 37。
+    // material-color-utilities 5.0.1 要求 compileSdk >= 37；targetSdk 保持 37（用户一直使用 37）。
     compileSdk = 37
 
     defaultConfig {
         applicationId = "com.fxxkmoondrop.secret"
         minSdk = 32
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 403
         versionName = "3.4.3"
 
