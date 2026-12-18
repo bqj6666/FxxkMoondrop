@@ -10,9 +10,6 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.RenderEffect
-import android.graphics.RenderNode
-import android.graphics.Shader
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.media.ExifInterface
@@ -50,6 +47,18 @@ object AppBackground {
     const val KEY_MODE = "bg_mode"
     const val KEY_REV = "bg_rev"
     const val KEY_WP_ID = "bg_wp_id"
+    const val KEY_BG_BLUR_DP = "bg_blur_radius"
+    const val KEY_BG_TRANSPARENCY = "bg_transparency"
+
+    const val MIN_BG_BLUR_DP = 0
+    const val DEFAULT_BG_BLUR_DP = 0
+    const val MAX_BG_BLUR_DP = 36
+
+    const val MIN_BG_TRANSPARENCY = 0
+    const val DEFAULT_BG_TRANSPARENCY = 35
+    const val MAX_BG_TRANSPARENCY = 85
+
+    const val MAX_EFFECTIVE_CARD_BLUR_DP = 48f
 
     private const val SP = "cfg"
     private const val FILE_CUSTOM = "app_bg"
@@ -80,6 +89,60 @@ object AppBackground {
     fun revision(c: Context): Int = runCatching {
         c.getSharedPreferences(SP, Context.MODE_PRIVATE).getInt(KEY_REV, 0)
     }.getOrDefault(0)
+
+    @JvmStatic
+    fun clampBgBlurRadiusDp(dp: Int): Int = dp.coerceIn(MIN_BG_BLUR_DP, MAX_BG_BLUR_DP)
+
+    @JvmStatic
+    fun bgBlurRadiusDp(c: Context): Int = runCatching {
+        clampBgBlurRadiusDp(
+            c.getSharedPreferences(SP, Context.MODE_PRIVATE).getInt(KEY_BG_BLUR_DP, DEFAULT_BG_BLUR_DP)
+        )
+    }.getOrDefault(DEFAULT_BG_BLUR_DP)
+
+    @JvmStatic
+    fun setBgBlurRadiusDp(c: Context, dp: Int) {
+        runCatching {
+            c.getSharedPreferences(SP, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_BG_BLUR_DP, clampBgBlurRadiusDp(dp))
+                .commit()
+        }
+    }
+
+    @JvmStatic
+    fun clampBgTransparency(percent: Int): Int =
+        percent.coerceIn(MIN_BG_TRANSPARENCY, MAX_BG_TRANSPARENCY)
+
+    @JvmStatic
+    fun bgTransparencyPercent(c: Context): Int = runCatching {
+        clampBgTransparency(
+            c.getSharedPreferences(SP, Context.MODE_PRIVATE)
+                .getInt(KEY_BG_TRANSPARENCY, DEFAULT_BG_TRANSPARENCY)
+        )
+    }.getOrDefault(DEFAULT_BG_TRANSPARENCY)
+
+    @JvmStatic
+    fun setBgTransparencyPercent(c: Context, percent: Int) {
+        runCatching {
+            c.getSharedPreferences(SP, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_BG_TRANSPARENCY, clampBgTransparency(percent))
+                .commit()
+        }
+    }
+
+    @JvmStatic
+    fun effectiveCardBlurDp(cardRadiusDp: Float, bgBlurDp: Int): Float {
+        val c = if (cardRadiusDp.isFinite()) cardRadiusDp.coerceAtLeast(0f)
+        else M3Blur.DEFAULT_RADIUS_DP.toFloat()
+        val bg = clampBgBlurRadiusDp(bgBlurDp)
+        return if (bg <= 0) {
+            c.coerceAtMost(MAX_EFFECTIVE_CARD_BLUR_DP)
+        } else {
+            maxOf(c, bg + 8f).coerceAtMost(MAX_EFFECTIVE_CARD_BLUR_DP)
+        }
+    }
 
     @JvmStatic
     fun hasCustomImage(c: Context): Boolean = runCatching {
@@ -145,31 +208,163 @@ object AppBackground {
     }
 
     @JvmStatic
-    fun scrimAlpha(dark: Boolean, contrastLevel: Double): Int {
-        val base = if (dark) 102 else 84
-        val boost = when {
+    @JvmOverloads
+    fun scrimAlpha(
+        dark: Boolean,
+        contrastLevel: Double,
+        bgTransparencyPercent: Int = DEFAULT_BG_TRANSPARENCY
+    ): Int {
+        val t = clampBgTransparency(bgTransparencyPercent)
+        val base = Math.round(t / 100f * 255f)
+        val darkOffset = if (dark && t > 0) 12 else 0
+        val contrastBoost = when {
             !contrastLevel.isFinite() -> 0
             contrastLevel >= 0.5 -> 36
             contrastLevel >= 0.25 -> 18
             else -> 0
         }
-        return (base + boost).coerceIn(0, 165)
+        return (base + darkOffset + contrastBoost).coerceIn(0, 230)
     }
 
     @JvmStatic
-    fun scrimColor(surfaceColor: Int, dark: Boolean, contrastLevel: Double): Int =
-        (surfaceColor and 0x00FFFFFF) or (scrimAlpha(dark, contrastLevel) shl 24)
+    @JvmOverloads
+    fun scrimColor(
+        surfaceColor: Int,
+        dark: Boolean,
+        contrastLevel: Double,
+        bgTransparencyPercent: Int = DEFAULT_BG_TRANSPARENCY
+    ): Int = (surfaceColor and 0x00FFFFFF) or (scrimAlpha(dark, contrastLevel, bgTransparencyPercent) shl 24)
+
+    @JvmStatic
+    fun scrimColor(c: Context, pal: ThemeUtil.Palette): Int =
+        scrimColor(pal.surface, pal.dark, ThemeUtil.contrastLevel(c), bgTransparencyPercent(c))
 
     @JvmStatic
     fun windowBlurBehindPx(blurRadiusDp: Int, density: Float): Int {
-        if (!density.isFinite() || density <= 0f) return 0
-        val clampedDp = M3Blur.clampBlurRadiusDp(blurRadiusDp)
+        if (!density.isFinite() || density <= 0f || blurRadiusDp <= 0) return 0
+        val clampedDp = clampBgBlurRadiusDp(blurRadiusDp)
         return Math.round(M3Blur.clampBlurRadiusPx(clampedDp * 0.75f * density))
     }
 
     @JvmStatic
     fun usesLiveWallpaperWindow(c: Context): Boolean =
         effectiveMode(c) == MODE_WALLPAPER && !hasCachedStaticWallpaper(c)
+
+    /**
+     * 纯 Kotlin 3-pass 分离盒式模糊近似高斯核（CLAMP 边缘延拓，不改变固定亮度且不产生黑边）。
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun boxBlurArgb(pixels: IntArray, width: Int, height: Int, radius: Int, passes: Int = 3) {
+        if (width <= 0 || height <= 0 || radius <= 0 || passes <= 0 || pixels.size < width * height) {
+            return
+        }
+        val tmp = IntArray(width * height)
+        val div = radius * 2 + 1
+        val half = radius
+        val wMax = width - 1
+        val hMax = height - 1
+
+        for (pass in 0 until passes) {
+            // Horizontal: pixels -> tmp
+            for (y in 0 until height) {
+                val rowOff = y * width
+                var sr = 0
+                var sg = 0
+                var sb = 0
+                for (dx in -radius..radius) {
+                    val c = pixels[rowOff + dx.coerceIn(0, wMax)]
+                    sr += (c ushr 16) and 0xFF
+                    sg += (c ushr 8) and 0xFF
+                    sb += c and 0xFF
+                }
+                for (x in 0 until width) {
+                    val r = ((sr + half) / div).coerceIn(0, 255)
+                    val g = ((sg + half) / div).coerceIn(0, 255)
+                    val b = ((sb + half) / div).coerceIn(0, 255)
+                    tmp[rowOff + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+
+                    val addIdx = rowOff + (x + radius + 1).coerceAtMost(wMax)
+                    val remIdx = rowOff + (x - radius).coerceAtLeast(0)
+                    val addC = pixels[addIdx]
+                    val remC = pixels[remIdx]
+                    sr += ((addC ushr 16) and 0xFF) - ((remC ushr 16) and 0xFF)
+                    sg += ((addC ushr 8) and 0xFF) - ((remC ushr 8) and 0xFF)
+                    sb += (addC and 0xFF) - (remC and 0xFF)
+                }
+            }
+
+            // Vertical: tmp -> pixels
+            for (x in 0 until width) {
+                var sr = 0
+                var sg = 0
+                var sb = 0
+                for (dy in -radius..radius) {
+                    val c = tmp[dy.coerceIn(0, hMax) * width + x]
+                    sr += (c ushr 16) and 0xFF
+                    sg += (c ushr 8) and 0xFF
+                    sb += c and 0xFF
+                }
+                for (y in 0 until height) {
+                    val r = ((sr + half) / div).coerceIn(0, 255)
+                    val g = ((sg + half) / div).coerceIn(0, 255)
+                    val b = ((sb + half) / div).coerceIn(0, 255)
+                    pixels[y * width + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+
+                    val addIdx = (y + radius + 1).coerceAtMost(hMax) * width + x
+                    val remIdx = (y - radius).coerceAtLeast(0) * width + x
+                    val addC = tmp[addIdx]
+                    val remC = tmp[remIdx]
+                    sr += ((addC ushr 16) and 0xFF) - ((remC ushr 16) and 0xFF)
+                    sg += ((addC ushr 8) and 0xFF) - ((remC ushr 8) and 0xFF)
+                    sb += (addC and 0xFF) - (remC and 0xFF)
+                }
+            }
+        }
+    }
+
+    @JvmStatic
+    fun createBlurredBitmap(
+        src: Bitmap,
+        radiusDp: Float,
+        viewW: Int,
+        viewH: Int,
+        density: Float
+    ): Bitmap? {
+        if (src.isRecycled || src.width <= 0 || src.height <= 0 || viewW <= 0 || viewH <= 0 || !radiusDp.isFinite() || radiusDp <= 0.1f) {
+            return null
+        }
+        val targetMax = when {
+            radiusDp <= 6f -> 480
+            radiusDp <= 16f -> 360
+            else -> 280
+        }
+        val srcMax = maxOf(src.width, src.height)
+        val scale = if (srcMax > targetMax) targetMax.toFloat() / srcMax.toFloat() else 1f
+        val smallW = Math.max(1, Math.round(src.width * scale))
+        val smallH = Math.max(1, Math.round(src.height * scale))
+
+        val scaled = Bitmap.createScaledBitmap(src, smallW, smallH, true)
+        val work = if (scaled.config == Bitmap.Config.ARGB_8888 && scaled.isMutable) {
+            scaled
+        } else {
+            val copy = scaled.copy(Bitmap.Config.ARGB_8888, true)
+            if (scaled !== src) scaled.recycle()
+            copy ?: return null
+        }
+
+        val cropScale = maxOf(viewW.toFloat() / smallW.toFloat(), viewH.toFloat() / smallH.toFloat())
+            .coerceAtLeast(0.01f)
+        val d = if (density.isFinite() && density > 0f) density else 1f
+        val radiusPx = M3Blur.clampBlurRadiusPx(radiusDp * d)
+        val boxRadius = Math.round(radiusPx / cropScale - 0.5f).coerceIn(1, 40)
+
+        val buf = IntArray(smallW * smallH)
+        work.getPixels(buf, 0, smallW, 0, 0, smallW, smallH)
+        boxBlurArgb(buf, smallW, smallH, boxRadius, 3)
+        work.setPixels(buf, 0, smallW, 0, 0, smallW, smallH)
+        return work
+    }
 
     private fun clearBitmapCache() {
         synchronized(bitmapLock) {
@@ -343,8 +538,11 @@ object AppBackground {
                 var fetched: Bitmap? = null
                 var ownsFetched = false
 
-                // 路径 1：系统允许免权读取 WallpaperManager.drawable（部分系统/已授权环境）
-                val direct = runCatching { (wm.drawable as? BitmapDrawable)?.bitmap }.getOrNull()
+                // 路径 1：系统允许免权读取 WallpaperManager.drawable / peekDrawable
+                val direct = runCatching {
+                    (wm.drawable as? BitmapDrawable)?.bitmap
+                        ?: (wm.peekDrawable() as? BitmapDrawable)?.bitmap
+                }.getOrNull()
                 if (direct != null && !direct.isRecycled) {
                     fetched = scaleBitmapToMax(direct, maxDim)
                     ownsFetched = fetched !== direct
@@ -353,6 +551,7 @@ object AppBackground {
                 // 路径 2：尝试已有 root（或用户主动选择时探测 root）快照系统当前用户壁纸文件
                 val tmpWp = File(dir, FILE_WP_TMP)
                 if (fetched == null && !tmpWp.absolutePath.contains('\'')) {
+                    if (allowRootProbe) RootShell.retryNow()
                     val hasRoot = if (allowRootProbe) RootShell.isAvailable() else RootShell.binary() != null
                     if (hasRoot) {
                         val myUid = Process.myUid()
@@ -360,8 +559,8 @@ object AppBackground {
                         val p = tmpWp.absolutePath
                         val cmd = "for s in /data/system/users/$userId/wallpaper " +
                             "/data/system/users/$userId/wallpaper_orig; do " +
-                            "if [ -f \"\$s\" ]; then cp \"\$s\" '$p' && chown $myUid:$myUid '$p' " +
-                            "&& chmod 600 '$p' && exit 0; fi; done; exit 1"
+                            "if [ -s \"\$s\" ]; then cat \"\$s\" > '$p' && chown $myUid:$myUid '$p' " +
+                            "&& chmod 600 '$p' && (restorecon '$p' 2>/dev/null || true) && exit 0; fi; done; exit 1"
                         if (RootShell.execExit(cmd) == 0 && tmpWp.isFile && tmpWp.length() > 0L) {
                             fetched = decodeDownsampledBitmap(tmpWp, maxDim)
                             ownsFetched = fetched != null
@@ -443,7 +642,7 @@ object AppBackground {
                 win.setFormat(PixelFormat.TRANSLUCENT)
                 win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
                 win.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-                applyWindowBlurBehind(act, M3Blur.isEnabled(act))
+                applyWindowBlurBehind(act)
                 ensureCrossWindowBlurListener(act)
             } else {
                 win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
@@ -453,30 +652,35 @@ object AppBackground {
                     lp.blurBehindRadius = 0
                     win.attributes = lp
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching { win.setBackgroundBlurRadius(0) }
+                }
                 win.setBackgroundDrawable(ColorDrawable(pal.surface))
             }
         }
     }
 
-    private fun applyWindowBlurBehind(act: Activity, appBlurEnabled: Boolean) {
+    private fun applyWindowBlurBehind(act: Activity) {
         val win = act.window ?: return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val wm = runCatching { act.getSystemService(WindowManager::class.java) }.getOrNull()
         val sysBlurOn = wm?.isCrossWindowBlurEnabled == true
+        val px = windowBlurBehindPx(bgBlurRadiusDp(act), act.resources.displayMetrics.density)
         val lp = win.attributes
-        if (appBlurEnabled && sysBlurOn && usesLiveWallpaperWindow(act)) {
+        if (usesLiveWallpaperWindow(act) && sysBlurOn && px > 0) {
             win.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            val px = windowBlurBehindPx(M3Blur.blurRadiusDp(act), act.resources.displayMetrics.density)
             if (lp.blurBehindRadius != px) {
                 lp.blurBehindRadius = px
                 win.attributes = lp
             }
+            runCatching { win.setBackgroundBlurRadius(px) }
         } else {
             win.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
             if (lp.blurBehindRadius != 0) {
                 lp.blurBehindRadius = 0
                 win.attributes = lp
             }
+            runCatching { win.setBackgroundBlurRadius(0) }
         }
     }
 
@@ -493,14 +697,14 @@ object AppBackground {
                 synchronized(blurListenerAttached) { blurListenerAttached.remove(decor) }
                 return
             }
-            val listener = Consumer<Boolean> { enabled ->
-                applyWindowBlurBehind(act, M3Blur.isEnabled(act) && enabled)
+            val listener = Consumer<Boolean> {
+                applyWindowBlurBehind(act)
             }
             decor.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(v: View) {
                     runCatching {
                         wm.addCrossWindowBlurEnabledListener(act.mainExecutor, listener)
-                        applyWindowBlurBehind(act, M3Blur.isEnabled(act) && wm.isCrossWindowBlurEnabled)
+                        applyWindowBlurBehind(act)
                     }
                 }
 
@@ -512,7 +716,7 @@ object AppBackground {
             })
             if (decor.isAttachedToWindow) {
                 wm.addCrossWindowBlurEnabledListener(act.mainExecutor, listener)
-                applyWindowBlurBehind(act, M3Blur.isEnabled(act) && wm.isCrossWindowBlurEnabled)
+                applyWindowBlurBehind(act)
             }
         }
     }
@@ -530,8 +734,7 @@ object AppBackground {
             content.addView(this, 0, FrameLayout.LayoutParams(-1, -1))
         }
         val bmp = loadActiveBitmap(act)
-        val contrast = ThemeUtil.contrastLevel(act)
-        bgView.setBackgroundBitmap(bmp, scrimColor(pal.surface, pal.dark, contrast))
+        bgView.setBackgroundBitmap(bmp, scrimColor(act, pal), bgBlurRadiusDp(act))
         applyWindowBackground(act, pal)
     }
 
@@ -540,10 +743,9 @@ object AppBackground {
     fun refreshLiveBlur(act: Activity, pal: ThemeUtil.Palette) {
         val content = act.findViewById<FrameLayout>(android.R.id.content)
         val bgView = content?.findViewById<AppBackgroundView>(R.id.m3_app_bg_host)
-        bgView?.setScrimOnly(scrimColor(pal.surface, pal.dark, ThemeUtil.contrastLevel(act)))
-        bgView?.invalidateBlurredCache()
+        bgView?.updateAppearance(scrimColor(act, pal), bgBlurRadiusDp(act))
         if (usesLiveWallpaperWindow(act)) {
-            applyWindowBlurBehind(act, M3Blur.isEnabled(act))
+            applyWindowBlurBehind(act)
         }
         val decor = act.window?.decorView
         if (decor != null) {
@@ -565,13 +767,14 @@ object AppBackground {
 }
 
 /**
- * 承载全局背景图、可读性遮罩与共享 GPU 模糊缓冲的轻量背景视图。
- * 所有启用共享模糊的卡片均直接裁剪绘制同一份 RenderNode 缓存，滚动时保持 120fps 零额外模糊开销。
+ * 承载全局背景图、可读性遮罩与共享模糊位图缓冲的轻量背景视图。
+ * 卡片与背景使用预模糊位图缓存直接绘制，滚动与滑块调节时零闪烁、零渲染依赖问题。
  */
 class AppBackgroundView(context: Context) : View(context) {
 
     private var bitmap: Bitmap? = null
     private var scrimColor: Int = 0
+    private var bgBlurDp: Int = AppBackground.bgBlurRadiusDp(context)
 
     private val drawMatrix = Matrix()
     private var lastMatrixW = -1
@@ -579,39 +782,96 @@ class AppBackgroundView(context: Context) : View(context) {
     private var lastMatrixBmpW = -1
     private var lastMatrixBmpH = -1
 
+    private var bgBlurredBitmap: Bitmap? = null
+    private val bgBlurMatrix = Matrix()
+    private var bgCacheBmpId = 0
+    private var bgCacheW = -1
+    private var bgCacheH = -1
+    private var bgCacheRadiusDp = -1
+    private var bgBlurDirty = true
+
+    private var cardBlurredBitmap: Bitmap? = null
+    private val cardBlurMatrix = Matrix()
+    private var cardCacheBmpId = 0
+    private var cardCacheW = -1
+    private var cardCacheH = -1
+    private var cardCacheRadiusDp = -1f
+    private var cardBlurDirty = true
+
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
-    private val blurredNode = RenderNode("M3AppBgBlur")
-    private var lastScaledRadius = -1f
-    private var lastNodeW = -1
-    private var lastNodeH = -1
-    private var lastBlurScrim = 0
-    private var lastBlurBmpId = 0
-    private var blurDirty = true
-
     fun hasBitmap(): Boolean = bitmap != null && bitmap?.isRecycled == false
 
-    fun setBackgroundBitmap(bmp: Bitmap?, scrim: Int) {
-        val changed = bitmap !== bmp || scrimColor != scrim
+    @JvmOverloads
+    fun setBackgroundBitmap(
+        bmp: Bitmap?,
+        scrim: Int,
+        newBgBlurDp: Int = AppBackground.bgBlurRadiusDp(context)
+    ) {
+        val clampedBgBlur = AppBackground.clampBgBlurRadiusDp(newBgBlurDp)
+        val bmpChanged = bitmap !== bmp
+        val blurChanged = bgBlurDp != clampedBgBlur
+        val scrimChanged = scrimColor != scrim
         bitmap = bmp
         scrimColor = scrim
-        lastMatrixW = -1
-        if (changed) {
-            invalidateBlurredCache()
+        bgBlurDp = clampedBgBlur
+        if (bmpChanged) {
+            lastMatrixW = -1
+            bgBlurredBitmap = null
+            cardBlurredBitmap = null
+            bgBlurDirty = true
+            cardBlurDirty = true
+        } else if (blurChanged) {
+            bgBlurDirty = true
+            cardBlurDirty = true
+        }
+        if (bmpChanged || blurChanged || scrimChanged) {
+            invalidate()
+        }
+    }
+
+    fun updateAppearance(scrim: Int, newBgBlurDp: Int) {
+        val clampedBgBlur = AppBackground.clampBgBlurRadiusDp(newBgBlurDp)
+        val blurChanged = bgBlurDp != clampedBgBlur
+        val scrimChanged = scrimColor != scrim
+        scrimColor = scrim
+        bgBlurDp = clampedBgBlur
+        if (blurChanged) {
+            bgBlurDirty = true
+            cardBlurDirty = true
+        }
+        if (blurChanged || scrimChanged) {
+            invalidate()
         }
     }
 
     fun setScrimOnly(scrim: Int) {
         if (scrimColor != scrim) {
             scrimColor = scrim
-            invalidateBlurredCache()
+            invalidate()
         }
     }
 
-    fun invalidateBlurredCache() {
-        blurDirty = true
+    fun invalidateCardBlurCache() {
+        cardBlurDirty = true
         invalidate()
+    }
+
+    fun invalidateBlurredCache() {
+        bgBlurDirty = true
+        cardBlurDirty = true
+        invalidate()
+    }
+
+    private fun computeCenterCropMatrix(dst: Matrix, vw: Int, vh: Int, bw: Int, bh: Int) {
+        if (bw <= 0 || bh <= 0 || vw <= 0 || vh <= 0) return
+        val scale = maxOf(vw.toFloat() / bw.toFloat(), vh.toFloat() / bh.toFloat())
+        val dx = (vw - bw * scale) * 0.5f
+        val dy = (vh - bh * scale) * 0.5f
+        dst.reset()
+        dst.setScale(scale, scale)
+        dst.postTranslate(dx, dy)
     }
 
     private fun updateMatrixIfNeeded(vw: Int, vh: Int, bmp: Bitmap) {
@@ -619,22 +879,68 @@ class AppBackgroundView(context: Context) : View(context) {
         val bh = bmp.height
         if (bw <= 0 || bh <= 0 || vw <= 0 || vh <= 0) return
         if (lastMatrixW == vw && lastMatrixH == vh && lastMatrixBmpW == bw && lastMatrixBmpH == bh) return
-        val scale = maxOf(vw.toFloat() / bw.toFloat(), vh.toFloat() / bh.toFloat())
-        val dx = (vw - bw * scale) * 0.5f
-        val dy = (vh - bh * scale) * 0.5f
-        drawMatrix.reset()
-        drawMatrix.setScale(scale, scale)
-        drawMatrix.postTranslate(dx, dy)
+        computeCenterCropMatrix(drawMatrix, vw, vh, bw, bh)
         lastMatrixW = vw
         lastMatrixH = vh
         lastMatrixBmpW = bw
         lastMatrixBmpH = bh
     }
 
+    private fun ensureBgBlurredBitmap(bmp: Bitmap): Bitmap? {
+        if (bgBlurDp <= 0 || width <= 0 || height <= 0) return null
+        val bmpId = System.identityHashCode(bmp)
+        val cur = bgBlurredBitmap
+        if (!bgBlurDirty && cur != null && !cur.isRecycled &&
+            bgCacheBmpId == bmpId && bgCacheW == width && bgCacheH == height &&
+            bgCacheRadiusDp == bgBlurDp
+        ) {
+            return cur
+        }
+        val blurred = AppBackground.createBlurredBitmap(
+            bmp, bgBlurDp.toFloat(), width, height, resources.displayMetrics.density
+        )
+        if (blurred != null) {
+            computeCenterCropMatrix(bgBlurMatrix, width, height, blurred.width, blurred.height)
+            bgBlurredBitmap = blurred
+            bgCacheBmpId = bmpId
+            bgCacheW = width
+            bgCacheH = height
+            bgCacheRadiusDp = bgBlurDp
+            bgBlurDirty = false
+        }
+        return bgBlurredBitmap
+    }
+
+    private fun ensureCardBlurredBitmap(bmp: Bitmap, effCardDp: Float): Bitmap? {
+        if (effCardDp <= 0.1f || width <= 0 || height <= 0) return null
+        val bmpId = System.identityHashCode(bmp)
+        val cur = cardBlurredBitmap
+        if (!cardBlurDirty && cur != null && !cur.isRecycled &&
+            cardCacheBmpId == bmpId && cardCacheW == width && cardCacheH == height &&
+            Math.abs(cardCacheRadiusDp - effCardDp) <= 0.1f
+        ) {
+            return cur
+        }
+        val blurred = AppBackground.createBlurredBitmap(
+            bmp, effCardDp, width, height, resources.displayMetrics.density
+        )
+        if (blurred != null) {
+            computeCenterCropMatrix(cardBlurMatrix, width, height, blurred.width, blurred.height)
+            cardBlurredBitmap = blurred
+            cardCacheBmpId = bmpId
+            cardCacheW = width
+            cardCacheH = height
+            cardCacheRadiusDp = effCardDp
+            cardBlurDirty = false
+        }
+        return cardBlurredBitmap
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         lastMatrixW = -1
-        blurDirty = true
+        bgBlurDirty = true
+        cardBlurDirty = true
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -642,8 +948,13 @@ class AppBackgroundView(context: Context) : View(context) {
         if (width <= 0 || height <= 0) return
         val bmp = bitmap
         if (bmp != null && !bmp.isRecycled) {
-            updateMatrixIfNeeded(width, height, bmp)
-            canvas.drawBitmap(bmp, drawMatrix, bitmapPaint)
+            val blurredBg = if (bgBlurDp > 0) ensureBgBlurredBitmap(bmp) else null
+            if (blurredBg != null && !blurredBg.isRecycled) {
+                canvas.drawBitmap(blurredBg, bgBlurMatrix, bitmapPaint)
+            } else {
+                updateMatrixIfNeeded(width, height, bmp)
+                canvas.drawBitmap(bmp, drawMatrix, bitmapPaint)
+            }
         }
         if ((scrimColor ushr 24) != 0) {
             scrimPaint.color = scrimColor
@@ -654,49 +965,20 @@ class AppBackgroundView(context: Context) : View(context) {
     fun drawBlurredTo(canvas: Canvas) {
         val bmp = bitmap ?: return
         if (bmp.isRecycled || width <= 0 || height <= 0) return
-        if (!canvas.isHardwareAccelerated || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val radiusDp = M3Blur.roleBlurRadiusDp(context, M3Blur.SurfaceRole.CARD)
-        val radiusPx = M3Blur.clampBlurRadiusPx(radiusDp * resources.displayMetrics.density)
-        val scaledRadius = (radiusPx / BLUR_DOWNSCALE).coerceAtLeast(0.5f)
-        if (Math.abs(scaledRadius - lastScaledRadius) > 0.05f) {
-            blurredNode.setRenderEffect(
-                RenderEffect.createBlurEffect(scaledRadius, scaledRadius, Shader.TileMode.CLAMP)
-            )
-            lastScaledRadius = scaledRadius
-            blurDirty = true
+        val effCardDp = AppBackground.effectiveCardBlurDp(
+            M3Blur.roleBlurRadiusDp(context, M3Blur.SurfaceRole.CARD),
+            bgBlurDp
+        )
+        val blurred = ensureCardBlurredBitmap(bmp, effCardDp)
+        if (blurred != null && !blurred.isRecycled) {
+            canvas.drawBitmap(blurred, cardBlurMatrix, bitmapPaint)
+        } else {
+            updateMatrixIfNeeded(width, height, bmp)
+            canvas.drawBitmap(bmp, drawMatrix, bitmapPaint)
         }
-        val bmpId = System.identityHashCode(bmp)
-        if (blurDirty || lastNodeW != width || lastNodeH != height ||
-            lastBlurScrim != scrimColor || lastBlurBmpId != bmpId
-        ) {
-            val nw = Math.max(1, Math.ceil(width / BLUR_DOWNSCALE.toDouble()).toInt())
-            val nh = Math.max(1, Math.ceil(height / BLUR_DOWNSCALE.toDouble()).toInt())
-            blurredNode.setPosition(0, 0, nw, nh)
-            val rec = blurredNode.beginRecording(nw, nh)
-            try {
-                updateMatrixIfNeeded(width, height, bmp)
-                rec.scale(1f / BLUR_DOWNSCALE, 1f / BLUR_DOWNSCALE)
-                rec.drawBitmap(bmp, drawMatrix, bitmapPaint)
-                if ((scrimColor ushr 24) != 0) {
-                    scrimPaint.color = scrimColor
-                    rec.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
-                }
-            } finally {
-                blurredNode.endRecording()
-            }
-            lastNodeW = width
-            lastNodeH = height
-            lastBlurScrim = scrimColor
-            lastBlurBmpId = bmpId
-            blurDirty = false
+        if ((scrimColor ushr 24) != 0) {
+            scrimPaint.color = scrimColor
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
         }
-        val save = canvas.save()
-        canvas.scale(BLUR_DOWNSCALE, BLUR_DOWNSCALE)
-        canvas.drawRenderNode(blurredNode)
-        canvas.restoreToCount(save)
-    }
-
-    companion object {
-        private const val BLUR_DOWNSCALE = 3f
     }
 }

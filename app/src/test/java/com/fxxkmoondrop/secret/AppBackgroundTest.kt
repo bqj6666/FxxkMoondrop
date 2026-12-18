@@ -81,18 +81,26 @@ class AppBackgroundTest {
 
     @Test
     fun `scrimAlpha and windowBlurBehindPx stay within readability bounds`() {
+        val zero = AppBackground.scrimAlpha(dark = false, contrastLevel = 0.0, bgTransparencyPercent = 0)
+        val zeroDark = AppBackground.scrimAlpha(dark = true, contrastLevel = 0.0, bgTransparencyPercent = 0)
         val light = AppBackground.scrimAlpha(dark = false, contrastLevel = 0.0)
         val dark = AppBackground.scrimAlpha(dark = true, contrastLevel = 0.0)
+        val heavy = AppBackground.scrimAlpha(dark = false, contrastLevel = 0.0, bgTransparencyPercent = 85)
         val high = AppBackground.scrimAlpha(dark = true, contrastLevel = 0.8)
-        assertTrue(light in 50..165)
-        assertTrue(dark in 50..165)
+        assertEquals(0, zero)
+        assertEquals(0, zeroDark)
+        assertTrue(light in 50..200)
+        assertTrue(dark > light)
+        assertTrue(heavy > light)
         assertTrue(high > dark)
-        assertTrue(high <= 165)
+        assertTrue(high <= 230)
 
         val scrim = AppBackground.scrimColor(0xFF112233.toInt(), dark = false, contrastLevel = 0.0)
         assertEquals(0x112233, scrim and 0x00FFFFFF)
         assertEquals(light, (scrim ushr 24) and 0xFF)
 
+        assertEquals(0, AppBackground.windowBlurBehindPx(0, 3f))
+        assertEquals(0, AppBackground.windowBlurBehindPx(-5, 3f))
         assertEquals(0, AppBackground.windowBlurBehindPx(22, Float.NaN))
         assertEquals(0, AppBackground.windowBlurBehindPx(22, 0f))
         val blurPx = AppBackground.windowBlurBehindPx(22, 3f)
@@ -100,10 +108,30 @@ class AppBackgroundTest {
     }
 
     @Test
-    fun `themeSignature changes when background mode or revision changes`() {
+    fun `background blur and transparency preferences clamp defaults and update themeSignature`() {
+        assertEquals(AppBackground.MIN_BG_BLUR_DP, AppBackground.clampBgBlurRadiusDp(-10))
+        assertEquals(AppBackground.MAX_BG_BLUR_DP, AppBackground.clampBgBlurRadiusDp(99))
+        assertEquals(18, AppBackground.clampBgBlurRadiusDp(18))
+
+        assertEquals(AppBackground.MIN_BG_TRANSPARENCY, AppBackground.clampBgTransparency(-1))
+        assertEquals(AppBackground.MAX_BG_TRANSPARENCY, AppBackground.clampBgTransparency(120))
+        assertEquals(45, AppBackground.clampBgTransparency(45))
+
+        assertEquals(22f, AppBackground.effectiveCardBlurDp(22f, 0), 0.001f)
+        assertTrue(AppBackground.effectiveCardBlurDp(22f, 20) >= 28f)
+        assertEquals(44f, AppBackground.effectiveCardBlurDp(36f, 36), 0.001f)
+        assertEquals(
+            AppBackground.MAX_EFFECTIVE_CARD_BLUR_DP,
+            AppBackground.effectiveCardBlurDp(60f, 36),
+            0.001f
+        )
+
         val dir = Files.createTempDirectory("bg_test_sig").toFile()
         try {
             val ctx = BgTestContext(dir)
+            assertEquals(AppBackground.DEFAULT_BG_BLUR_DP, AppBackground.bgBlurRadiusDp(ctx))
+            assertEquals(AppBackground.DEFAULT_BG_TRANSPARENCY, AppBackground.bgTransparencyPercent(ctx))
+
             val sig0 = ThemeUtil.themeSignature(ctx)
 
             AppBackground.setMode(ctx, AppBackground.MODE_WALLPAPER)
@@ -114,9 +142,69 @@ class AppBackgroundTest {
                 .edit().putInt(AppBackground.KEY_REV, 1).commit()
             val sigRev = ThemeUtil.themeSignature(ctx)
             assertNotEquals(sigWp, sigRev)
+
+            AppBackground.setBgBlurRadiusDp(ctx, 20)
+            assertEquals(20, AppBackground.bgBlurRadiusDp(ctx))
+            val sigBgBlur = ThemeUtil.themeSignature(ctx)
+            assertNotEquals(sigRev, sigBgBlur)
+
+            AppBackground.setBgTransparencyPercent(ctx, 60)
+            assertEquals(60, AppBackground.bgTransparencyPercent(ctx))
+            val sigBgAlpha = ThemeUtil.themeSignature(ctx)
+            assertNotEquals(sigBgBlur, sigBgAlpha)
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `boxBlurArgb preserves uniform colors softens stripes monotonically and guards edge cases`() {
+        // Uniform color must stay pixel-for-pixel identical (no darkening or edge artifacts)
+        val uniformColor = 0xFF7B5EA7.toInt()
+        val w = 24
+        val h = 18
+        val uniform = IntArray(w * h) { uniformColor }
+        AppBackground.boxBlurArgb(uniform, w, h, radius = 5, passes = 3)
+        for (p in uniform) {
+            assertEquals(uniformColor, p)
+        }
+
+        // Black / white vertical stripe pattern: gradient must decrease as radius grows
+        fun maxHorizontalGradient(buf: IntArray): Int {
+            var maxGrad = 0
+            for (y in 0 until h) {
+                for (x in 1 until w) {
+                    val c0 = buf[y * w + x - 1]
+                    val c1 = buf[y * w + x]
+                    val grad = kotlin.math.abs((c1 and 0xFF) - (c0 and 0xFF))
+                    if (grad > maxGrad) maxGrad = grad
+                }
+            }
+            return maxGrad
+        }
+
+        fun makeStripes(): IntArray = IntArray(w * h) { idx ->
+            val x = idx % w
+            if (x < w / 2) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+        }
+
+        val r0 = makeStripes()
+        val r2 = makeStripes().also { AppBackground.boxBlurArgb(it, w, h, radius = 2, passes = 3) }
+        val r6 = makeStripes().also { AppBackground.boxBlurArgb(it, w, h, radius = 6, passes = 3) }
+        val g0 = maxHorizontalGradient(r0)
+        val g2 = maxHorizontalGradient(r2)
+        val g6 = maxHorizontalGradient(r6)
+        assertTrue("expected g0($g0) > g2($g2) > g6($g6) > 0", g0 > g2 && g2 > g6 && g6 > 0)
+        for (p in r6) {
+            assertEquals(0xFF, (p ushr 24) and 0xFF)
+        }
+
+        // Degenerate inputs must not throw
+        val single = intArrayOf(0xFF123456.toInt())
+        AppBackground.boxBlurArgb(single, 1, 1, radius = 10, passes = 3)
+        assertEquals(0xFF123456.toInt(), single[0])
+        AppBackground.boxBlurArgb(single, 1, 1, radius = 0, passes = 3)
+        AppBackground.boxBlurArgb(intArrayOf(), 0, 0, radius = 3, passes = 3)
     }
 
     @Test

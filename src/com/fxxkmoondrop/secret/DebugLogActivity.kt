@@ -52,13 +52,13 @@ class DebugLogActivity : BaseActivity() {
 
         box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
-        box.setPadding(dp(12), dp(8), dp(12), dp(8))
+        box.setPadding(dp(16), dp(14), dp(16), dp(14))
         val content = LinearLayout(this)
         content.orientation = LinearLayout.VERTICAL
         content.setPadding(dp(12), dp(8), dp(12), dp(16))
         content.addView(ops, LinearLayout.LayoutParams(-1, -2))
         sv = ScrollView(this)
-        sv.addView(box, LinearLayout.LayoutParams(-1, -2))
+        sv.addView(M3Ui.wrapInCard(this, pal, box), LinearLayout.LayoutParams(-1, -2))
         content.addView(sv, LinearLayout.LayoutParams(-1, 0, 1f))
         page.sv.addView(content, LinearLayout.LayoutParams(-1, -2))
         setContentView(page.container)

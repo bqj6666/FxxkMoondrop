@@ -707,32 +707,16 @@ class M3Ui {
         }
 
         private fun buildCardContainer(c: Context, pal: ThemeUtil.Palette,
-                                       topDp: Int, bottomDp: Int): BackdropBlurFrameLayout {
+                                       topDp: Int, bottomDp: Int,
+                                       baseColor: Int = pal.card,
+                                       minBlurAlpha: Int = 0): BackdropBlurFrameLayout {
             val card = BackdropBlurFrameLayout(c)
             card.setTag(R.id.m3_card_pal, pal)
             card.setCornerRadiiPx(cornerRadiiPx(c.resources.displayMetrics.density, topDp, bottomDp))
-            val bgActive = AppBackground.isActive(c)
-            val blurOn = M3Blur.isEnabled(c)
-            val contrast = ThemeUtil.contrastLevel(c)
-            card.useSharedBackgroundBlur = bgActive
             card.frostedRole = M3Blur.SurfaceRole.CARD
-            card.frostedBaseColor = pal.card
-            card.blurEnabled = bgActive && blurOn
-            card.blurRadiusDp = M3Blur.roleBlurRadiusDp(c, M3Blur.SurfaceRole.CARD)
-            card.tintColor = M3Blur.resolveTintColor(
-                    c, pal.card, M3Blur.SurfaceRole.CARD, pal, blurred = true)
-            card.opaqueColor = if (bgActive) {
-                (pal.card and 0x00FFFFFF) or (M3Blur.cardFallbackAlpha(pal.dark, contrast) shl 24)
-            } else {
-                pal.card
-            }
-            card.strokeColor = when {
-                bgActive && blurOn -> M3Blur.borderColor(pal, blurred = true)
-                bgActive -> (pal.cardStroke and 0x00FFFFFF) or 0x59000000
-                pal.amoledOn -> pal.cardStroke
-                else -> 0
-            }
-            card.strokeWidthPx = if (bgActive || pal.amoledOn) hairline(c).toFloat() else 0f
+            card.frostedBaseColor = baseColor
+            card.frostedMinAlpha = minBlurAlpha
+            card.refreshFrostedLook(pal)
             return card
         }
 
@@ -744,6 +728,23 @@ class M3Ui {
         fun wrapInCard(c: Context, pal: ThemeUtil.Palette, content: View,
                        radiusDp: Int = RADIUS_CARD): BackdropBlurFrameLayout {
             val card = buildCardContainer(c, pal, radiusDp, radiusDp)
+            card.addView(content, android.view.ViewGroup.LayoutParams(-1, -2))
+            applySegmentChildRipple(card, pal, radiusDp, radiusDp)
+            return card
+        }
+
+        /** 包进带语义底色的毛玻璃卡片容器（如英雄卡 / 状态卡），兼顾着色与最小可读透明度。 */
+        @JvmStatic
+        @JvmOverloads
+        fun wrapInTintedCard(
+            c: Context,
+            pal: ThemeUtil.Palette,
+            content: View,
+            baseColor: Int,
+            radiusDp: Int = RADIUS_CARD,
+            minBlurAlpha: Int = 0
+        ): BackdropBlurFrameLayout {
+            val card = buildCardContainer(c, pal, radiusDp, radiusDp, baseColor, minBlurAlpha)
             card.addView(content, android.view.ViewGroup.LayoutParams(-1, -2))
             applySegmentChildRipple(card, pal, radiusDp, radiusDp)
             return card
@@ -1805,9 +1806,27 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
                 v.alpha = 0f
                 v.translationY = dy
                 v.postDelayed({
-                    Motion.springTo(v, androidx.dynamicanimation.animation.DynamicAnimation.TRANSLATION_Y, 0f, spatial)
+                    Motion.springTo(
+                        v,
+                        androidx.dynamicanimation.animation.DynamicAnimation.TRANSLATION_Y,
+                        0f,
+                        spatial,
+                        onEnd = { invalidateBlurSubtree(v) }
+                    )
                     Motion.springTo(v, androidx.dynamicanimation.animation.DynamicAnimation.ALPHA, 1f, effects)
                 }, (i * 30L).coerceAtMost(240L))
+            }
+        }
+
+        private fun invalidateBlurSubtree(v: android.view.View) {
+            if (v is BackdropBlurFrameLayout) {
+                v.invalidate()
+            }
+            if (v is android.view.ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    val child = v.getChildAt(i) ?: continue
+                    invalidateBlurSubtree(child)
+                }
             }
         }
 

@@ -167,6 +167,7 @@ class ThemeSettingsActivity : BaseActivity() {
         // ── 背景与模糊 ────────────────────────────────────────
         body.addView(M3Ui.sectionTitle(this, pal, Lang.t("背景与模糊", "Background & blur")))
         val curBgMode = AppBackground.effectiveMode(this)
+        val bgActive = curBgMode != AppBackground.MODE_DEFAULT
         val bgModeRow = M3Ui.dropdownRow(this, pal,
                 Lang.t("应用背景", "App background"),
                 null,
@@ -191,8 +192,8 @@ class ThemeSettingsActivity : BaseActivity() {
                     }
                 }
                 AppBackground.MODE_WALLPAPER -> {
+                    RootShell.retryNow()
                     AppBackground.setMode(this, AppBackground.MODE_WALLPAPER)
-                    AppBackground.refreshSystemWallpaperAsync(this, allowRootProbe = true)
                     recreateSmooth()
                 }
             }
@@ -205,6 +206,40 @@ class ThemeSettingsActivity : BaseActivity() {
                     pickBackgroundImage()
                 })
         changeBgRow.visibility = if (curBgMode == AppBackground.MODE_CUSTOM) View.VISIBLE else View.GONE
+
+        val curBgBlur = AppBackground.bgBlurRadiusDp(this)
+        val (bgBlurWrap, bgBlurValTv, bgBlurSlider) = buildSliderRow(
+                Lang.t("背景模糊", "Background blur"),
+                "${curBgBlur}dp",
+                AppBackground.MIN_BG_BLUR_DP.toFloat(),
+                AppBackground.MAX_BG_BLUR_DP.toFloat(),
+                2f,
+                curBgBlur.toFloat()) { v -> "${v.toInt()}dp" }
+        bgBlurWrap.visibility = if (bgActive) View.VISIBLE else View.GONE
+        bgBlurSlider.addOnChangeListener { _, v, fromUser ->
+            if (!fromUser) return@addOnChangeListener
+            val r = v.toInt()
+            AppBackground.setBgBlurRadiusDp(this, r)
+            bgBlurValTv.text = "${r}dp"
+            AppBackground.refreshLiveBlur(this, pal)
+        }
+
+        val curBgAlpha = AppBackground.bgTransparencyPercent(this)
+        val (bgAlphaWrap, bgAlphaValTv, bgAlphaSlider) = buildSliderRow(
+                Lang.t("背景透明度", "Background transparency"),
+                "$curBgAlpha%",
+                AppBackground.MIN_BG_TRANSPARENCY.toFloat(),
+                AppBackground.MAX_BG_TRANSPARENCY.toFloat(),
+                5f,
+                curBgAlpha.toFloat()) { v -> "${v.toInt()}%" }
+        bgAlphaWrap.visibility = if (bgActive) View.VISIBLE else View.GONE
+        bgAlphaSlider.addOnChangeListener { _, v, fromUser ->
+            if (!fromUser) return@addOnChangeListener
+            val p = v.toInt()
+            AppBackground.setBgTransparencyPercent(this, p)
+            bgAlphaValTv.text = "$p%"
+            AppBackground.refreshLiveBlur(this, pal)
+        }
 
         val blurOn = M3Blur.isEnabled(this)
         val curAlpha = M3Blur.transparencyPercent(this)
@@ -256,7 +291,7 @@ class ThemeSettingsActivity : BaseActivity() {
                 Lang.t("高斯模糊", "Gaussian blur"),
                 "",
                 blurSw)
-        body.addView(M3Ui.groupCard(this, pal, bgModeRow, changeBgRow, blurRow, blurAlphaWrap, blurRadiusWrap),
+        body.addView(M3Ui.groupCard(this, pal, bgModeRow, changeBgRow, bgBlurWrap, bgAlphaWrap, blurRow, blurAlphaWrap, blurRadiusWrap),
                 LinearLayout.LayoutParams(-1, -2))
 
         // ── 界面：导航方式 + 界面缩放 ─────────────────────────

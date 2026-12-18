@@ -37,6 +37,8 @@ class MainActivity : BaseFragmentActivity() {
     private var bannerTitle: TextView? = null
     /** 抽屉里的当前状态卡（连接状态 / 降噪模式）。 */
     private var statusRow: LinearLayout? = null
+    private var heroIconChip: FrameLayout? = null
+    private var heroIcon: android.widget.ImageView? = null
     private var heroStatus: TextView? = null
     private var heroSub: TextView? = null
     /** 英雄卡右侧 API 徽章。 */
@@ -245,25 +247,25 @@ class MainActivity : BaseFragmentActivity() {
         val d = resources.displayMetrics.density
         fun p(v: Int) = (v * d).toInt()
 
-        // 结构照搬概览页英雄卡：圆形图标 chip（44dp）+ 状态词 + 版本 + 右侧 API 徽章。
-        // 底色与文字色全部取 Palette（primary / onPrimary），动态取色、AMOLED、深浅色都会跟着变。
         val card = LinearLayout(this)
         card.orientation = LinearLayout.HORIZONTAL
         card.gravity = android.view.Gravity.CENTER_VERTICAL
         val bg = android.graphics.drawable.GradientDrawable()
         bg.cornerRadius = p(24).toFloat()
-        bg.setColor(pal.primary)
+        bg.setColor(pal.secondaryContainer)
         card.background = bg
         card.setPadding(p(16), p(14), p(16), p(14))
 
         val chip = android.widget.FrameLayout(this)
         val chipBg = android.graphics.drawable.GradientDrawable()
         chipBg.shape = android.graphics.drawable.GradientDrawable.OVAL
-        chipBg.setColor((pal.onPrimary and 0x00FFFFFF) or 0x26000000)
+        chipBg.setColor((pal.onSecondaryContainer and 0x00FFFFFF) or 0x26000000)
         chip.background = chipBg
+        heroIconChip = chip
         val icon = android.widget.ImageView(this)
-        icon.setImageResource(R.drawable.ic_check)
-        icon.imageTintList = android.content.res.ColorStateList.valueOf(pal.onPrimary)
+        icon.setImageResource(R.drawable.ic_headphones)
+        icon.imageTintList = android.content.res.ColorStateList.valueOf(pal.onSecondaryContainer)
+        heroIcon = icon
         val ilp = android.widget.FrameLayout.LayoutParams(p(20), p(20))
         ilp.gravity = android.view.Gravity.CENTER
         chip.addView(icon, ilp)
@@ -277,12 +279,12 @@ class MainActivity : BaseFragmentActivity() {
         heroStatus!!.textSize = 16f
         heroStatus!!.isSingleLine = true
         heroStatus!!.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-        heroStatus!!.setTextColor(pal.onPrimary)
+        heroStatus!!.setTextColor(pal.onSecondaryContainer)
         texts.addView(heroStatus, LinearLayout.LayoutParams(-2, -2))
         heroSub = TextView(this)
         heroSub!!.textSize = 14f
         heroSub!!.isSingleLine = true
-        heroSub!!.setTextColor((pal.onPrimary and 0x00FFFFFF) or 0xB3000000.toInt())
+        heroSub!!.setTextColor((pal.onSecondaryContainer and 0x00FFFFFF) or 0xCC000000.toInt())
         texts.addView(heroSub, LinearLayout.LayoutParams(-2, -2))
         card.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
 
@@ -305,13 +307,53 @@ class MainActivity : BaseFragmentActivity() {
         return card
     }
 
-    /** 刷新英雄卡文案（连接状态 / 版本 / API 级别）。 */
+    /** 刷新英雄卡文案与半透明磨砂配色（连接状态 / 版本 / API 级别）。 */
     private fun refreshStatusCard() {
+        val pal = palRef ?: ThemeUtil.Palette(this)
         val conn = runCatching { GaiaBleClient.getInstance().isConnected() }.getOrDefault(false)
+        val cardBg = if (conn) pal.primary else pal.secondaryContainer
+        val fg = if (conn) pal.onPrimary else pal.onSecondaryContainer
+        val minAlpha = if (conn) 155 else 0
+        val blurOn = M3Blur.isEnabled(this)
+        val contrast = ThemeUtil.contrastLevel(this)
+        val fillCol = if (blurOn) {
+            M3Blur.resolveTintColorWithMinAlpha(
+                baseColor = cardBg,
+                role = M3Blur.SurfaceRole.CARD,
+                dark = pal.dark,
+                amoledOn = pal.amoledOn,
+                contrastLevel = contrast,
+                blurred = true,
+                transparencyPercent = M3Blur.transparencyPercent(this),
+                minAlpha = minAlpha
+            )
+        } else {
+            cardBg
+        }
+        (statusRow?.background as? android.graphics.drawable.GradientDrawable)?.let { gd ->
+            gd.setColor(fillCol)
+            if (blurOn || pal.amoledOn) {
+                gd.setStroke(
+                    M3Ui.hairline(this),
+                    if (blurOn) M3Blur.borderColor(pal, true) else pal.cardStroke
+                )
+            } else {
+                gd.setStroke(0, 0)
+            }
+        }
+        heroIcon?.let {
+            it.setImageResource(R.drawable.ic_headphones)
+            it.imageTintList = android.content.res.ColorStateList.valueOf(fg)
+        }
+        (heroIconChip?.background as? android.graphics.drawable.GradientDrawable)
+            ?.setColor((fg and 0x00FFFFFF) or 0x26000000)
+
         heroStatus?.text = if (conn) Lang.t("已连接", "Connected") else Lang.t("未连接", "Disconnected")
+        heroStatus?.setTextColor(fg)
         heroSub?.text = runCatching {
             "V" + (packageManager.getPackageInfo(packageName, 0).versionName ?: "").removePrefix("alpha")
         }.getOrDefault("")
+        heroSub?.setTextColor((fg and 0x00FFFFFF) or 0xCC000000.toInt())
         // 徽章显示的是**当前链路/编解码器**（与概览页一致），不是系统 API 级别。
         // 未连接时隐藏：否则和左侧状态词「未连接」重复两遍。
         val link = linkTypeLabel()
@@ -320,6 +362,8 @@ class MainActivity : BaseFragmentActivity() {
         } else {
             heroBadge?.visibility = View.VISIBLE
             heroBadge?.text = badgeText()
+            heroBadge?.setTextColor(cardBg)
+            (heroBadge?.background as? android.graphics.drawable.GradientDrawable)?.setColor(fg)
             refreshCodecBadge()
         }
     }

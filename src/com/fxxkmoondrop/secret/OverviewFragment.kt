@@ -72,10 +72,12 @@ class OverviewFragment : Fragment() {
     private var ancTitle: TextView? = null
     private var ancHint: TextView? = null
     private var ancBtnRow: LinearLayout? = null
+    private var ancCardView: View? = null
+    private var ancCardSpacer: View? = null
     private var gaiaStateVal: TextView? = null
     private var headsetStateVal: TextView? = null
     private var battVal: TextView? = null
-    private var statusPanelView: View? = null
+    private var statusPanelView: BackdropBlurFrameLayout? = null
     private var appVersionText = ""
     private var connectGuideCard: View? = null
     private var connectGuideSpacer: View? = null
@@ -175,21 +177,12 @@ class OverviewFragment : Fragment() {
         root.setPadding(dp(16), dp(4), dp(16), dp(16))
         root.setBackgroundColor(M3Ui.pageBackgroundColor(requireContext(), pal0))
 
-        // ── 官方 StatusHeader（LSPosed Manager 同款：纯色胶囊 / 圆形指示器 / 呼吸 / 徽章 / 全圆角；内容居中）──
-        val statusPanel = android.widget.FrameLayout(requireContext())
-        statusPanelView = statusPanel
-        val panelBg = GradientDrawable()
-        // alpha2.53: 英雄卡底色由 updateRunStatus 按连接态统一切换
-        panelBg.setColor(pal0.primary)
-        panelBg.setCornerRadii(floatArrayOf(dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(),
-                dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat()))
-        statusPanel.background = panelBg
-        statusPanel.setPadding(dp(20), dp(20), dp(20), dp(20))
-
-        // 状态行：指示器（52dp 圆角方形 34% + onContainer 15% 底）+ 文本 + API 徽章
+        // ── 官方 StatusHeader（毛玻璃胶囊卡 + 圆形指示器 + 呼吸 + 徽章）──
+        // 状态行：指示器（44dp 圆形底）+ 文本 + 协议徽章
         val heroRow = LinearLayout(requireContext())
         heroRow.orientation = LinearLayout.HORIZONTAL
         heroRow.gravity = Gravity.CENTER_VERTICAL
+        heroRow.setPadding(dp(20), dp(20), dp(20), dp(20))
 
         statusIconChip = android.widget.FrameLayout(requireContext())
         val chipBg = GradientDrawable()
@@ -266,10 +259,15 @@ class OverviewFragment : Fragment() {
         blp.marginStart = dp(6)
         heroRow.addView(statusBadge, blp)
 
-        val heroLp = android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
-        statusPanel.addView(heroRow, heroLp)
+        val statusPanel = M3Ui.wrapInTintedCard(
+            requireContext(),
+            pal0,
+            heroRow,
+            pal0.primary,
+            M3Ui.RADIUS_CARD,
+            minBlurAlpha = 145
+        )
+        statusPanelView = statusPanel
         // 抽屉模式下英雄卡在抽屉里（banner 下方），概览页不重复显示；
         // 悬浮导航栏模式没有抽屉，英雄卡回到概览页顶部。
         val floatingNav = requireContext().getSharedPreferences("cfg", 0).getInt("nav_mode", 1) == 1
@@ -296,14 +294,24 @@ class OverviewFragment : Fragment() {
         // 三个值均取自既有数据源（GAIA 连接名 / HeadsetGate / 型号档案库），未连接时隐藏
         buildDeviceInfoCard(root, includeDeviceName = !floatingNav)
 
-        // ── 降噪控制（GAIA 直连）──
+        // ── 降噪控制（GAIA 直连，整块收入毛玻璃卡片保证背景图上文字与按钮清晰可读）──
+        val ancSp = spacer(dp(16))
+        ancCardSpacer = ancSp
+        root.addView(ancSp)
+
+        val ancBox = LinearLayout(requireContext())
+        ancBox.orientation = LinearLayout.VERTICAL
+        ancBox.clipChildren = false
+        ancBox.clipToPadding = false
+        ancBox.setPadding(dp(12), dp(14), dp(12), dp(14))
+
         ancTitle = TextView(requireContext())
         ancTitle!!.text = Lang.t("降噪控制", "Noise Control")
         ancTitle!!.textSize = 14f
         ancTitle!!.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         ancTitle!!.setTextColor(pal0.primary)
-        ancTitle!!.setPadding(dp(8), dp(24), dp(8), dp(8))
-        root.addView(ancTitle, lp(false))
+        ancTitle!!.setPadding(dp(4), 0, dp(4), dp(10))
+        ancBox.addView(ancTitle, lp(false))
         // alpha2.7: 始终显示，未连接时按钮禁用（视觉置灰）
         ancTitle!!.visibility = View.VISIBLE
 
@@ -316,7 +324,9 @@ class OverviewFragment : Fragment() {
         val ancRow = LinearLayout(requireContext())
         ancRow.orientation = LinearLayout.HORIZONTAL
         ancRow.gravity = Gravity.CENTER
-        ancRow.setPadding(0, 0, 0, dp(4))
+        ancRow.clipChildren = false
+        ancRow.clipToPadding = false
+        ancRow.setPadding(0, 0, 0, 0)
         // alpha2.52: 走统一卡片外观（AMOLED 纯黑下带发丝描边，避免卡片与背景同色"消失"）
 
         // 出场顺序与通知栏按钮同源（[AncProfileLib.ANC_UI_ORDER]）：降噪 / 关闭 / 通透 打头，
@@ -338,6 +348,8 @@ class OverviewFragment : Fragment() {
             btn.text = ""
             btn.isCheckable = true
             btn.isChecked = false
+            btn.minWidth = 0
+            btn.minimumWidth = 0
             btn.insetLeft = 0
             btn.insetRight = 0
             btn.insetTop = 0
@@ -392,15 +404,18 @@ class OverviewFragment : Fragment() {
             ancRow.addView(col, clp2)
         }
         ancBtnRow = ancRow
-        root.addView(ancBtnRow, lp(false))
+        ancBox.addView(ancBtnRow, lp(false))
         ancBtnRow!!.visibility = View.VISIBLE // alpha2.7: 始终显示，未连接时按钮禁用
         val hintTv = TextView(requireContext())
         hintTv.text = Lang.t("连接耳机后可切换", "Connect earbuds to switch")
         hintTv.textSize = 12f
         hintTv.setTextColor(onVariant)
-        hintTv.setPadding(dp(8), dp(6), dp(8), 0)
+        hintTv.setPadding(dp(4), dp(8), dp(4), 0)
         ancHint = hintTv
-        root.addView(hintTv, lp(false))
+        ancBox.addView(hintTv, lp(false))
+        val ancCard = M3Ui.wrapInCard(requireContext(), pal0, ancBox)
+        ancCardView = ancCard
+        root.addView(ancCard, lp(false))
         // alpha2.26.2: 按用户设置应用抗风按钮可见性
         val showWindInit = requireContext().getSharedPreferences("cfg", 0)
                 .getBoolean("show_wind", true)
@@ -989,13 +1004,8 @@ class OverviewFragment : Fragment() {
         close.imageTintList = ColorStateList.valueOf(onVariantColor)
         close.contentDescription = Lang.t("关闭提示", "Dismiss")
         close.setPadding(dp(4), dp(4), dp(4), dp(4))
-        close.setOnClickListener {
-            ackSkipped(names)
-            box.visibility = View.GONE
-        }
         header.addView(close, LinearLayout.LayoutParams(dp(28), dp(28)))
         box.addView(header)
-
         val desc = TextView(ctx)
         desc.text = Lang.t(
             names.joinToString("、") + " 暂未识别，点「刷新状态」可重试。",
@@ -1004,7 +1014,12 @@ class OverviewFragment : Fragment() {
         desc.setTextColor(onVariantColor)
         desc.setPadding(0, dp(4), 0, 0)
         box.addView(desc)
-        return M3Ui.wrapInCard(ctx, scheme, box)
+        val card = M3Ui.wrapInCard(ctx, scheme, box)
+        close.setOnClickListener {
+            ackSkipped(names)
+            card.visibility = View.GONE
+        }
+        return card
     }
 
     /** 记下用户已确认过的被跳过设备名，之后同一设备不再重复提示。 */
@@ -1256,7 +1271,11 @@ class OverviewFragment : Fragment() {
         }
 
         heroFg = fg
-        (statusPanelView?.background as? GradientDrawable)?.setColor(cardBg)
+        statusPanelView?.let { panel ->
+            panel.frostedBaseColor = cardBg
+            panel.frostedMinAlpha = if (anyConn) 145 else 0
+            panel.refreshFrostedLook(pal)
+        }
         statusIcon?.let {
             it.setImageResource(iconRes)
             it.imageTintList = ColorStateList.valueOf(fg)
@@ -1596,6 +1615,8 @@ class OverviewFragment : Fragment() {
         } catch (_: Throwable) {
             true
         }
+        ancCardView?.visibility = if (showAncBlock) View.VISIBLE else View.GONE
+        ancCardSpacer?.visibility = if (showAncBlock) View.VISIBLE else View.GONE
         ancTitle?.let {
             it.visibility = if (showAncBlock) View.VISIBLE else View.GONE
             it.alpha = 1f
@@ -1649,8 +1670,8 @@ class OverviewFragment : Fragment() {
                 }
             }
         }
-        val disBg = (onSurfaceColor and 0x00FFFFFF) or 0x1F000000
-        val disFg = (onSurfaceColor and 0x00FFFFFF) or 0x61000000
+        val disBg = (onSurfaceColor and 0x00FFFFFF) or 0x1A000000
+        val disFg = (onSurfaceColor and 0x00FFFFFF) or 0x8A000000.toInt()
         ancBtns?.let { btns ->
             for (i in btns.indices) {
                 val hol = btns[i] ?: continue

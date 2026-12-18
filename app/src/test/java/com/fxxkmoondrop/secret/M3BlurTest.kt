@@ -82,6 +82,47 @@ class M3BlurTest {
     }
 
     @Test
+    fun `resolveTintColorWithMinAlpha enforces readability floor only when needed`() {
+        val sample = 0x12345678
+        val highTrans = M3Blur.resolveTintColorWithMinAlpha(
+            baseColor = sample,
+            role = M3Blur.SurfaceRole.CARD,
+            dark = false,
+            amoledOn = false,
+            contrastLevel = 0.0,
+            blurred = true,
+            transparencyPercent = 80,
+            minAlpha = 145
+        )
+        assertEquals(145, (highTrans ushr 24) and 0xFF)
+        assertEquals(sample and 0x00FFFFFF, highTrans and 0x00FFFFFF)
+
+        val lowTrans = M3Blur.resolveTintColorWithMinAlpha(
+            baseColor = sample,
+            role = M3Blur.SurfaceRole.CARD,
+            dark = false,
+            amoledOn = false,
+            contrastLevel = 0.0,
+            blurred = true,
+            transparencyPercent = 15,
+            minAlpha = 145
+        )
+        assertTrue(((lowTrans ushr 24) and 0xFF) > 145)
+
+        val unblurred = M3Blur.resolveTintColorWithMinAlpha(
+            baseColor = sample,
+            role = M3Blur.SurfaceRole.CARD,
+            dark = false,
+            amoledOn = false,
+            contrastLevel = 0.0,
+            blurred = false,
+            transparencyPercent = 80,
+            minAlpha = 145
+        )
+        assertEquals(0xFF, (unblurred ushr 24) and 0xFF)
+    }
+
+    @Test
     fun `headerBlurFraction handles boundaries NaN and monotonicity`() {
         assertEquals(0f, M3Blur.headerBlurFraction(Float.NaN), 0.0001f)
         assertEquals(0f, M3Blur.headerBlurFraction(-0.5f), 0.0001f)

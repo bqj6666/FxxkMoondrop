@@ -32,7 +32,7 @@ class PermissionActivity : BaseActivity() {
     private lateinit var headIcon: ImageView
     private lateinit var headTitle: TextView
     private lateinit var headSub: TextView
-    private lateinit var progressRow: LinearLayout
+    private lateinit var progressCard: View
     private var skipNextResume = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,10 +53,6 @@ class PermissionActivity : BaseActivity() {
         val headCard = LinearLayout(this)
         headCard.orientation = LinearLayout.HORIZONTAL
         headCard.gravity = Gravity.CENTER_VERTICAL
-        val headBg = GradientDrawable()
-        headBg.setColor(pal.container)
-        headBg.setCornerRadius(dp(20).toFloat())
-        headCard.background = headBg
         headCard.setPadding(dp(16), dp(14), dp(16), dp(14))
 
         val iconBox = FrameLayout(this)
@@ -87,12 +83,17 @@ class PermissionActivity : BaseActivity() {
         headSub.setPadding(0, dp(2), 0, 0)
         hTxt.addView(headSub, LinearLayout.LayoutParams(-2, -2))
         headCard.addView(hTxt, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(headCard, LinearLayout.LayoutParams(-1, -2))
+        root.addView(
+            M3Ui.wrapInTintedCard(this, pal, headCard, pal.container, M3Ui.RADIUS_CARD),
+            LinearLayout.LayoutParams(-1, -2)
+        )
         root.addView(spacer(dp(8)))
 
         // ── 检查中提示：官方 LoadingIndicator（检查含 root 探测与模块 PING，确实耗时）──
-        progressRow = M3Ui.loadingRow(this, pal, Lang.t(this, "正在检查…", "Checking…"))
-        root.addView(progressRow, LinearLayout.LayoutParams(-1, -2))
+        val progressRow = M3Ui.loadingRow(this, pal, Lang.t(this, "正在检查…", "Checking…"))
+        progressRow.setPadding(dp(16), dp(14), dp(16), dp(14))
+        progressCard = M3Ui.wrapInCard(this, pal, progressRow)
+        root.addView(progressCard, LinearLayout.LayoutParams(-1, -2))
         root.addView(spacer(dp(8)))
 
         // ── 权限列表（官方分组卡）──
@@ -134,13 +135,13 @@ class PermissionActivity : BaseActivity() {
         headSub.text = Lang.t(this, "设备权限与运行环境", "Device permissions & runtime")
         headIcon.setImageResource(R.drawable.ic_refresh)
         headIcon.imageTintList = ColorStateList.valueOf(pal.onContainer)
-        progressRow.visibility = View.VISIBLE
+        progressCard.visibility = View.VISIBLE
         listBox.removeAllViews()
         val act = this
         Thread {
             val items = PermissionChecker.checkAll(act)
             act.runOnUiThread {
-                progressRow.visibility = View.GONE
+                progressCard.visibility = View.GONE
                 applyResults(items)
             }
         }.start()
@@ -282,14 +283,14 @@ class PermissionActivity : BaseActivity() {
                     RootShell.retryNow()
                     EnvProbe.retryHookProbe()
                     listBox.removeAllViews()
-                    progressRow.visibility = View.VISIBLE
+                    progressCard.visibility = View.VISIBLE
                     headTitle.text = Lang.t(this, "正在重新检测…", "Re-checking…")
                     val act = this
                     Thread {
                         RootShell.isAvailable()
                         EnvProbe.isFastPairHookActive(act)
                         act.runOnUiThread {
-                            progressRow.visibility = View.GONE
+                            progressCard.visibility = View.GONE
                             startCheck()
                         }
                     }.start()

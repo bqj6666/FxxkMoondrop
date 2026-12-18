@@ -214,6 +214,23 @@ object M3Blur {
     }
 
     @JvmStatic
+    @JvmOverloads
+    fun resolveTintColorWithMinAlpha(
+        baseColor: Int,
+        role: SurfaceRole,
+        dark: Boolean,
+        amoledOn: Boolean,
+        contrastLevel: Double,
+        blurred: Boolean,
+        transparencyPercent: Int = DEFAULT_TRANSPARENCY,
+        minAlpha: Int = 0
+    ): Int {
+        val raw = if (!blurred) 255 else frostedAlpha(role, dark, amoledOn, contrastLevel, transparencyPercent)
+        val a = maxOf(raw, minAlpha.coerceIn(0, 255))
+        return (baseColor and 0x00FFFFFF) or (a shl 24)
+    }
+
+    @JvmStatic
     fun resolveTintColor(
         c: Context,
         baseColor: Int,
@@ -509,6 +526,7 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
 
     var frostedRole: M3Blur.SurfaceRole? = null
     var frostedBaseColor: Int = 0
+    var frostedMinAlpha: Int = 0
     var onLiveBlurRefresh: ((ThemeUtil.Palette) -> Unit)? = null
 
     var fallbackSurfaceColor: Int = 0
@@ -671,9 +689,19 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
             useSharedBackgroundBlur = bgActive
             blurEnabled = bgActive && blurOn
             val base = if (frostedBaseColor != 0) frostedBaseColor else pal.card
-            tintColor = M3Blur.resolveTintColor(context, base, role, pal, blurred = true)
+            tintColor = M3Blur.resolveTintColorWithMinAlpha(
+                baseColor = base,
+                role = role,
+                dark = pal.dark,
+                amoledOn = pal.amoledOn,
+                contrastLevel = contrast,
+                blurred = true,
+                transparencyPercent = M3Blur.transparencyPercent(context),
+                minAlpha = frostedMinAlpha
+            )
             opaqueColor = if (bgActive) {
-                (base and 0x00FFFFFF) or (M3Blur.cardFallbackAlpha(pal.dark, contrast) shl 24)
+                val a = maxOf(M3Blur.cardFallbackAlpha(pal.dark, contrast), frostedMinAlpha.coerceIn(0, 255))
+                (base and 0x00FFFFFF) or (a shl 24)
             } else {
                 base
             }
@@ -864,6 +892,19 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
         }
     }
 
+    private fun isAnyAncestorTranslating(): Boolean {
+        var cur: View? = this
+        var depth = 0
+        while (cur != null && depth <= 4) {
+            if (Math.abs(cur.translationX) > 0.5f || Math.abs(cur.translationY) > 0.5f) {
+                return true
+            }
+            cur = cur.parent as? View
+            depth++
+        }
+        return false
+    }
+
     override fun dispatchDraw(canvas: Canvas) {
         val w = width
         val h = height
@@ -880,9 +921,7 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
             if (blurEnabled &&
                 blurStrength > 0.005f &&
                 bgHost != null &&
-                bgHost.hasBitmap() &&
-                canvas.isHardwareAccelerated &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                bgHost.hasBitmap()
             ) {
                 getLocationInWindow(myLoc)
                 bgHost.getLocationInWindow(srcLoc)
@@ -898,7 +937,7 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
                     fillPaint.color = tintColor
                     canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), fillPaint)
                 }
-                if (Math.abs(translationX) > 0.5f || Math.abs(translationY) > 0.5f) {
+                if (isAnyAncestorTranslating()) {
                     postInvalidateOnAnimation()
                 }
             } else if (blurEnabled && blurStrength > 0.005f && AppBackground.usesLiveWallpaperWindow(context)) {
