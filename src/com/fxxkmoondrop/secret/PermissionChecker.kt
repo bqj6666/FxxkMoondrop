@@ -34,7 +34,7 @@ class PermissionChecker {
                     PackageManager.PERMISSION_GRANTED)
             list.add(Item(Lang.t(ctx, "蓝牙权限", "Bluetooth permission"),
                     btOk,
-                    if (btOk) Lang.t(ctx, "已授予", "Granted") else Lang.t(ctx, "未授予，无法扫描 / 连接耳机", "Not granted, cannot scan / connect earbuds"),
+                    if (btOk) Lang.t(ctx, "已授予", "Granted") else Lang.t(ctx, "未授予，无法扫描或连接耳机", "Required to scan and connect earbuds"),
                     ACTION_RUNTIME, 1, true))
 
             // 2. 通知权限（Android 13+ 运行时）
@@ -43,7 +43,7 @@ class PermissionChecker {
                     PackageManager.PERMISSION_GRANTED
             list.add(Item(Lang.t(ctx, "通知权限", "Notification permission"),
                     notifOk,
-                    if (notifOk) Lang.t(ctx, "已授予", "Granted") else Lang.t(ctx, "未授予，耳机弹窗通知将无法显示", "Not granted, earbuds popup notifications won\'t show"),
+                    if (notifOk) Lang.t(ctx, "已授予", "Granted") else Lang.t(ctx, "未授予，无法显示电量与控制通知", "Required for battery and control notifications"),
                     ACTION_RUNTIME, 2, true))
 
             // 3. 电池优化白名单（建议项）
@@ -57,10 +57,10 @@ class PermissionChecker {
             } catch (_: Exception) {
                 true
             }
-            list.add(Item(Lang.t(ctx, "电池优化白名单", "Battery optimization whitelist"),
+            list.add(Item(Lang.t(ctx, "电池优化白名单", "Battery exemption"),
                     battOk,
-                    if (battOk) Lang.t(ctx, "已加入", "Exempted") else Lang.t(ctx, "未加入，点按一键申请（否则后台可能被系统冻结）",
-                            "Not exempted, tap to request (otherwise background may be frozen)"),
+                    if (battOk) Lang.t(ctx, "已加入", "Exempted") else Lang.t(ctx, "未加入，点按申请（降低后台被杀风险）",
+                            "Not exempted — tap to request"),
                     ACTION_BATTERY, 0, false))
 
             // 3.5 Root 权限（3.0.5 新增，带显式重试入口）
@@ -79,10 +79,10 @@ class PermissionChecker {
             val hookActive = EnvProbe.isFastPairHookActive(ctx)
 
             // 5. FastPairHook 模块（LSPosed）—— 复用上面实测的结果（同一次 checkAll 内不会变）
-            list.add(Item(Lang.t(ctx, "FastPairHook 模块（LSPosed）", "FastPairHook module (LSPosed)"),
+            list.add(Item(Lang.t(ctx, "FastPairHook 模块", "FastPairHook module"),
                     hookActive,
-                    if (hookActive) Lang.t(ctx, "已激活（GMS 扫描桥接正常）", "Active (GMS scan bridging OK)")
-                    else Lang.t(ctx, "未激活；纯净环境将自动使用内置自扫", "Not active; clean env will use built-in scan"),
+                    if (hookActive) Lang.t(ctx, "已激活", "Active")
+                    else Lang.t(ctx, "未激活，系统集成不可用", "Inactive; system integrations disabled"),
                     ACTION_NONE, 0, false))
 
             // 6. GAIA 直连链路（动态真实状态，不恒 true）
@@ -90,26 +90,26 @@ class PermissionChecker {
             val gaiaDetail: String
             if (hookActive) {
                 gaiaOk = true
-                gaiaDetail = Lang.t(ctx, "FastPairHook 桥接：LE 地址发现 → GAIA 直连", "FastPairHook bridge: LE discover → GAIA direct")
+                gaiaDetail = Lang.t(ctx, "FastPairHook 桥接直连", "FastPairHook bridge")
             } else if (!rootDetected) {
                 gaiaOk = true
-                gaiaDetail = Lang.t(ctx, "备用模式：应用内置 BLE 自扫（无需 Root）", "Fallback: built-in BLE scan (no Root needed)")
+                gaiaDetail = Lang.t(ctx, "内置 BLE 自扫（免 Root）", "Built-in BLE scan (no root)")
             } else {
                 gaiaOk = false
-                gaiaDetail = Lang.t(ctx, "检测到 Root 但模块未激活；请启用 FastPairHook 或使用纯净环境", "Root detected but module not active; enable FastPairHook or use clean env")
+                gaiaDetail = Lang.t(ctx, "已 Root 但模块未激活，请在 LSPosed 中启用", "Rooted but module inactive; enable in LSPosed")
             }
             list.add(Item(Lang.t(ctx, "GAIA 直连", "GAIA direct link"), gaiaOk, gaiaDetail, ACTION_NONE, 0, true))
 
-            list.add(Item(Lang.t(ctx, "Root 增强（可选）", "Root boost (optional)"), rootOk,
+            list.add(Item(Lang.t(ctx, "Root 增强（可选）", "Root access (optional)"), rootOk,
                     when {
-                        rootOk -> Lang.t(ctx, "已授权（仅增强：GMS 图标、编解码器显示）",
-                                "Granted (boost only: GMS icon, codec label)")
+                        rootOk -> Lang.t(ctx, "已授权（GMS 图标、编解码器标签）",
+                                "Granted (GMS icon, codec label)")
                         RootShell.sawBinaryLastProbe() || EnvProbe.isRooted() -> Lang.t(ctx,
-                                "已找到 root 入口但未取得授权。请在 Root 管理器中授权后点击此项重新检测",
-                                "Root entry found but not granted. Authorize it in your root manager, then tap here to re-check")
+                                "未获授权，请在 Root 管理器授权后点击重测",
+                                "Not authorized — grant in root manager, then tap to recheck")
                         else -> Lang.t(ctx,
-                                "可选。免 root 全部功能可用；授权后额外提供 GMS 图标写入与编解码器显示",
-                                "No root entry detected. If rooted: allow this app in your root manager first, then tap here to re-check")
+                                "未检测到（可选，用于 GMS 图标与编解码器显示）",
+                                "Not detected (optional: GMS icon and codec label)")
                     },
                     ACTION_ROOT_RECHECK, 0, false))
 

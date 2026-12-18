@@ -184,11 +184,8 @@ class AboutFragment : Fragment() {
             if (notes.isNullOrBlank()) {
                 val t = TextView(ctx)
                 t.text = Lang.t(
-                        "取不到本版的更新说明。\n\n仓库里没有与本机版本对应的正式版发布 —— " +
-                                "预发布构建属于这种情况。完整更新日志见 GitHub 上的 CHANGELOG.md。",
-                        "No release notes for this build.\n\nThe repository has no official release " +
-                                "matching this version \u2014 pre-release builds are the usual case. " +
-                                "See CHANGELOG.md on GitHub for the full history.")
+                        "未找到当前版本的更新日志，可在 GitHub 仓库查看完整记录。",
+                        "No release notes for this build. See CHANGELOG.md on GitHub.")
                 t.textSize = 14f
                 t.setTextColor(pal.onVariant)
                 t.setLineSpacing(dp(2).toFloat(), 1.25f)
@@ -284,23 +281,23 @@ class AboutFragment : Fragment() {
             if (!dlg.isShowing) return@checkUpdate
             msg.text = when (res) {
                 is UpdateChecker.Result.Disabled ->
-                    Lang.t("联网检查更新已关闭，可在「设置 → 更新」中开启",
-                            "Online update check is off; enable it in Settings → Updates")
+                    Lang.t("请先在设置中开启检查更新",
+                            "Enable update checks in Settings first")
                 is UpdateChecker.Result.UpToDate ->
-                    Lang.t("已是最新版本（" + res.currentLabel + "）",
-                            "You are up to date (" + res.currentLabel + ")")
+                    Lang.t("已是最新版（" + res.currentLabel + "）",
+                            "Up to date (" + res.currentLabel + ")")
                 is UpdateChecker.Result.Available ->
                     Lang.t("发现新版本 " + (res.info.versionName ?: res.info.tag),
-                            "New version available: " + (res.info.versionName ?: res.info.tag))
+                            "Update available: " + (res.info.versionName ?: res.info.tag))
                 is UpdateChecker.Result.Failed ->
-                    Lang.t("检查失败，请确认网络后重试",
-                            "Check failed; verify your connection and try again")
+                    Lang.t("检查失败，请稍后重试",
+                            "Check failed. Try again later.")
             }
             if (res is UpdateChecker.Result.Available) {
                 val text = res.info.notes
                 val tv = TextView(requireContext())
                 tv.text = if (text.isNullOrBlank())
-                    Lang.t("这一版没有提供更新说明。", "This release provides no notes.")
+                    Lang.t("暂无更新说明", "No release notes.")
                 else prettyNotes(text)
                 tv.textSize = 14f
                 tv.setTextColor(pal.onVariant)
@@ -460,12 +457,12 @@ class AboutFragment : Fragment() {
         if (UpdateChecker.isEnabled(requireContext())) {
             projRows.add(M3Ui.listRow(act, pal, R.drawable.ic_description,
                     Lang.t("更新日志", "Changelog"),
-                    Lang.t("本版变更", "Changes in this build"),
+                    null,
                     M3Ui.chevron(act, pal.onVariant)) { showChangelog() })
         }
         projRows.add(M3Ui.listRow(act, pal, R.drawable.ic_bug_report,
                 Lang.t("反馈问题", "Report an issue"),
-                Lang.t("提交适配问题与日志", "Submit an issue with logs"),
+                "GitHub Issues",
                 M3Ui.chevron(act, pal.onVariant)) { openUrl(repoUrl + "/issues") })
         projRows.add(M3Ui.listRow(act, pal, R.drawable.ic_person,
                 Lang.t("作者", "Author"), "bqj6666", null, null))
@@ -481,8 +478,7 @@ class AboutFragment : Fragment() {
         box.addView(M3Ui.groupCard(act, pal,
                 M3Ui.listRow(act, pal, R.drawable.ic_copyright,
                         Lang.t("开源许可", "Open-source license"),
-                        Lang.t("GNU GPL v3.0 · 允许修改与再分发",
-                                "GNU GPL v3.0 · modification and redistribution allowed"),
+                        "GNU GPL v3.0",
                         M3Ui.chevron(act, pal.onVariant)) { openUrl(repoUrl + "/blob/main/LICENSE") }),
                 LinearLayout.LayoutParams(-1, -2))
 

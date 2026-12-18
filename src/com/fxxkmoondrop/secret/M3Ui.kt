@@ -103,14 +103,17 @@ class M3Ui {
          * 滚动时 big 渐隐、mini 渐显（交叉淡入淡出），同时栏高 152 → 64dp 收缩。
          * 只做字号插值、不做透明度的话，两个状态之间会"糊"在一起，就是之前那样。
          */
-        class CollapseHeader(val view: android.widget.FrameLayout, private val title: TextView,
+        class CollapseHeader @JvmOverloads constructor(
+                             val view: android.widget.FrameLayout, private val title: TextView,
                              private val mini: TextView,
                              private val baseExpandedPx: Int, private val baseCollapsedPx: Int,
                              private val leftExpandedPx: Int = 0,
                              private val leftCollapsedPx: Int = 0,
                              initialTopInsetPx: Int = 0,
                              private val surfaceColor: Int = 0,
-                             private val scrolledColor: Int = 0) {
+                             private val scrolledColor: Int = 0,
+                             private val pal: ThemeUtil.Palette? = null,
+                             private val blurBar: BackdropBlurFrameLayout? = null) {
             private var lastT = -1f
             private var topInsetPx: Int = initialTopInsetPx
 
@@ -141,7 +144,22 @@ class M3Ui {
                     lp.height = h
                     view.layoutParams = lp
                 }
-                if (surfaceColor != scrolledColor) {
+                if (blurBar != null && pal != null) {
+                    val blurOn = M3Blur.isEnabled(view.context)
+                    val contrast = ThemeUtil.contrastLevel(view.context)
+                    val frostedAlpha = M3Blur.frostedAlpha(
+                            M3Blur.SurfaceRole.TOP_BAR, pal.dark, pal.amoledOn, contrast)
+                    val blurFrac = if (blurOn) M3Blur.headerBlurFraction(t) else 0f
+                    blurBar.blurEnabled = blurOn
+                    blurBar.blurStrength = blurFrac
+                    blurBar.tintColor = M3Blur.blendHeaderFill(
+                            surfaceColor, scrolledColor, t, blurred = true, frostedAlpha = frostedAlpha)
+                    blurBar.opaqueColor = M3Blur.blendHeaderFill(
+                            surfaceColor, scrolledColor, t, blurred = false, frostedAlpha = 255)
+                    blurBar.bottomDividerColor = if (blurOn) M3Blur.dividerColor(pal, blurFrac) else 0
+                    blurBar.bottomDividerPx = if (blurOn && blurFrac > 0.01f) hairline(view.context).toFloat() else 0f
+                    blurBar.invalidateBackdrop()
+                } else if (surfaceColor != scrolledColor) {
                     view.setBackgroundColor(
                             androidx.core.graphics.ColorUtils.blendARGB(surfaceColor, scrolledColor, t))
                 }
@@ -167,7 +185,11 @@ class M3Ui {
 
             fun onScroll(scrollY: Int) {
                 val span = (baseExpandedPx - baseCollapsedPx).coerceAtLeast(1)
-                apply((scrollY.toFloat() / span).coerceIn(0f, 1f))
+                val t = (scrollY.toFloat() / span).coerceIn(0f, 1f)
+                apply(t)
+                if (blurBar != null && t > 0.04f && blurBar.blurEnabled) {
+                    blurBar.invalidateBackdrop()
+                }
             }
         }
 
@@ -234,8 +256,12 @@ class M3Ui {
             val baseCollapsed = dp(act, HEADER_COLLAPSED_DP)
             val scrolledBg = if (pal.amoledOn) pal.card else pal.surfaceContainerHigh
 
-            val bar = android.widget.FrameLayout(act)
-            bar.setBackgroundColor(pal.surface)
+            val bar = BackdropBlurFrameLayout(act)
+            bar.blurRadiusDp = M3Blur.TOP_BAR_BLUR_DP
+            bar.fallbackSurfaceColor = pal.surface
+            bar.opaqueColor = pal.surface
+            bar.tintColor = pal.surface
+            bar.blurStrength = 0f
             bar.setPadding(0, sbh, 0, 0)
 
             // 展开态大标题：底部对齐、左 16dp（与内容左边缘一致）
@@ -277,13 +303,18 @@ class M3Ui {
             bar.addView(back, backLp)
 
             val header = CollapseHeader(bar, big, mini, baseExpanded, baseCollapsed,
-                    initialTopInsetPx = sbh, surfaceColor = pal.surface, scrolledColor = scrolledBg)
+                    initialTopInsetPx = sbh, surfaceColor = pal.surface, scrolledColor = scrolledBg,
+                    pal = pal, blurBar = bar)
 
             val sv = android.widget.ScrollView(act)
             sv.id = R.id.m3_page_scroll
             sv.setBackgroundColor(pal.surface)
             sv.setPadding(0, header.expandedHeightPx, 0, 0)
             sv.clipToPadding = false
+            bar.attachBackdrop(sv)
+            sv.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (sv.scrollY > 0) bar.invalidateBackdrop()
+            }
 
             val container = android.widget.FrameLayout(act)
             container.setBackgroundColor(pal.surface)
@@ -334,6 +365,12 @@ class M3Ui {
             sv.setBackgroundColor(pal.surface)
             sv.setPadding(0, header.expandedHeightPx, 0, extraBottomPx)
             sv.clipToPadding = false
+            (header.view as? BackdropBlurFrameLayout)?.let { bar ->
+                bar.attachBackdrop(sv)
+                sv.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                    if (sv.scrollY > 0) bar.invalidateBackdrop()
+                }
+            }
 
             val container = android.widget.FrameLayout(act)
             container.setBackgroundColor(pal.surface)
@@ -366,8 +403,12 @@ class M3Ui {
         @JvmOverloads
         fun collapsingHeader(act: Activity, pal: ThemeUtil.Palette, title: String,
                              heightPx: Int, topInsetPx: Int = 0): CollapseHeader {
-            val bar = android.widget.FrameLayout(act)
-            bar.setBackgroundColor(pal.surface)
+            val bar = BackdropBlurFrameLayout(act)
+            bar.blurRadiusDp = M3Blur.TOP_BAR_BLUR_DP
+            bar.fallbackSurfaceColor = pal.surface
+            bar.opaqueColor = pal.surface
+            bar.tintColor = pal.surface
+            bar.blurStrength = 0f
             bar.setPadding(0, topInsetPx, 0, 0)
             // 抽屉模式左 68dp（给 48dp 菜单键让位）；悬浮导航栏模式没有菜单键，标题左对齐 16dp
             val floatingNav = act.getSharedPreferences("cfg", 0).getInt("nav_mode", 1) == 1
@@ -411,7 +452,9 @@ class M3Ui {
                     dp(act, 16), padL,
                     initialTopInsetPx = topInsetPx,
                     surfaceColor = pal.surface,
-                    scrolledColor = scrolledBg)
+                    scrolledColor = scrolledBg,
+                    pal = pal,
+                    blurBar = bar)
         }
 
         @JvmStatic
@@ -655,6 +698,7 @@ class M3Ui {
                     android.widget.FrameLayout.LayoutParams.WRAP_CONTENT))
             dlg.setContentView(root)
             win?.setLayout((c.resources.displayMetrics.widthPixels * 0.84).toInt(), -2)
+            M3Blur.applyDialogBlur(dlg, card, ThemeUtil.Palette(c), cardColor)
             return Pair(dlg, body)
         }
 
@@ -1037,18 +1081,29 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
             val menuColor = if (pal.amoledOn) pal.card else pal.surfaceContainerLow
             val selBg = pal.tertiaryContainer
             val selFg = pal.onTertiaryContainer
+            val blurOn = M3Blur.isEnabled(c)
+            val contrast = ThemeUtil.contrastLevel(c)
+            val menuContainer = BackdropBlurFrameLayout(c)
+            menuContainer.setCornerRadiusPx(dp(c, 16).toFloat())
+            menuContainer.blurEnabled = blurOn
+            menuContainer.blurRadiusDp = M3Blur.MENU_BLUR_DP
+            menuContainer.fallbackSurfaceColor = pal.surface
+            menuContainer.opaqueColor = menuColor
+            menuContainer.tintColor = M3Blur.resolveTintColor(
+                    menuColor, M3Blur.SurfaceRole.MENU, pal.dark, pal.amoledOn, contrast, blurred = true)
+            menuContainer.strokeColor = if (blurOn) M3Blur.borderColor(pal, true) else if (pal.amoledOn) pal.cardStroke else 0
+            menuContainer.strokeWidthPx = if (blurOn || pal.amoledOn) hairline(c).toFloat() else 0f
+            menuContainer.elevation = dp(c, 3).toFloat()
+            anchor.rootView?.let { menuContainer.attachBackdrop(it) }
+
             val menu = LinearLayout(c)
             menu.orientation = LinearLayout.VERTICAL
             menu.setPadding(dp(c, 4), dp(c, 2), dp(c, 4), dp(c, 2))
-            val bg = GradientDrawable()
-            bg.cornerRadius = dp(c, 16).toFloat()
-            bg.setColor(menuColor)
-            if (pal.amoledOn) bg.setStroke(hairline(c), pal.cardStroke)
-            menu.background = bg
-            menu.elevation = dp(c, 3).toFloat()
-            menu.clipToOutline = true
-            val pop = android.widget.PopupWindow(menu,
+            menuContainer.addView(menu, android.widget.FrameLayout.LayoutParams(-1, -2))
+
+            val pop = android.widget.PopupWindow(menuContainer,
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, true)
+            pop.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
             pop.isOutsideTouchable = true
             pop.elevation = dp(c, 3).toFloat()
             for (i in items.indices) {
@@ -1084,7 +1139,7 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
                 item.addView(tv, LinearLayout.LayoutParams(-2, -2))
                 item.setOnClickListener {
                     // M3 退场：缩回 0.9 + 淡出，120ms 后再真正 dismiss
-                    menu.animate().alpha(0f).scaleX(0.9f).scaleY(0.9f)
+                    menuContainer.animate().alpha(0f).scaleX(0.9f).scaleY(0.9f)
                             .setDuration(Motion.SHORT3)
                             .setInterpolator(Motion.exit())
                             .withEndAction {
@@ -1098,12 +1153,12 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
                 menu.addView(item, ilp)
             }
             // 先量一次拿到菜单实际尺寸，再夹到屏幕内（贴边不裁切）
-            menu.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            menuContainer.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
             val dm = c.resources.displayMetrics
             // M3 规范：菜单最小宽度 112dp；两侧各留 16dp 边距封顶
-            val mw = Math.max(menu.measuredWidth, dp(c, 112))
+            val mw = Math.max(menuContainer.measuredWidth, dp(c, 112))
                     .coerceAtMost(dm.widthPixels - dp(c, 32))
-            val mh = menu.measuredHeight
+            val mh = menuContainer.measuredHeight
             val m = dp(c, 8)
             // 弹出方式保持原样：**从触摸点弹出**，只夹到屏幕内（贴边不裁切）。
             val px = x.coerceIn(m, (dm.widthPixels - mw - m).coerceAtLeast(m))
@@ -1111,16 +1166,22 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
             pop.width = mw
             pop.height = mh
 
+            anchor.rootView?.let { rv ->
+                val rootLoc = IntArray(2)
+                rv.getLocationOnScreen(rootLoc)
+                menuContainer.setManualOffset(px - rootLoc[0], py - rootLoc[1])
+            }
+
             // M3 入场：从触摸点所在的那个角长出来（fadeIn + scaleIn 0.8，emphasized decelerate）
-            menu.pivotX = (x - px).coerceIn(0, mw).toFloat()
-            menu.pivotY = (y - py).coerceIn(0, mh).toFloat()
-            menu.alpha = 0f
-            menu.scaleX = 0.8f
-            menu.scaleY = 0.8f
+            menuContainer.pivotX = (x - px).coerceIn(0, mw).toFloat()
+            menuContainer.pivotY = (y - py).coerceIn(0, mh).toFloat()
+            menuContainer.alpha = 0f
+            menuContainer.scaleX = 0.8f
+            menuContainer.scaleY = 0.8f
 
             pop.showAtLocation(anchor.rootView, Gravity.NO_GRAVITY, px, py)
 
-            menu.animate()
+            menuContainer.animate()
                     .alpha(1f).scaleX(1f).scaleY(1f)
                     .setDuration(Motion.SHORT3)
                     .setInterpolator(Motion.enter())

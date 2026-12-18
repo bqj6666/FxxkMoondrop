@@ -395,7 +395,7 @@ class OverviewFragment : Fragment() {
         root.addView(ancBtnRow, lp(false))
         ancBtnRow!!.visibility = View.VISIBLE // alpha2.7: 始终显示，未连接时按钮禁用
         val hintTv = TextView(requireContext())
-        hintTv.text = Lang.t("连接耳机后可切换降噪模式", "Connect earbuds to switch noise-control modes")
+        hintTv.text = Lang.t("连接耳机后可切换", "Connect earbuds to switch")
         hintTv.textSize = 12f
         hintTv.setTextColor(onVariant)
         hintTv.setPadding(dp(8), dp(6), dp(8), 0)
@@ -418,8 +418,7 @@ class OverviewFragment : Fragment() {
         eqBox.addView(M3Ui.groupCard(requireActivity(), pal0,
                 M3Ui.listRow(requireActivity(), pal0, R.drawable.ic_anc_on,
                         Lang.t("均衡器", "Equalizer"),
-                        Lang.t("读写耳机内置的 5 段参数均衡（SPP）",
-                                "Read and write the headset's 5-band parametric EQ"),
+                        Lang.t("5 段参数均衡", "5-band parametric EQ"),
                         M3Ui.chevron(requireContext(), pal0.onVariant)) {
                     startActivity(Intent(requireContext(), EqEditorActivity::class.java))
                 }), LinearLayout.LayoutParams(-1, -2))
@@ -710,8 +709,8 @@ class OverviewFragment : Fragment() {
 
         val guideSub = TextView(requireContext())
         guideSub.text = Lang.t(
-                "在系统蓝牙中连接水月雨耳机后，这里将自动显示电量、降噪与扩展控制。",
-                "Connect your Moondrop earbuds in system Bluetooth settings to see battery, noise control, and extra features here.")
+                "连接水月雨耳机后，这里会显示电量与控制项。",
+                "Connect your Moondrop earbuds to view battery and controls.")
         guideSub.textSize = 13f
         guideSub.setTextColor(pal0.onVariant)
         guideSub.gravity = Gravity.CENTER
@@ -979,7 +978,7 @@ class OverviewFragment : Fragment() {
         header.gravity = Gravity.CENTER_VERTICAL
 
         val title = TextView(ctx)
-        title.text = Lang.t("有设备被跳过检测", "Device(s) skipped")
+        title.text = Lang.t("已跳过部分设备", "Devices skipped")
         title.textSize = 14f
         title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         title.setTextColor(red)
@@ -999,10 +998,8 @@ class OverviewFragment : Fragment() {
 
         val desc = TextView(ctx)
         desc.text = Lang.t(
-            names.joinToString("、") + " 已被暂时跳过检测。"
-                    + "若其中有你的耳机，点下方「刷新状态」即可重新检测。",
-            names.joinToString(", ") + " were skipped."
-                    + " If one is your headset, tap Refresh below to re-check.")
+            names.joinToString("、") + " 暂未识别，点「刷新状态」可重试。",
+            names.joinToString(", ") + " skipped. Tap Refresh to retry.")
         desc.textSize = 13f
         desc.setTextColor(onVariantColor)
         desc.setPadding(0, dp(4), 0, 0)
@@ -1254,7 +1251,7 @@ class OverviewFragment : Fragment() {
                 fg = pal.onErrorContainer
                 iconRes = R.drawable.ic_block
                 headline = Lang.t("监听未运行", "Monitor not running")
-                subtitle = "${Lang.t("请在设置中开启后台监听", "Enable background monitor in Settings")}$verSuffix"
+                subtitle = "${Lang.t("后台监听已关闭", "Background monitor off")}$verSuffix"
             }
         }
 
@@ -1993,8 +1990,8 @@ class OverviewFragment : Fragment() {
                 .setTitle(if (targetEnabled) Lang.t("开启 $label", "Enable $label")
                         else Lang.t("关闭 $label", "Disable $label"))
                 .setMessage(Lang.t(
-                        "切换 $label 与非 $label 音频会重启耳机并自动重连。确认继续？",
-                        "Switching between $label and non-$label audio restarts and reconnects the earbuds. Continue?"))
+                        "切换 $label 会重启耳机并自动重连，是否继续？",
+                        "Switching $label restarts and reconnects the earbuds. Continue?"))
                 .setPositiveButton(Lang.t("确认", "Confirm")) { _, _ ->
                     if (isResumed && view != null) {
                         DeviceControlBridge.setCodecEnabled(codec, targetEnabled, generation)
@@ -2011,16 +2008,17 @@ class OverviewFragment : Fragment() {
             }
             if (view != null) refreshDcHighlight()
         }
+        M3Blur.applyAlertDialogBlur(dialog, ThemeUtil.Palette(ctx))
         dialog.show()
     }
 
     /** 3.3.0: M3 官方 MaterialAlertDialogBuilder（标题/正文/按钮交给官方组件）。 */
     private fun showSimpleDialog(t: String, m: String) {
-        MaterialAlertDialogBuilder(requireContext())
-                .setTitle(t)
-                .setMessage(m)
-                .setPositiveButton(Lang.t("知道了", "Got it"), null)
-                .show()
+        M3Blur.showAlertDialog(
+                MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(t)
+                        .setMessage(m)
+                        .setPositiveButton(Lang.t("知道了", "Got it"), null))
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()

@@ -222,8 +222,8 @@ class EqEditorActivity : BaseActivity() {
         hint.setTextColor(pal.onVariant)
         hint.setPadding(dp(20), dp(10), dp(20), dp(8))
         hint.text = Lang.t(
-                "读写耳机内的参数均衡（预增益 + 每段频点/增益/Q）。切换预设会覆盖当前调音，应用前先确认。",
-                "Edits the parametric EQ stored in the headset. Switching a preset replaces the current tuning.")
+                "调节耳机内置参数均衡；切换预设会覆盖当前曲线。",
+                "Edits the parametric EQ on the headset. Switching presets overwrites current bands.")
         body.addView(hint, LinearLayout.LayoutParams(-1, -2))
     }
 
@@ -411,7 +411,7 @@ class EqEditorActivity : BaseActivity() {
         tilQ.addView(etQ)
         box.addView(tilQ, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(8) })
 
-        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+        val builder = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
                 .setTitle(Lang.t("第 ", "Band ") + (i + 1) + Lang.t(" 段", ""))
                 .setView(box)
                 .setNegativeButton(Lang.t("取消", "Cancel"), null)
@@ -428,7 +428,7 @@ class EqEditorActivity : BaseActivity() {
                     } else b.q = nq
                     renderBand(i); paint(); refreshUndo()
                 }
-                .show()
+        M3Blur.showAlertDialog(builder, pal)
     }
 
     // ───────────────────────── 预设（0A 01 / 0A 02 / 0A 03） ─────────────────────────

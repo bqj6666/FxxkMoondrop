@@ -89,8 +89,13 @@ class MainActivity : BaseFragmentActivity() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(pal.surface)
+        mainRootRef = root
         val content = FrameLayout(this)
         content.id = containerId
+        contentViewRef = content
+        content.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            floatNavBlur?.invalidateBackdrop()
+        }
 
         // 菜单键覆盖层：抽屉入口必须所有 tab 都能点到。
         // 之前只加在概览页，切到设置/关于就找不到入口 —— 这是"唤不出来"的直接原因。
@@ -144,7 +149,12 @@ class MainActivity : BaseFragmentActivity() {
         drawerRef = drawer
         panelRef = drawerPanel
         drawer.addDrawerListener(object : androidx.drawerlayout.widget.DrawerLayout.SimpleDrawerListener() {
+            override fun onDrawerSlide(drawerView: View, slideOffset: Float) {
+                drawerBlurRef?.invalidateBackdrop()
+            }
+
             override fun onDrawerOpened(drawerView: View) {
+                drawerBlurRef?.invalidateBackdrop()
                 refreshStatusCard()
             }
         })
@@ -432,7 +442,7 @@ class MainActivity : BaseFragmentActivity() {
         title.setTextColor(pal.onSurface)
         body.addView(title, LinearLayout.LayoutParams(-1, -2))
         val hint = TextView(this)
-        hint.text = Lang.t("选择一张图片作为抽屉顶部的背景", "Pick an image for the drawer header")
+        hint.text = Lang.t("选择抽屉顶部背景图", "Choose drawer header image")
         hint.textSize = 13f
         hint.setTextColor(pal.onVariant)
         val hlp = LinearLayout.LayoutParams(-1, -2)
@@ -511,8 +521,12 @@ class MainActivity : BaseFragmentActivity() {
     // ── 导航方式：抽屉 / 悬浮导航栏 ──────────────────────────────
     // nav_mode = 0 抽屉（默认），1 悬浮胶囊导航栏；二选一在设置页「外观」里切换。
     private var contentHost: android.widget.FrameLayout? = null
+    private var contentViewRef: android.widget.FrameLayout? = null
+    private var mainRootRef: View? = null
     private var menuButton: View? = null
     private var floatNav: View? = null
+    private var floatNavBlur: BackdropBlurFrameLayout? = null
+    private var drawerBlurRef: BackdropBlurFrameLayout? = null
     private var floatNavRow: LinearLayout? = null
     private var floatNavCells: MutableList<NavCell>? = null
 
@@ -531,6 +545,7 @@ class MainActivity : BaseFragmentActivity() {
         floatNav?.let { contentHost?.removeView(it) }
         floatNav = null
         if (!floating) {
+            floatNavBlur = null
             M3Ui.pageScrollHook = null
             return
         }
@@ -558,6 +573,7 @@ class MainActivity : BaseFragmentActivity() {
         androidx.core.view.ViewCompat.requestApplyInsets(bar)
         navHidden = false
         bindScrollToNav()
+        floatNavBlur?.post { floatNavBlur?.pulseRefresh(500L) }
     }
 
     private class NavCell(val tab: Int, val cell: LinearLayout,
@@ -567,19 +583,31 @@ class MainActivity : BaseFragmentActivity() {
     private fun buildFloatingNav(pal: ThemeUtil.Palette): View {
         val d = resources.displayMetrics.density
         fun p2(v: Int) = (v * d).toInt()
+        val blurOn = M3Blur.isEnabled(this)
+        val contrast = ThemeUtil.contrastLevel(this)
+        val baseColor = if (pal.amoledOn) pal.card else pal.surfaceContainerHigh
+
+        val pill = BackdropBlurFrameLayout(this)
+        pill.setCornerRadiusPx(p2(32).toFloat())
+        pill.blurEnabled = blurOn
+        pill.blurRadiusDp = M3Blur.FLOATING_NAV_BLUR_DP
+        pill.fallbackSurfaceColor = pal.surface
+        pill.opaqueColor = baseColor
+        pill.tintColor = M3Blur.resolveTintColor(
+                baseColor, M3Blur.SurfaceRole.FLOATING_NAV, pal.dark, pal.amoledOn, contrast, blurred = true)
+        pill.strokeColor = M3Blur.borderColor(pal, blurOn)
+        pill.strokeWidthPx = M3Ui.hairline(this).toFloat()
+        pill.elevation = p2(6).toFloat()
+        contentViewRef?.let { pill.attachBackdrop(it) }
+
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = android.view.Gravity.CENTER
         row.setPadding(p2(8), p2(8), p2(8), p2(8))
-        val bg = android.graphics.drawable.GradientDrawable()
-        bg.cornerRadius = p2(32).toFloat()
-        bg.setColor(if (pal.amoledOn) pal.card else pal.surfaceContainerHigh)
-        bg.setStroke(M3Ui.hairline(this), pal.cardStroke)
-        row.background = bg
-        row.elevation = p2(6).toFloat()
-        row.outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+        pill.addView(row, FrameLayout.LayoutParams(-2, -2))
 
         val cells = ArrayList<NavCell>()
+        floatNavBlur = pill
         floatNavRow = row
         floatNavCells = cells
 
@@ -626,13 +654,14 @@ class MainActivity : BaseFragmentActivity() {
         addItem(3, R.drawable.ic_info, Lang.t("关于", "About"))
 
         paintFloatingSelection(pal)
-        return row
+        return pill
     }
 
     /** 选中态切换：整条底栏走 ChangeBounds + Fade，胶囊平滑展开、名字淡入。 */
     private fun animateFloatingSelection(pal: ThemeUtil.Palette) {
         val row = floatNavRow ?: return
-        android.transition.TransitionManager.beginDelayedTransition(row,
+        val host = floatNavBlur ?: row
+        android.transition.TransitionManager.beginDelayedTransition(host,
                 android.transition.TransitionSet().apply {
                     addTransition(android.transition.ChangeBounds())
                     addTransition(android.transition.Fade())
@@ -640,6 +669,7 @@ class MainActivity : BaseFragmentActivity() {
                     interpolator = Motion.enter()
                 })
         paintFloatingSelection(pal)
+        floatNavBlur?.pulseRefresh(Motion.MEDIUM1 + 100L)
     }
 
     /** 直接刷新选中态（无水波动画，用于首次构建）。 */
@@ -677,6 +707,7 @@ class MainActivity : BaseFragmentActivity() {
         // 用 M3Ui 的钩子接收滚动：自己 setOnScrollChangeListener 会顶掉大标题的收缩动画
         lastScrollY = -1
         M3Ui.pageScrollHook = { sv, sy ->
+            floatNavBlur?.invalidateBackdrop()
             navAutoShowHandler.removeCallbacks(navAutoShowRunnable)
             val canScrollDown = sv.canScrollVertically(1)
             val canScrollUp = sv.canScrollVertically(-1)
@@ -706,6 +737,7 @@ class MainActivity : BaseFragmentActivity() {
 
     private fun hideShowNav(show: Boolean) {
         val v = floatNav ?: return
+        floatNavBlur?.pulseRefresh(450L)
         val d = resources.displayMetrics.density
         val bottomM = (v.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.bottomMargin
                 ?: (24 * d).toInt()
@@ -825,6 +857,7 @@ class MainActivity : BaseFragmentActivity() {
             hideShowNav(true)
         }
         contentHost?.postDelayed({ bindScrollToNav() }, 350)
+        floatNavBlur?.pulseRefresh(550L)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -921,14 +954,24 @@ class MainActivity : BaseFragmentActivity() {
         fun px(v: Int) = (v * resources.displayMetrics.density).toInt()
 
         drawerRows.clear()
+        val blurOn = M3Blur.isEnabled(this)
+        val contrast = ThemeUtil.contrastLevel(this)
+        val cr = px(16).toFloat()
+        val drawerWrap = BackdropBlurFrameLayout(this)
+        drawerWrap.setCornerRadiiPx(floatArrayOf(0f, 0f, cr, cr, cr, cr, 0f, 0f))
+        drawerWrap.blurEnabled = blurOn
+        drawerWrap.blurRadiusDp = M3Blur.DRAWER_BLUR_DP
+        drawerWrap.fallbackSurfaceColor = pal.surface
+        drawerWrap.opaqueColor = pal.surface
+        drawerWrap.tintColor = M3Blur.resolveTintColor(
+                pal.surface, M3Blur.SurfaceRole.DRAWER, pal.dark, pal.amoledOn, contrast, blurred = true)
+        drawerWrap.rightDividerColor = if (blurOn) M3Blur.dividerColor(pal, 1f) else 0
+        drawerWrap.rightDividerPx = if (blurOn) M3Ui.hairline(this).toFloat() else 0f
+        mainRootRef?.let { drawerWrap.attachBackdrop(it) }
+        drawerBlurRef = drawerWrap
+
         val panel = LinearLayout(this)
         panel.orientation = LinearLayout.VERTICAL
-        // Expressive modal drawer：面板右缘 16dp 圆角（左缘贴屏幕边不加圆角）
-        val panelBg = android.graphics.drawable.GradientDrawable()
-        panelBg.setColor(pal.surface)
-        val cr = px(16).toFloat()
-        panelBg.cornerRadii = floatArrayOf(0f, 0f, cr, cr, cr, cr, 0f, 0f)
-        panel.background = panelBg
         // 显式让出系统栏与刘海屏：保留 frame-0 初值并在 attach 时由真实 WindowInsetsCompat 更新
         val sbhDrawer = resources.getIdentifier("status_bar_height", "dimen", "android")
                 .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
@@ -974,7 +1017,7 @@ class MainActivity : BaseFragmentActivity() {
         name.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         titleBox.addView(name, LinearLayout.LayoutParams(-2, -2))
         val sub = TextView(this)
-        sub.text = Lang.t("耳机控制助手", "Earbud control assistant")
+        sub.text = Lang.t("Moondrop 耳机助手", "Moondrop assistant")
         sub.textSize = 12f
         titleBox.addView(sub, LinearLayout.LayoutParams(-2, -2))
         header.addView(titleBox, android.widget.FrameLayout.LayoutParams(-1, -1,
@@ -1059,7 +1102,8 @@ class MainActivity : BaseFragmentActivity() {
 
         // 抽屉里只放「有新版」提示，具体设置项在设置页的更新栏
         refreshUpdateBadge()
-        return panel
+        drawerWrap.addView(panel, FrameLayout.LayoutParams(-1, -1))
+        return drawerWrap
     }
 
     /** 抽屉分组小标题：14sp、onSurfaceVariant、左内边距与行文字对齐。 */

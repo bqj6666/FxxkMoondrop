@@ -153,9 +153,9 @@ class PermissionActivity : BaseActivity() {
         if (missingReq == 0) {
             headTitle.text = Lang.t(this, "必要权限均已就绪", "Required permissions ready")
             headSub.text = if (missingOpt > 0)
-                Lang.tf("另有 %d 项可选权限未就绪，不影响使用", "%d optional item(s) pending, usage unaffected", missingOpt)
+                Lang.tf("%d 项可选权限未开启，不影响核心使用", "%d optional item(s) pending", missingOpt)
             else
-                Lang.t(this, "系统运行环境正常", "System environment OK")
+                Lang.t(this, "运行环境正常", "Environment ready")
             headIcon.setImageResource(R.drawable.ic_check)
             headIcon.imageTintList = ColorStateList.valueOf(pal.green)
         } else {

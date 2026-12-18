@@ -108,6 +108,10 @@ class ThemeSettingsActivity : BaseActivity() {
             sp().edit().putInt("nav_mode", if (mi == 0) 1 else 0).commit()
             // 只写偏好：主页在 onResume 检测到变化后自己重建，不把用户弹回去
         }
+        val blurRow = M3Ui.switchRow(this, pal,
+                Lang.t("高斯模糊", "Gaussian blur"),
+                "",
+                themeSwitch(M3Blur.PREF_KEY, true, Lang.t("高斯模糊", "Gaussian blur")))
         val scale = ThemeUtil.clampUiScale(sp().getFloat("ui_scale", 1f))
         // 标题行：左侧说明这是哪一项，右侧显示当前百分比（此前只有一句「当前 100%」，没有项名）
         val titleRow = LinearLayout(this)
@@ -142,7 +146,7 @@ class ThemeSettingsActivity : BaseActivity() {
         wrap.addView(slider, LinearLayout.LayoutParams(-1, -2).also {
             it.leftMargin = dp(12); it.rightMargin = dp(12); it.bottomMargin = dp(8)
         })
-        body.addView(M3Ui.groupCard(this, pal, navRow, wrap), LinearLayout.LayoutParams(-1, -2))
+        body.addView(M3Ui.groupCard(this, pal, navRow, blurRow, wrap), LinearLayout.LayoutParams(-1, -2))
 
 
     }

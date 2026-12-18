@@ -289,22 +289,18 @@ class OnboardingActivity : BaseActivity() {
         val card = LinearLayout(this)
         card.orientation = LinearLayout.VERTICAL
         card.setPadding(dp(18), dp(16), dp(18), dp(16))
-        card.addView(body(Lang.t(this,
-                "本应用为 Moondrop 系列蓝牙耳机提供系统级控制能力，将耳机状态接入 Android 系统界面。",
-                "A system-level console for Moondrop Bluetooth earbuds that brings headset state into the Android UI.")))
+        card.addView(this.body(Lang.t(this,
+                "在应用内、通知栏和系统蓝牙页直接查看电量并控制水月雨耳机。",
+                "View battery and control Moondrop earbuds from the app, notifications, and Bluetooth settings.")))
         card.addView(spacer(dp(12)))
-        card.addView(body(Lang.t(this,
-                "降噪档位、空间音频与头部跟踪、增益、指示灯与电量信息，可直接在系统蓝牙设备详情页、通知栏及 Google 快速配对弹窗中查看与调整，无需启动官方应用。",
-                "Noise-control levels, spatial audio with head tracking, gain, indicator light and battery can be viewed and adjusted from the system Bluetooth details page, the notification shade and the Google Fast Pair popup, without opening the official app.")))
-        card.addView(spacer(dp(12)))
-        card.addView(body(Lang.t(this,
-                "系统集成能力由 LSPosed 模块 FastPairHook 提供，需在 LSPosed 中启用该模块，并勾选「系统界面」与「Google Play 服务」作用域。模块未激活时，应用主体功能不受影响，仅系统集成项不可用。",
-                "System integration is provided by the LSPosed module FastPairHook, which must be enabled with the System UI and Google Play services scopes. While it is inactive the app itself keeps working; only the injected features are unavailable.")))
+        card.addView(this.body(Lang.t(this,
+                "弹窗与系统蓝牙集成需在 LSPosed 中启用 FastPairHook（作用域：系统界面、Google Play 服务）；未启用时应用本体仍可正常使用。",
+                "Popup and system integration require FastPairHook in LSPosed (System UI & Google Play services). The app still works standalone without it.")))
         body.addView(M3Ui.wrapInCard(this, pal, card), LinearLayout.LayoutParams(-1, -2))
 
-        return buildPage("FxxkMoondrop",
-                Lang.t(this, "Moondrop 蓝牙耳机助手 · 版本 V" + versionName(),
-                        "Moondrop earbud assistant · Version V" + versionName()),
+        return buildPage("MoonEar",
+                Lang.t(this, "Moondrop 蓝牙耳机助手 · V" + versionName(),
+                        "Moondrop earbud assistant · V" + versionName()),
                 R.mipmap.ic_launcher, body, appIcon = true)
     }
 
@@ -314,8 +310,8 @@ class OnboardingActivity : BaseActivity() {
         permBox = LinearLayout(this)
         permBox.orientation = LinearLayout.VERTICAL
         val page = buildPage(Lang.t(this, "权限申请", "Permissions"),
-                Lang.t(this, "点击缺失项可前往授权；必要项影响主体功能，可选项仅影响增强功能。",
-                        "Tap a missing item to authorize it. Required items affect core use; optional ones only affect extras."),
+                Lang.t(this, "点击未授权项可直接开启",
+                        "Tap any pending item to grant"),
                 R.drawable.ic_shield, permBox)
         permScroll = page as? ScrollView
         return page
@@ -351,8 +347,8 @@ class OnboardingActivity : BaseActivity() {
                 // 就绪时不在这里下结论：整体状态由末页「欢迎使用」统一呈现。
                 val missReq = PermissionChecker.countMissingRequired(items)
                 if (missReq > 0) {
-                    permBox.addView(hint(Lang.tf("尚有 %d 项必要权限未就绪，点击上方条目可前往授权。",
-                            "%d required item(s) pending — tap a row above to grant.", missReq)))
+                    permBox.addView(hint(Lang.tf("还有 %d 项必要权限未开启",
+                            "%d required item(s) pending", missReq)))
                 }
                 restorePageScroll(permScroll, keepY)
             }
@@ -453,10 +449,10 @@ class OnboardingActivity : BaseActivity() {
         val swAuto = m3Switch()
         swAuto.isChecked = KeepAlive.enabled(this)
         rows.add(M3Ui.listRow(this, pal, R.drawable.ic_sensors,
-                Lang.t(this, "后台监听（总开关）", "Background monitor (master)"),
+                Lang.t(this, "后台监听", "Background monitor"),
                 Lang.t(this,
-                        "开启后立即开始监听，启动与开机时自动恢复；连接耳机后直连 GAIA。",
-                        "Start monitoring immediately; resume on launch and boot; connect to GAIA when a headset is present."),
+                        "自动发现并连接耳机",
+                        "Auto-detect earbuds"),
                 swAuto, null))
         swAuto.setOnCheckedChangeListener { _, checked ->
             // 两个偏好键始终同步写入（与设置页一致）；关闭时真正停止服务并取消看门狗。
@@ -467,8 +463,8 @@ class OnboardingActivity : BaseActivity() {
         swBatt.isChecked = sp().getBoolean("feat_notif_battery", true)
         rows.add(M3Ui.listRow(this, pal, R.drawable.ic_battery_full,
                 Lang.t(this, "电量通知", "Battery notification"),
-                Lang.t(this, "常驻通知显示左右耳电量。",
-                        "Persistent notification with left and right battery levels."),
+                Lang.t(this, "常驻显示左右耳电量",
+                        "Ongoing L/R battery notification"),
                 swBatt, null))
         swBatt.setOnCheckedChangeListener { _, checked ->
             sp().edit().putBoolean("feat_notif_battery", checked).apply()
@@ -480,16 +476,16 @@ class OnboardingActivity : BaseActivity() {
         swBg.isChecked = sp().getBoolean("bg_hide", false)
         rows.add(M3Ui.listRow(this, pal, R.drawable.ic_visibility_off,
                 Lang.t(this, "后台隐藏", "Hide in background"),
-                Lang.t(this, "切到后台时隐藏主界面。",
-                        "Hide the main UI when the app goes to the background."),
+                Lang.t(this, "切到后台时隐藏任务卡片",
+                        "Hide from recents when leaving"),
                 swBg, null))
         swBg.setOnCheckedChangeListener { _, checked ->
             sp().edit().putBoolean("bg_hide", checked).apply()
         }
 
         return buildPage(Lang.t(this, "连接管理", "Connection"),
-                Lang.t(this, "控制应用的后台运行方式与通知行为。",
-                        "Controls how the app runs in the background and how it notifies you."),
+                Lang.t(this, "后台监听与通知选项",
+                        "Background and notification options"),
                 R.drawable.ic_sensors, M3Ui.groupCard(this, pal, *rows.toTypedArray()))
     }
 
@@ -501,8 +497,8 @@ class OnboardingActivity : BaseActivity() {
         val hookOff = !EnvProbe.hookUsable()
         if (hookOff) {
             wrap.addView(hint(Lang.t(this,
-                    "FastPairHook 模块当前未激活，以下功能不可用。请在 LSPosed 中启用该模块后重试。",
-                    "The FastPairHook module is inactive, so the features below are unavailable. Enable it in LSPosed and try again.")))
+                    "FastPairHook 未激活，以下系统集成项暂不可用。",
+                    "FastPairHook is inactive; system integrations are disabled.")))
             wrap.addView(spacer(dp(10)))
         }
 
@@ -512,8 +508,8 @@ class OnboardingActivity : BaseActivity() {
         swOfficial.isChecked = !hookOff && sp().getBoolean("feat_official_panel", true)
         rows.add(M3Ui.listRow(this, pal, R.drawable.ic_headphones,
                 Lang.t(this, "官方降噪面板", "Official noise-control panel"),
-                Lang.t(this, "把耳机状态接入 Google 官方降噪面板。",
-                        "Feed headset state into Google's official noise-control panel."),
+                Lang.t(this, "Google Fast Pair 降噪控制",
+                        "Google Fast Pair noise controls"),
                 swOfficial, null))
         if (!hookOff) swOfficial.setOnCheckedChangeListener { _, c ->
             sp().edit().putBoolean("feat_official_panel", c).apply()
@@ -523,8 +519,8 @@ class OnboardingActivity : BaseActivity() {
         swDetail.isChecked = !hookOff && sp().getBoolean("feat_detail_panel", true)
         rows.add(M3Ui.listRow(this, pal, R.drawable.ic_tune,
                 Lang.t(this, "蓝牙详情页面板", "Bluetooth details panel"),
-                Lang.t(this, "在系统蓝牙设备详情页注入降噪与功能控制卡片。",
-                        "Inject the control card into the system Bluetooth device details page."),
+                Lang.t(this, "系统蓝牙详情页控制卡片",
+                        "Controls in system Bluetooth settings"),
                 swDetail, null))
         if (!hookOff) swDetail.setOnCheckedChangeListener { _, c ->
             sp().edit().putBoolean("feat_detail_panel", c).apply()
@@ -533,9 +529,8 @@ class OnboardingActivity : BaseActivity() {
         val swNotifAnc = m3Switch()
         swNotifAnc.isChecked = sp().getBoolean("feat_notif_anc", true)
         rows.add(M3Ui.listRow(this, pal, R.drawable.ic_anc_on,
-                Lang.t(this, "通知内降噪控制", "Noise control in notification"),
-                Lang.t(this, "在通知栏提供降噪档位按钮。",
-                        "Noise-control buttons in the notification shade."),
+                Lang.t(this, "通知栏降噪控制", "Notification ANC controls"),
+                null,
                 swNotifAnc, null))
         swNotifAnc.setOnCheckedChangeListener { _, c ->
             sp().edit().putBoolean("feat_notif_anc", c).apply()
@@ -545,9 +540,8 @@ class OnboardingActivity : BaseActivity() {
         val swWind = m3Switch()
         swWind.isChecked = sp().getBoolean("show_wind", true)
         rows.add(M3Ui.listRow(this, pal, R.drawable.ic_air,
-                Lang.t(this, "抗风噪按钮", "Wind-noise button"),
-                Lang.t(this, "控制抗风档在各界面是否出现。",
-                        "Whether the wind-noise level appears in the app and system UI."),
+                Lang.t(this, "显示抗风噪按钮", "Wind-noise button"),
+                null,
                 swWind, null))
         swWind.setOnCheckedChangeListener { _, c -> sp().edit().putBoolean("show_wind", c).apply() }
 
@@ -563,8 +557,8 @@ class OnboardingActivity : BaseActivity() {
         }
 
         return buildPage(Lang.t(this, "系统集成", "System integration"),
-                Lang.t(this, "将耳机控制能力接入 Android 系统界面。",
-                        "Brings headset control into the Android system UI."),
+                Lang.t(this, "接入系统界面与弹窗",
+                        "System UI and popup options"),
                 R.drawable.ic_tune, wrap)
     }
 
@@ -586,9 +580,9 @@ class OnboardingActivity : BaseActivity() {
         val swNet = m3Switch()
         swNet.isChecked = UpdateChecker.isEnabled(this)
         rows.add(M3Ui.listRow(this, pal, R.drawable.ic_settings_ethernet,
-                Lang.t(this, "联网检查更新", "Check for updates online"),
-                Lang.t(this, "查询 GitHub 公开接口以获知新版本",
-                        "Query GitHub's public API for new versions"),
+                Lang.t(this, "检查更新", "Check for updates"),
+                Lang.t(this, "从 GitHub 获取新版本",
+                        "Check GitHub releases"),
                 swNet, null))
         wrap.addView(M3Ui.groupCard(this, pal, *rows.toTypedArray()))
 
@@ -596,8 +590,7 @@ class OnboardingActivity : BaseActivity() {
         val chIdx = if (UpdateChecker.channel(this) == UpdateChecker.Channel.PRERELEASE) 1 else 0
         val rowChannel = M3Ui.dropdownRow(this, pal,
                 Lang.t(this, "更新通道", "Update channel"),
-                Lang.t(this, "预发布为每次提交自动构建，可能含未验证改动",
-                        "Pre-release builds come from every commit and may contain unverified changes"),
+                null,
                 arrayOf(Lang.t(this, "正式版", "Stable"), Lang.t(this, "预发布", "Pre-release")),
                 chIdx) { mi ->
             UpdateChecker.setChannel(this,
@@ -619,11 +612,11 @@ class OnboardingActivity : BaseActivity() {
         wrap.addView(chanHolder, LinearLayout.LayoutParams(-1, -2))
         wrap.addView(spacer(dp(12)))
         wrap.addView(hint(Lang.t(this,
-                "应用只访问 GitHub 公开接口查询版本与更新说明，不发送设备信息，也不收集数据。",
-                "The app only queries GitHub's public API for version and release information. No device information is sent and nothing is collected.")))
+                "仅查询 GitHub 公开接口，不上传任何设备数据。",
+                "Queries GitHub's public API only; no device data is sent.")))
         return buildPage(Lang.t(this, "更新", "Updates"),
-                Lang.t(this, "联网查询新版本与更新通道。",
-                        "Online update checks and the update channel."),
+                Lang.t(this, "新版本检查与更新通道",
+                        "Update checks and release channel"),
                 R.drawable.ic_refresh, wrap)
     }
 
@@ -632,33 +625,28 @@ class OnboardingActivity : BaseActivity() {
     private fun pageHeadset(): View {
         val rows = arrayOf(
                 M3Ui.listRow(this, pal, R.drawable.ic_anc_on,
-                        Lang.t(this, "降噪档位", "Noise-control levels"),
-                        Lang.t(this, "降噪、关闭、透传、自适应与抗风等档位可在概览页、通知栏及系统界面之间切换。",
-                                "ANC, Off, Transparency, Adaptive and Wind can be switched from the overview page, the notification shade and the system UI."),
+                        Lang.t(this, "降噪控制", "Noise control"),
+                        Lang.t(this, "在应用、通知栏与系统界面间同步切换档位",
+                                "Switch modes across the app, notification, and system UI"),
                         null, null),
                 M3Ui.listRow(this, pal, R.drawable.ic_track_full,
-                        Lang.t(this, "空间音频与头部跟踪", "Spatial audio and head tracking"),
-                        Lang.t(this, "使用系统蓝牙设备详情页中的官方开关，勾选状态与耳机端保持同步。",
-                                "Uses the official switches on the system Bluetooth details page, kept in sync with the earbuds."),
+                        Lang.t(this, "空间音频", "Spatial audio"),
+                        Lang.t(this, "开关与头部追踪模式同步到耳机",
+                                "Toggle spatial audio and head tracking"),
                         null, null),
                 M3Ui.listRow(this, pal, R.drawable.ic_gain_2,
-                        Lang.t(this, "增益", "Gain"),
-                        Lang.t(this, "按档位调整耳机输出增益，改动立即下发至耳机。",
-                                "Adjusts the output gain by level; changes are sent to the earbuds immediately."),
-                        null, null),
-                M3Ui.listRow(this, pal, R.drawable.ic_led_on,
-                        Lang.t(this, "指示灯", "Indicator light"),
-                        Lang.t(this, "控制耳机指示灯的开与关。",
-                                "Turns the earbud indicator light on or off."),
+                        Lang.t(this, "增益与指示灯", "Gain & indicator"),
+                        Lang.t(this, "直接调节输出增益与耳机指示灯开关",
+                                "Adjust output gain and indicator light"),
                         null, null),
                 M3Ui.listRow(this, pal, R.drawable.ic_battery_full,
-                        Lang.t(this, "电量显示", "Battery"),
-                        Lang.t(this, "连接后显示左右耳电量，并在概览页集中呈现设备名称与地址。",
-                                "Shows left and right battery after connection, together with device name and address on the overview page."),
+                        Lang.t(this, "电量信息", "Battery"),
+                        Lang.t(this, "显示左右耳电量、设备地址与型号档案",
+                                "View L/R battery, address, and model profile"),
                         null, null))
         return buildPage(Lang.t(this, "耳机控制", "Headset control"),
-                Lang.t(this, "概览页提供耳机全部功能的集中控制。",
-                        "The overview page is the single place for every headset function."),
+                Lang.t(this, "概览页集中管理耳机功能",
+                        "Manage earbud controls on the overview page"),
                 R.drawable.ic_headphones, M3Ui.groupCard(this, pal, *rows))
     }
 
@@ -668,27 +656,27 @@ class OnboardingActivity : BaseActivity() {
         val rows = arrayOf(
                 M3Ui.listRow(this, pal, R.drawable.ic_tune,
                         Lang.t(this, "自定义映射", "Custom mapping"),
-                        Lang.t(this, "设置各档位发送的设备码与追踪模式显示名称。",
-                                "Set the device code each level sends and the tracking-mode display names."),
+                        Lang.t(this, "修改档位设备码与追踪模式名称",
+                                "Adjust level codes and tracking labels"),
                         null, null),
                 M3Ui.listRow(this, pal, R.drawable.ic_image,
-                        Lang.t(this, "弹窗图标", "Popup icon"),
-                        Lang.t(this, "替换 Google 快速配对弹窗中显示的耳机图标。",
-                                "Replace the earbud icon shown in the Google Fast Pair popup."),
+                        Lang.t("弹窗图标", "Popup icon"),
+                        Lang.t(this, "替换 Google Fast Pair 弹窗中的耳机图标",
+                                "Customize the earbud icon in Google Fast Pair"),
                         null, null),
                 M3Ui.listRow(this, pal, R.drawable.ic_shield,
                         Lang.t(this, "权限检测", "Permission check"),
-                        Lang.t(this, "检查蓝牙、通知、电池白名单、Root 与模块环境等各项状态。",
-                                "Checks Bluetooth, notifications, battery whitelist, root and module environment status."),
+                        Lang.t(this, "检查蓝牙、通知与模块运行状态",
+                                "Inspect Bluetooth, notification, and module status"),
                         null, null),
                 M3Ui.listRow(this, pal, R.drawable.ic_description,
-                        Lang.t(this, "日志抓取", "Log capture"),
-                        Lang.t(this, "收集设备信息与运行日志并导出压缩包。",
-                                "Collect device information and runtime logs into an archive."),
+                        Lang.t(this, "导出日志", "Export logs"),
+                        Lang.t(this, "打包诊断日志为 ZIP",
+                                "Save diagnostics as ZIP"),
                         null, null))
-        return buildPage(Lang.t(this, "适配与诊断", "Adaptation and diagnostics"),
-                Lang.t(this, "面向机型适配与问题排查的工具。",
-                        "Tools for device adaptation and troubleshooting."),
+        return buildPage(Lang.t(this, "适配与诊断", "Adaptation & tools"),
+                Lang.t(this, "适配与排查工具",
+                        "Adaptation and troubleshooting"),
                 R.drawable.ic_description, M3Ui.groupCard(this, pal, *rows))
     }
 
@@ -697,9 +685,9 @@ class OnboardingActivity : BaseActivity() {
     private fun pageWelcome(): View {
         welcomeBox = LinearLayout(this)
         welcomeBox.orientation = LinearLayout.VERTICAL
-        val page = buildPage(Lang.t(this, "欢迎使用", "Welcome"),
-                Lang.t(this, "以下为当前环境状态。",
-                        "That is the whole tour. Below is the current environment status — you are good to go."),
+        val page = buildPage(Lang.t(this, "准备就绪", "Ready"),
+                Lang.t(this, "当前环境状态",
+                        "Current status"),
                 R.drawable.ic_check, welcomeBox)
         welcomeScroll = page as? ScrollView
         return page
@@ -741,25 +729,22 @@ class OnboardingActivity : BaseActivity() {
                 val rows = arrayOf(
                         summaryRow(Lang.t(act, "必要权限", "Required permissions"), missReq == 0,
                                 if (missReq == 0)
-                                    Lang.tf("已全部就绪（%d 项）", "All %d granted", reqTotal)
+                                    Lang.tf("已就绪（%d 项）", "All %d granted", reqTotal)
                                 else
-                                    Lang.tf("尚有 %d 项未就绪，可在上一页处理",
-                                            "%d pending — handle them on the previous page", missReq)),
+                                    Lang.tf("%d 项未开启",
+                                            "%d pending", missReq)),
                         summaryRow(Lang.t(act, "可选权限", "Optional permissions"), missOpt == 0,
                                 if (missOpt == 0)
-                                    Lang.tf("已全部就绪（%d 项）", "All %d granted", optTotal)
+                                    Lang.tf("已就绪（%d 项）", "All %d granted", optTotal)
                                 else
-                                    Lang.tf("%d 项未就绪，仅影响后台留存与系统集成",
-                                            "%d pending — affects background retention and system integration only", missOpt)),
+                                    Lang.tf("%d 项未开启",
+                                            "%d pending", missOpt)),
                         summaryRow(Lang.t(act, "FastPairHook 模块", "FastPairHook module"), hookOk,
                                 if (hookOk)
-                                    Lang.t(act, "已激活，系统集成功能可用", "Active, system integration available")
+                                    Lang.t(act, "已激活", "Active")
                                 else
-                                    Lang.t(act, "未激活，系统集成功能不可用（可在 LSPosed 中启用）",
-                                            "Inactive, system integration unavailable (enable it in LSPosed)")),
-                        summaryRow(Lang.t(act, "使用引导", "Getting started"), true,
-                                Lang.t(act, "已完成，可在设置页最底部重新查看",
-                                        "Completed — replay it from the bottom of Settings")))
+                                    Lang.t(act, "未激活（可在 LSPosed 中启用）",
+                                            "Inactive (enable in LSPosed)")))
                 welcomeBox.addView(M3Ui.groupCard(act, pal, *rows))
                 restorePageScroll(welcomeScroll, keepY)
             }

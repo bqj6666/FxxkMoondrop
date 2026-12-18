@@ -35,15 +35,11 @@ class LogCollector {
         @JvmStatic
         fun privacyNotice(ctx: Context): String =
                 if (Lang.isZh(ctx))
-                    "日志将打包为 ZIP（含多分类日志），包含：设备型号与系统版本、应用与模块版本、" +
-                    "应用设置、Root/环境检测状态、蓝牙连接信息与系统日志等。\n\n" +
-                    "这些信息可能涉及设备隐私，仅供您本人调试与设备适配使用；" +
-                    "请勿上传至公开平台或分享给不可信的人。"
+                    "日志包包含设备型号、系统版本、应用设置、蓝牙信息及运行日志。\n\n" +
+                    "含设备隐私信息，请勿公开发布。"
                 else
-                    "Logs will be packaged as ZIP (multiple categories): device model & OS version, app & module version, " +
-                    "app settings, Root/env status, Bluetooth connection info, and system logs.\n\n" +
-                    "These may contain device privacy info, only for your own debugging & adaptation; " +
-                    "please do not upload publicly or share with untrusted people."
+                    "Includes device model, OS version, app settings, Bluetooth info, and runtime logs.\n\n" +
+                    "Contains device info — do not share publicly."
 
         private const val ZIP_PREFIX = "FxxkMoondrop_logs_"
 
@@ -100,7 +96,7 @@ class LogCollector {
                 }
 
                 // 6) 最终兜底：应用内部私有目录
-                return zipFile.absolutePath + Lang.t(ctx, "\n（Root 与公共下载均不可用，已存应用内部目录；分享前请自行导出）", "\n(Root & public download unavailable, saved to app internal dir; export manually before sharing)")
+                return zipFile.absolutePath + Lang.t(ctx, "\n（已存至应用内部目录）", "\n(Saved to app storage)")
             } catch (e: Exception) {
                 return Lang.t(ctx, "保存失败: ", "Save failed: ") + e
             }

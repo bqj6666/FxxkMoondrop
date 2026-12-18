@@ -63,10 +63,10 @@ class ThemeUtil {
             return value.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE)
         }
 
-        /** 用于 Activity onResume 检测任意主题项变更（模式/动态色/AMOLED/种子/规范/风格/对比度）。 */
+        /** 用于 Activity onResume 检测任意主题项变更（模式/动态色/AMOLED/种子/规范/风格/对比度/模糊）。 */
         @JvmStatic
         fun themeSignature(c: Context): String =
-                "${themeMode(c)}|${dynColor(c)}|${amoled(c)}|${seed(c)}|${ColorSpec.current(c).key}|${M3SchemeVariant.current(c).key}|${contrastLevel(c)}"
+                "${themeMode(c)}|${dynColor(c)}|${amoled(c)}|${seed(c)}|${ColorSpec.current(c).key}|${M3SchemeVariant.current(c).key}|${contrastLevel(c)}|${M3Blur.isEnabled(c)}"
 
         /** 种子颜色索引（动态色关闭时生效），默认 0=官方 LSPosed 粉 #f48fb1 */
         @JvmStatic

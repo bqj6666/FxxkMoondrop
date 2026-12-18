@@ -152,13 +152,13 @@ class SettingsFragment : Fragment() {
 
         // ── 检查权限 / 日志抓取 / 弹窗图标：官方分组卡片 ──
         val rowPerm = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_shield, Lang.t("检查权限", "Check permissions"),
-                Lang.t("蓝牙、通知、电池白名单与模块环境",
-                        "Bluetooth, notifications, battery allowlist and module environment"),
+                Lang.t("蓝牙、通知与模块状态",
+                        "Bluetooth, notifications, module"),
                 M3Ui.chevron(requireActivity(), pal.onVariant)) {
             requireActivity().startActivity(Intent(requireContext(), PermissionActivity::class.java))
         }
-        val rowLog = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_description, Lang.t("日志抓取（设备适配）", "Log capture (device adaptation)"),
-                Lang.t("收集设备信息与运行日志并导出 ZIP", "Collect device info and runtime logs into a ZIP"),
+        val rowLog = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_description, Lang.t("导出日志", "Export logs"),
+                Lang.t("打包诊断日志为 ZIP", "Save diagnostics as ZIP"),
                 M3Ui.chevron(requireActivity(), pal.onVariant)) { showLogDialog() }
         val iconState = TextView(requireContext())
         iconState.textSize = 14f
@@ -194,12 +194,7 @@ class SettingsFragment : Fragment() {
         // 自定义图标由 GMS 进程内的 Hook 读取（readIconBytes，经 PrefsProvider）：
         // 只要 LSPosed 模块激活就能用，不需要 App 有 root —— 仅模块未激活时置灰并说明。
         val iconRow = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_image, Lang.t("弹窗图标", "Popup icon"),
-                if (hookOff)
-                    Lang.t("需要 FastPairHook 模块",
-                            "Requires the FastPairHook module")
-                else
-                    Lang.t("Google 弹窗显示的耳机图标",
-                            "Earbud icon shown in the Google popup"),
+                if (hookOff) Lang.t("需启用 FastPairHook 模块", "Requires FastPairHook") else null,
                 iconSlot) {
             pickIcon()
         }
@@ -220,8 +215,8 @@ class SettingsFragment : Fragment() {
         //  默认全开，保持既有行为不变。
         if (hookOff) {
             box.addView(makeSubLabel(Lang.t(
-                "FastPairHook 模块未激活，以下集成项不可用",
-                "FastPairHook module inactive; the integrations below are unavailable")))
+                "FastPairHook 未激活，系统集成不可用",
+                "FastPairHook inactive; system integrations disabled")))
         }
         // ⛔ 3.3.1: 小米集成整块隐藏（用户决定 A2）。
         // 未在真机验证过，且在非小米设备上只显示一行置灰说明、白占一屏。
@@ -248,8 +243,8 @@ class SettingsFragment : Fragment() {
             }
             val rowXiaomi = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_tune,
                     Lang.t("HyperOS 设备集成", "HyperOS device integration"),
-                    Lang.t("接入系统设备中心卡片、焦点岛与高级耳机页",
-                            "Integrate with device-center cards, Focus Island and the advanced headset page"),
+                    Lang.t("接入设备中心、焦点岛与耳机页",
+                            "Device center, Focus Island and headset page"),
                     swXiaomi, null)
             if (isXiaomi) {
                 swXiaomi.setOnCheckedChangeListener { _, checked ->
@@ -274,8 +269,8 @@ class SettingsFragment : Fragment() {
         }
         val rowOfficial = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_headphones,
                 Lang.t("官方降噪面板", "Official noise-control panel"),
-                Lang.t("把耳机状态接入 Google 官方降噪面板",
-                        "Feed headset state into Google's official noise-control panel"),
+                Lang.t("Google Fast Pair 降噪控制",
+                        "Google Fast Pair noise controls"),
                 swOfficial, null)
         if (!hookOff) {
             swOfficial.setOnCheckedChangeListener { _, checked ->
@@ -292,8 +287,8 @@ class SettingsFragment : Fragment() {
         }
         val rowDetail = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_tune,
                 Lang.t("蓝牙详情页面板", "Bluetooth details panel"),
-                Lang.t("在系统蓝牙设备详情页注入降噪与功能控制卡片",
-                        "Inject the control card into the system Bluetooth device details page"),
+                Lang.t("系统蓝牙详情页控制卡片",
+                        "Controls in system Bluetooth settings"),
                 swDetail, null)
         if (!hookOff) {
             swDetail.setOnCheckedChangeListener { _, checked ->
@@ -306,11 +301,11 @@ class SettingsFragment : Fragment() {
         val rowPanelStyle = M3Ui.dropdownRow(requireActivity(), pal,
                 Lang.t("降噪面板样式", "Noise control panel style"),
                 null,
-                arrayOf(Lang.t("自绘降噪面板", "In-app panel"),
-                        Lang.t("系统官方面板", "Official panel")),
+                arrayOf(Lang.t("自绘面板", "In-app"),
+                        Lang.t("官方面板", "Official")),
                 if (styleSelfDraw) 0 else 1) { mi ->
             getSP().edit().putBoolean("feat_detail_anc_selfdraw", mi == 0).commit()
-            toast(Lang.t("重启蓝牙设置页后生效", "Takes effect after reopening Bluetooth settings"))
+            toast(Lang.t("重开蓝牙设置页生效", "Reopen Bluetooth settings to apply"))
         }
         box.addView(M3Ui.groupCard(requireActivity(), pal, rowOfficial, rowDetail, rowPanelStyle))
         box.addView(spacer(dp(14)))
@@ -330,7 +325,7 @@ class SettingsFragment : Fragment() {
         }
         val rowPopup = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_devices,
                 Lang.t("启用弹窗", "Show the popup"),
-                Lang.t("耳机连接时显示 Google Fast Pair 卡片", "Show the Google Fast Pair card on connect"),
+                Lang.t("连接时弹出 Fast Pair 卡片", "Show Fast Pair card on connect"),
                 swPopup, null)
         if (!hookOff) {
             swPopup.setOnCheckedChangeListener { _, checked ->
@@ -340,8 +335,8 @@ class SettingsFragment : Fragment() {
 
         // 弹出时机：两选下拉。原先是开关（等耳机就绪），而「关」这个状态要读完副标题
         // 才知道意思是「连上就弹」—— 下拉把两个选项都摆出来，一眼看清可选范围。
-        val timingLabels = arrayOf(Lang.t("等耳机就绪", "When the headset is ready"),
-                Lang.t("连接后立即", "Immediately on connect"))
+        val timingLabels = arrayOf(Lang.t("耳机就绪后", "When ready"),
+                Lang.t("连接后立即", "Immediately"))
         val timingIdx = if (PopupGate.waitGaia(requireContext())) 0 else 1
         val rowTiming = M3Ui.dropdownRow(requireActivity(), pal,
                 Lang.t("弹出时机", "Show when"),
@@ -422,8 +417,8 @@ class SettingsFragment : Fragment() {
         swNotifBatt.isChecked = getSP().getBoolean("feat_notif_battery", true)
         val rowNotifBatt = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_battery_full,
                 Lang.t("电量通知", "Battery notification"),
-                Lang.t("常驻通知显示左右耳电量",
-                        "Persistent notification with left and right battery levels"),
+                Lang.t("常驻显示左右耳电量",
+                        "Ongoing L/R battery notification"),
                 swNotifBatt, null)
         swNotifBatt.setOnCheckedChangeListener { _, checked ->
             getSP().edit().putBoolean("feat_notif_battery", checked).commit()
@@ -434,9 +429,8 @@ class SettingsFragment : Fragment() {
         val swNotifAnc = makeTintedSwitch()
         swNotifAnc.isChecked = getSP().getBoolean("feat_notif_anc", true)
         val rowNotifAnc = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_anc_on,
-                Lang.t("通知内降噪控制", "ANC control in notification"),
-                Lang.t("通知栏提供降噪档位按钮",
-                        "Noise-control buttons in the notification shade"),
+                Lang.t("通知栏降噪控制", "Notification ANC controls"),
+                null,
                 swNotifAnc, null)
         swNotifAnc.setOnCheckedChangeListener { _, checked ->
             getSP().edit().putBoolean("feat_notif_anc", checked).commit()
@@ -452,8 +446,8 @@ class SettingsFragment : Fragment() {
         val swBg = makeTintedSwitch()
         swBg.isChecked = getSP().getBoolean("bg_hide", false)
         val rowBg = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_visibility_off, Lang.t("后台隐藏", "Hide in background"),
-                Lang.t("切到后台时隐藏主界面",
-                        "Hide the main UI when the app goes to the background"), swBg, null)
+                Lang.t("切到后台时隐藏任务卡片",
+                        "Hide from recents when leaving"), swBg, null)
         swBg.setOnCheckedChangeListener { _, checked ->
             getSP().edit().putBoolean("bg_hide", checked).commit()
         }
@@ -463,45 +457,25 @@ class SettingsFragment : Fragment() {
         // 总开关状态 = enable && auto_service，两键始终同步写入
         swAuto.isChecked = KeepAlive.enabled(requireContext())
         val rowAuto = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_sensors, Lang.t("后台监听", "Background monitor"),
-                Lang.t("后台自动发现耳机", "Discover earbuds in the background"), swAuto, null)
+                Lang.t("自动发现并连接耳机", "Auto-detect earbuds"), swAuto, null)
         swAuto.setOnCheckedChangeListener { _, checked ->
             KeepAlive.setEnabled(requireContext(), checked)
         }
 
 
-                // ── 自定义映射（alpha2.52：降噪 / 增益 / 追踪标签 三块合并为一组，
-        //    小标题分级，避免三个同级 section 把设置页切得太碎）──
+        // ── 自定义映射（alpha2.52：降噪 / 增益 / 追踪标签 三块合并为一组）──
         box.addView(M3Ui.sectionTitle(requireActivity(), pal, Lang.t("自定义映射", "Custom Mapping")))
-        box.addView(makeSubLabel(Lang.t("降噪按钮", "Noise-control buttons")))
+        box.addView(makeSubLabel(Lang.t("降噪按钮", "Noise control"), bottomDp = 2))
         val ancProfileDevice = GaiaBleClient.getInstance().getConnectedDeviceName()
         val ancMapProfile = AncProfileLib.matchedProfileName(ancProfileDevice)
-        val ancMapState = mapStateLine("")
-
-        val ancMapHint = TextView(requireContext())
-        // alpha2.53: 文案对齐下拉交互（原来写的是「手动修改」的输入框说法）
-        ancMapHint.text = Lang.t("各档位对应的设备码（0-5）",
-                "Device code (0-5) for each level")
-        ancMapHint.textSize = 12f
-        ancMapHint.setTextColor(pal.onVariant)
-        ancMapHint.setPadding(dp(4), 0, dp(4), dp(6))
-        box.addView(ancMapHint, LinearLayout.LayoutParams(-1, -2))
-        ancMapState.text = customLabel(getSP().getInt("anc_map_custom", 0) == 1)
+        val ancMapState = mapStateLine(ancProfileStatus(getSP().getInt("anc_map_custom", 0) == 1, ancMapProfile))
         box.addView(ancMapState, LinearLayout.LayoutParams(-1, -2))
-        // 「当前型号档案」与「当前：…」同规格（12sp medium / primary），视觉上成对
-        box.addView(mapStateLine(Lang.t("当前型号档案：", "Active profile: ") + ancMapProfile +
-                Lang.t("（未改动的档位一律按档案发送）", " (untouched levels follow the profile)")),
-                LinearLayout.LayoutParams(-1, -2))
         val ancMapNames = AncProfileLib.modeNames(requireContext())
         val ancMapDefaults = GaiaBleClient.getInstance().getEffectiveAncMap()
         // 编辑任意一格时，把全部 4 格按「当前生效映射」一起落库。
         // 旧实现只写被编辑的那一格——未写过的格子会在读取时回退到名义默认映射
         // （GaiaBleClient.readAncMap 的老逻辑），于是在 GA2 上只要碰一个档位，
         // 透传/抗风就被悄悄换位（实测 anc_map_2=3 / anc_map_3=4 两格残留）。
-        // alpha2.53: 改成下拉选择（对齐官方）。原先每档一个裸输入框有三个问题：
-        //  · 可选范围只写在提示里，输入框本身看不出能填几
-        //  · 边打字边落库，把半截输入（想把 3 改成 12 的中间态 1）写进配置
-        //  · 越界输入被静默丢弃，界面显示与存储不一致
-        // 下拉把可选值收敛成固定集合，越界与中间态都不可能出现。
         val ancMapCur = ancMapDefaults.copyOf()
         val ancMapRows = ArrayList<View>()
         for (i in 0..3) {
@@ -514,30 +488,25 @@ class SettingsFragment : Fragment() {
             val opts = Array(6) { it.toString() }
             lateinit var row: LinearLayout
             row = M3Ui.dropdownRow(requireActivity(), pal, ancMapNames[i],
-                    Lang.t("发送的设备码（0-5）", "Device code sent (0-5)"),
+                    null,
                     opts, ancMapCur[i].coerceIn(0, 5)) { pick ->
                 ancMapCur[i] = pick
-                // 一次落库全部 4 档：只写被编辑的那一格会让未写过的格子
-                // 回退到名义默认映射，于是碰一下就把透传/抗风惄惄换位
                 val ed = getSP().edit()
                 for (j in 0..3) ed.putInt("anc_map_" + j, ancMapCur[j])
                 ed.putInt("anc_map_custom", 1).commit()
                 M3Ui.setDropdownValue(row, opts[pick])
-                ancMapState.text = customLabel(true)
+                ancMapState.text = ancProfileStatus(true, ancMapProfile)
             }
             ancMapRows.add(row)
         }
         box.addView(M3Ui.groupCard(requireActivity(), pal, *ancMapRows.toTypedArray()))
         box.addView(spacer(dp(10)))
 
-        // 控制哪一档会出现在界面上 —— 与上面的档位映射同属「档位的呈现与发送」，
-        // 原先挂在「功能」组末尾，前面紧跟「通知」小标题，会被读成通知的一部分
         val swWind = makeTintedSwitch()
         swWind.isChecked = getSP().getBoolean("show_wind", true)
         val rowWind = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_air,
-                Lang.t("显示抗风噪按钮", "Show the wind-noise button"),
-                Lang.t("控制抗风档的显隐",
-                        "Whether the wind-noise level is shown"),
+                Lang.t("显示抗风噪按钮", "Wind-noise button"),
+                null,
                 swWind, null)
         swWind.setOnCheckedChangeListener { _, checked ->
             getSP().edit().putBoolean("show_wind", checked).commit()
@@ -547,26 +516,19 @@ class SettingsFragment : Fragment() {
 
         // ── 增益映射（alpha2.37：用户自定义增益设备码，同 ANC 映射逻辑）──
         box.addView(makeSubLabel(Lang.t("增益按钮", "Gain buttons")))
-        val gainMapHint = TextView(requireContext())
-        gainMapHint.text = Lang.t("各档位对应的设备码（0-9）",
-                "Device code (0-9) for each level")
-        gainMapHint.textSize = 12f
-        gainMapHint.setTextColor(pal.onVariant)
-        gainMapHint.setPadding(dp(4), 0, dp(4), dp(6))
-        box.addView(gainMapHint, LinearLayout.LayoutParams(-1, -2))
         val gainLabels = DeviceControlBridge.gainLabels()
         val gainCount = DeviceControlBridge.gainCount()
         val gainDefaults = AncProfileLib.resolveDc(GaiaBleClient.getInstance().getConnectedDeviceName()).gainMap
-        // alpha2.53: 同 ANC 映射，改下拉。第 0 项是「隐藏该档位」（对应设备码 -1）。
+        // alpha2.53: 同 ANC 映射，改下拉。第 0 项是「隐藏」（对应设备码 -1）。
         val gainMapRows = ArrayList<View>()
         for (i in 0 until gainCount) {
-            val opts = Array(11) { if (it == 0) Lang.t("隐藏该档位", "Hide this level") else (it - 1).toString() }
+            val opts = Array(11) { if (it == 0) Lang.t("隐藏", "Hide") else (it - 1).toString() }
             val saved = getSP().getInt("gain_map_" + i, gainDefaults.getOrElse(i) { i })
             val cur = if (saved < 0) 0 else (saved + 1).coerceIn(0, 10)
             lateinit var row: LinearLayout
             row = M3Ui.dropdownRow(requireActivity(), pal,
                     gainLabels.getOrElse(i) { Lang.t("档位 ", "Level ") + i },
-                    Lang.t("发送的设备码（0-9），或隐藏", "Device code (0-9), or hide"),
+                    null,
                     opts, cur) { pick ->
                 getSP().edit().putInt("gain_map_" + i, if (pick == 0) -1 else pick - 1).commit()
                 DeviceControlBridge.refreshProfile(requireContext())
@@ -579,12 +541,6 @@ class SettingsFragment : Fragment() {
 
         // ── 空间音频追踪模式（alpha2.37：用户自定义标签）──
         box.addView(makeSubLabel(Lang.t("空间音频追踪标签", "Spatial audio tracking labels")))
-        val trackHint = TextView(requireContext())
-        trackHint.text = Lang.t("空间音频各追踪模式的显示名称", "Display names for the spatial-audio tracking modes")
-        trackHint.textSize = 12f
-        trackHint.setTextColor(pal.onVariant)
-        trackHint.setPadding(dp(4), 0, dp(4), dp(6))
-        box.addView(trackHint, LinearLayout.LayoutParams(-1, -2))
         // 档案默认标签是中文；英文界面下要就地翻译（自定义过的标签保持原样）
         val trackLabels = AncProfileLib.resolveDc(ancProfileDevice).trackingLabels
                 .map { AncProfileLib.localizeLabel(requireContext(), it) }
@@ -604,9 +560,8 @@ class SettingsFragment : Fragment() {
 
         // ── 重置自定义映射（alpha2.37）──
         val rowReset = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_restart_alt,
-                Lang.t("重置所有自定义映射", "Reset all custom mappings"),
-                Lang.t("恢复型号档案默认值",
-                        "Restore the profile defaults"),
+                Lang.t("重置自定义映射", "Reset custom mappings"),
+                null,
                 M3Ui.chevron(requireActivity(), pal.onVariant)) {
             view?.clearFocus()
             val editor = getSP().edit()
@@ -619,7 +574,7 @@ class SettingsFragment : Fragment() {
             for (i in trackLabels.indices) editor.remove("track_label_" + i)
             editor.commit()
             DeviceControlBridge.refreshProfile(requireContext())
-            android.widget.Toast.makeText(requireContext(), Lang.t("已重置所有自定义映射", "All custom mappings reset"), android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(requireContext(), Lang.t("已重置", "Mappings reset"), android.widget.Toast.LENGTH_SHORT).show()
             // 刷新当前页面
             scheduleRebuild(0L)
         }
@@ -629,31 +584,26 @@ class SettingsFragment : Fragment() {
         box.addView(M3Ui.sectionTitle(requireActivity(), pal, Lang.t("后台", "Background")))
         box.addView(M3Ui.groupCard(requireActivity(), pal, rowAuto, rowBg))
 
-        // ── 诊断与测试：权限检查 / 日志抓取 / 弹窗图标 / 模拟测试，
-        //    全是「排查与验证」用途，原来分散在「通用」与独立段，现在收拢一处 ──
+        // ── 诊断与测试 ──
         box.addView(M3Ui.sectionTitle(requireActivity(), pal, Lang.t("诊断", "Diagnostics")))
-        // 调试模式：控制两个「排查用」入口（服务探测 / EQ 通道）是否出现，本身就是诊断项，
-        // 所以放在「诊断」分组卡的第一行。默认关 —— 普通用户不需要看到能发私有协议命令的入口。
         val debugOn = getSP().getBoolean("debug_mode", false)
         val swDebug = makeThemeSwitch("debug_mode", false, Lang.t("调试模式", "Debug mode"))
-        // 用带多彩图标容器的行（与「检查权限」「日志抓取」同款），保持诊断区视觉一致
         val rowDebug = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_bug_report,
                 Lang.t("调试模式", "Debug mode"),
-                Lang.t("显示排查选项", "Show troubleshooting options"),
+                Lang.t("显示日志与协议工具", "Show logs and protocol tools"),
                 swDebug, null)
         // GATT 服务探测：判断型号是否提供 9ECA（均衡器）/GAIA 等私有服务
         val rowProbe = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_code,
-                Lang.t("服务探测（GATT）", "Service probe (GATT)"),
-                Lang.t("列出耳机的 GATT 服务",
-                        "List the earbud's GATT services"),
+                Lang.t("GATT 服务探测", "GATT service probe"),
+                null,
                 M3Ui.chevron(requireContext(), pal.onVariant)) {
             startActivity(Intent(requireContext(), ServiceProbeActivity::class.java))
         }
         // EQ 通道（经典蓝牙 SPP）：读/切预设、读/写曲线
         val rowEq = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_anc_on,
-                Lang.t("EQ 通道（SPP）", "EQ over SPP"),
-                Lang.t("预设切换与曲线读写",
-                        "Preset switching and curve editing"),
+                Lang.t("SPP EQ 调试", "EQ over SPP"),
+                Lang.t("预设与曲线读写",
+                        "Presets & curve R/W"),
                 M3Ui.chevron(requireContext(), pal.onVariant)) {
             startActivity(Intent(requireContext(), EqSppActivity::class.java))
         }
@@ -662,8 +612,8 @@ class SettingsFragment : Fragment() {
             // 调试日志：只在调试模式下出现，里面能直接看 AppLog 与相关 logcat
             val rowDebugLog = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_bug_report,
                     Lang.t("调试日志", "Debug log"),
-                    Lang.t("应用内日志与系统 logcat",
-                            "In-app log and system logcat"),
+                    Lang.t("应用日志与 logcat",
+                            "App log & logcat"),
                     M3Ui.chevron(requireContext(), pal.onVariant)) {
                 startActivity(Intent(requireContext(), DebugLogActivity::class.java))
             }
@@ -678,11 +628,10 @@ class SettingsFragment : Fragment() {
         simBox.orientation = LinearLayout.VERTICAL
         simBox.setPadding(dp(14), dp(12), dp(14), dp(12))
         // 手动连接：从已配对设备里挑一个，主动尝试建立 GAIA 连接
-        // （自动发现失败时的兜底：例如设备名不在档案里、或广播丢了）
         val rowManualConnect = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_bluetooth,
                 Lang.t("手动连接设备", "Connect a device manually"),
-                Lang.t("从已配对设备中选择并尝试连接",
-                        "Pick a bonded device and try to connect"),
+                Lang.t("从已配对设备中选择",
+                        "Pick from paired devices"),
                 M3Ui.chevron(requireContext(), pal.onVariant)) {
             startActivity(Intent(requireContext(), ManualConnectActivity::class.java))
         }
@@ -690,7 +639,7 @@ class SettingsFragment : Fragment() {
                 LinearLayout.LayoutParams(-1, -2))
         box.addView(spacer(dp(12)))
 
-        simConnBtn = makeM3Button(Lang.t("模拟连接耳机", "Simulate connecting the earbuds"), R.drawable.ic_bluetooth, pal.container, pal.onContainer) {
+        simConnBtn = makeM3Button(Lang.t("模拟连接耳机", "Simulate earbuds"), R.drawable.ic_bluetooth, pal.container, pal.onContainer) {
             // 模拟连接：GAIA 模拟态 + 左右耳模拟电量 + 默认降噪模式 + 弹窗（可重复点击）
             GaiaBleClient.setSimConnected(true)
             BatteryStore.setGaiaLevel(SIM_MAC, 1, 86)
@@ -703,17 +652,14 @@ class SettingsFragment : Fragment() {
             simRestoreHandler.postDelayed(simRestoreRunnable, 30000)
         }
         simBox.addView(simConnBtn, LinearLayout.LayoutParams(-1, -2))
-        // 模拟连接的一半效果在 GMS 弹窗上：模块未激活时那张卡片不会出现，
-        // 点下去只剩主界面静默切进模拟态 —— 与按钮名字给人的预期不符。
-        // 与「官方集成」那四项同待遇：确定不可用时置灰并写明原因。
         if (hookOff) {
             // simConnBtn 字段声明为可空（供旧版本兼容路径判空），这里用安全调用
             simConnBtn?.isEnabled = false
             simConnBtn?.alpha = 0.4f
             simBox.addView(spacer(dp(8)))
             val simHint = TextView(requireContext())
-            simHint.text = Lang.t("需要 FastPairHook 模块才能在 GMS 中显示卡片",
-                    "Requires the FastPairHook module to show the card in GMS")
+            simHint.text = Lang.t("需启用 FastPairHook 模块",
+                    "Requires FastPairHook")
             simHint.textSize = 12f
             simHint.setTextColor(pal.onVariant)
             simBox.addView(simHint, LinearLayout.LayoutParams(-1, -2))
@@ -722,39 +668,31 @@ class SettingsFragment : Fragment() {
         // alpha2.38: 模拟断开按钮已移除（不再有断开弹窗，30s 自动恢复即可）
         box.addView(M3Ui.wrapInCard(requireContext(), pal, simBox), LinearLayout.LayoutParams(-1, -2))
 
-        // ── 更新：联网检查更新（3.2.11）──
-        //    默认关闭，且开关关闭时不发起任何请求（见 UpdateChecker.check 的首行返回）。
+        // ── 更新：检查更新（3.2.11）──
         box.addView(M3Ui.sectionTitle(requireActivity(), pal, Lang.t("更新", "Updates")))
         val swNetUpdate = makeTintedSwitch()
         swNetUpdate.isChecked = UpdateChecker.isEnabled(requireContext())
         val rowNetUpdate = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_settings_ethernet,
-                Lang.t("联网检查更新", "Check for updates online"),
-                Lang.t("查询 GitHub 上的新版本",
-                        "Check GitHub for new versions"),
+                Lang.t("检查更新", "Check for updates"),
+                Lang.t("从 GitHub 获取新版本",
+                        "Check GitHub releases"),
                 swNetUpdate, null)
 
-        // 「更新通道」只在联网开启时存在。
-        // 不复用 scheduleRebuild：为了显一行而整页重建，页面会闪一下、焦点也丢，
-        // 代价明显大于收益 —— 改成本地淡入淡出（M3Ui.reveal，与「种子颜色」行同一组 token）。
         val chIdx = if (UpdateChecker.channel(requireContext()) == UpdateChecker.Channel.PRERELEASE) 1 else 0
         val rowChannel = M3Ui.dropdownRow(requireActivity(), pal,
                 Lang.t("更新通道", "Update channel"),
-                Lang.t("预发布可能包含未验证改动",
-                        "Pre-releases may contain unverified changes"),
+                null,
                 arrayOf(Lang.t("正式版", "Stable"), Lang.t("预发布", "Pre-release")),
                 chIdx) { mi ->
             UpdateChecker.setChannel(requireContext(),
                     if (mi == 1) UpdateChecker.Channel.PRERELEASE else UpdateChecker.Channel.STABLE)
         }
-        // 「联网检查更新」与「更新通道」是同一组（一张卡两行，中间 1dp 细缝），
-        // 之前各建一张卡、中间还垫了 12dp spacer，看着像两个互不相干的设置。
-        // 自动检查与频率：只在联网开启时出现（默认每天一次，仅打开应用时检查）
         val updSp = requireContext().getSharedPreferences("cfg", 0)
         val swAutoUpdate = makeTintedSwitch()
         swAutoUpdate.isChecked = updSp.getBoolean("update_auto", true)
         val rowAutoUpdate = M3Ui.listRow(requireActivity(), pal, R.drawable.ic_refresh,
-                Lang.t("自动检查更新", "Auto check"),
-                Lang.t("仅打开应用时检查，不常驻后台", "Only when the app opens"),
+                Lang.t("自动检查", "Auto check"),
+                Lang.t("启动时检查", "On app launch"),
                 swAutoUpdate, null)
 
         val days = updSp.getInt("update_interval_days", 1)
@@ -774,7 +712,7 @@ class SettingsFragment : Fragment() {
         val rowUpdateAvail = if (pending != null) {
             M3Ui.listRow(requireActivity(), pal, R.drawable.ic_refresh,
                     Lang.t("发现新版本 ", "New version ") + pending.second,
-                    Lang.t("点按查看并下载", "Tap to view and download"),
+                    Lang.t("点击下载", "Tap to download"),
                     M3Ui.chevron(requireContext(), pal.onVariant)) {
                 runCatching {
                     startActivity(Intent(Intent.ACTION_VIEW,
@@ -791,7 +729,7 @@ class SettingsFragment : Fragment() {
         updRows.add(rowFreq)
 
         val updCard = M3Ui.groupCard(requireActivity(), pal, *updRows.toTypedArray())
-        // 「联网检查更新」是这一组的总开关：关掉时其余各分段同步隐藏并重排圆角
+        // 「检查更新」是这一组的总开关：关掉时其余各分段同步隐藏并重排圆角
         val subRows = ArrayList<View>()
         if (rowUpdateAvail != null) subRows.add(rowUpdateAvail)
         subRows.add(rowChannel)
@@ -811,13 +749,11 @@ class SettingsFragment : Fragment() {
             applyUpdateVisibility(true)
         }
 
-        // ── 帮助：使用引导入口（3.1.0）—— 放在全页最底部，
-        //    想重看功能概览、权限申请与各项开关时不必卸载重装 ──
+        // ── 帮助：使用引导入口（3.1.0）──
         box.addView(M3Ui.sectionTitle(requireActivity(), pal, Lang.t("帮助", "Help")))
         val rowOnboard = makeNavRow(R.drawable.ic_info,
                 Lang.t("使用引导", "Getting started"),
-                Lang.t("重新查看功能概览与权限申请",
-                        "Replay the feature tour and permission requests")) {
+                "") {
             startActivity(Intent(requireContext(), OnboardingActivity::class.java))
         }
         box.addView(M3Ui.groupCard(requireActivity(), pal, rowOnboard))
@@ -893,8 +829,8 @@ class SettingsFragment : Fragment() {
         val appCtx = act.applicationContext
         // 即时反馈，避免点下去像没反应
         runModeNameTv?.text = Lang.t(appCtx, "检测中…", "Detecting…")
-        runModeDetailTv?.text = Lang.t(appCtx, "正在检测 FastPairHook 模块状态…",
-                "Detecting FastPairHook module…")
+        runModeDetailTv?.text = Lang.t(appCtx, "正在检测模块状态…",
+                "Checking module…")
         val before = EnvProbe.hookActiveCached()
         Thread {
             RootShell.retryNow()
@@ -929,32 +865,30 @@ class SettingsFragment : Fragment() {
     }
 
     // ── UI 辅助 ──
-    /** alpha2.53: 自定义映射的状态行（当前值 / 当前型号档案），统一规格：12sp medium + primary */
+    /** alpha2.53: 自定义映射的状态行（当前型号档案），统一规格：12sp medium + primary */
     private fun mapStateLine(text: String): TextView {
         val t = TextView(requireContext())
         t.text = text
         t.textSize = 12f
         t.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         t.setTextColor(pal.primary)
-        t.setPadding(dp(4), 0, dp(4), dp(6))
+        t.setPadding(dp(16), dp(2), dp(16), dp(8))
         return t
     }
 
-    /** alpha2.53: 自定义映射当前状态描述（对齐官方的「当前值就在行上」） */
-    private fun customLabel(custom: Boolean): String =
-            if (custom) Lang.t("当前：自定义映射生效", "Current: custom mapping active")
-            else Lang.t("当前：跟随型号档案", "Current: following device profile")
+    /** 自定义映射当前状态描述 */
+    private fun ancProfileStatus(custom: Boolean, profile: String): String =
+            if (custom) Lang.t("自定义 · 档案 $profile", "Custom · $profile")
+            else Lang.t("型号档案：$profile", "Profile: $profile")
 
     /** alpha2.52: 自定义映射分组内的小标题（比 sectionTitle 轻一级，用于同组内分块） */
-    private fun makeSubLabel(text: String): TextView {
+    private fun makeSubLabel(text: String, bottomDp: Int = 6): TextView {
         val t = TextView(requireContext())
         t.text = text
         t.textSize = 14f
         t.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         t.setTextColor(pal.onSurface)
-        // 3.3.1: 左边距 24dp，与 sectionTitle 及列表行内容**同一条基准线**
-        // （rikkax material-preference 的 listPreferredItemPaddingStart = 24dp）
-        t.setPadding(dp(16), dp(8), dp(16), dp(2))
+        t.setPadding(dp(16), dp(8), dp(16), dp(bottomDp))
         return t
     }
 
@@ -980,22 +914,23 @@ class SettingsFragment : Fragment() {
             val n = try { d.name } catch (_: Throwable) { null } ?: "?"
             n + "\n" + d.address
         }.toTypedArray()
-        MaterialAlertDialogBuilder(ctx)
-                .setTitle(Lang.t("选择要连接的设备", "Choose a device"))
-                .setItems(names) { _, which ->
-                    val d = bonded[which]
-                    val addr = try { d.address } catch (_: Throwable) { null } ?: return@setItems
-                    toast(Lang.t("正在尝试连接：", "Connecting: ") + addr)
-                    try {
-                        ctx.startService(Intent(ctx, HeadsetDetectService::class.java)
-                                .setAction(HeadsetDetectService.ACTION_MANUAL_CONTROL))
-                    } catch (_: Throwable) { }
-                    val ok = try { GaiaBleClient.getInstance().connect(ctx, addr) } catch (_: Throwable) { false }
-                    toast(if (ok) Lang.t("已发起连接", "Connection started")
-                    else Lang.t("连接发起失败（检查蓝牙权限/开关）", "Failed to start (check Bluetooth permission)"))
-                }
-                .setNegativeButton(Lang.t("取消", "Cancel"), null)
-                .show()
+        M3Blur.showAlertDialog(
+                MaterialAlertDialogBuilder(ctx)
+                        .setTitle(Lang.t("选择要连接的设备", "Choose a device"))
+                        .setItems(names) { _, which ->
+                            val d = bonded[which]
+                            val addr = try { d.address } catch (_: Throwable) { null } ?: return@setItems
+                            toast(Lang.t("正在尝试连接：", "Connecting: ") + addr)
+                            try {
+                                ctx.startService(Intent(ctx, HeadsetDetectService::class.java)
+                                        .setAction(HeadsetDetectService.ACTION_MANUAL_CONTROL))
+                            } catch (_: Throwable) { }
+                            val ok = try { GaiaBleClient.getInstance().connect(ctx, addr) } catch (_: Throwable) { false }
+                            toast(if (ok) Lang.t("已发起连接", "Connection started")
+                            else Lang.t("连接发起失败（检查蓝牙权限/开关）", "Failed to start (check Bluetooth permission)"))
+                        }
+                        .setNegativeButton(Lang.t("取消", "Cancel"), null),
+                pal)
     }
 
     private fun makeM3Button(text: String, iconRes: Int, bgColor: Int, textColor: Int,
@@ -1100,21 +1035,23 @@ class SettingsFragment : Fragment() {
      * ok 回调在主线程。
      */
     private fun showMaterialConfirm(t: String, m: String, okText: String, onOk: Runnable) {
-        MaterialAlertDialogBuilder(requireContext())
-                .setTitle(t)
-                .setMessage(m)
-                .setNegativeButton(Lang.t("取消", "Cancel"), null)
-                .setPositiveButton(okText) { _, _ -> onOk.run() }
-                .show()
+        M3Blur.showAlertDialog(
+                MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(t)
+                        .setMessage(m)
+                        .setNegativeButton(Lang.t("取消", "Cancel"), null)
+                        .setPositiveButton(okText) { _, _ -> onOk.run() },
+                pal)
     }
 
     /** 3.3.0: M3 官方 MaterialAlertDialogBuilder（同 showMaterialConfirm）。 */
     private fun showSimpleDialog(t: String, m: String) {
-        MaterialAlertDialogBuilder(requireContext())
-                .setTitle(t)
-                .setMessage(m)
-                .setPositiveButton(Lang.t("知道了", "Got it"), null)
-                .show()
+        M3Blur.showAlertDialog(
+                MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(t)
+                        .setMessage(m)
+                        .setPositiveButton(Lang.t("知道了", "Got it"), null),
+                pal)
     }
 
     // ── 弹窗图标（与 alpha1.34 行为一致）──
@@ -1147,27 +1084,26 @@ class SettingsFragment : Fragment() {
         try {
             iconPicker.launch("image/*")
         } catch (t: Throwable) {
-            toast("无法打开选择器：${t.message}")
+            toast(Lang.t("无法打开选择器：${t.message}", "Cannot open picker: ${t.message}"))
         }
     }
 
     private fun showLogDialog() {
-        showMaterialConfirm(Lang.t("日志抓取 · 隐私声明", "Log capture · Privacy notice"),
+        showMaterialConfirm(Lang.t("导出日志", "Export logs"),
                 LogCollector.privacyNotice(requireContext()),
-                Lang.t("同意并抓取", "Agree and capture")) {
-            toast(Lang.t("⏳ 正在收集日志…", "⏳ Collecting logs…"))
+                Lang.t("导出", "Export")) {
+            toast(Lang.t("正在收集日志…", "Collecting logs…"))
             val appContext = requireContext().applicationContext
             val owner = viewLifecycleOwner
             Thread {
                 try {
                     val path = LogCollector.collect(appContext)
                     postToView(owner) {
-                        showSimpleDialog(Lang.t("日志已保存", "Log saved"),
-                                Lang.t("已打包为 ZIP（含 6 条分类日志：系统/应用/蓝牙/环境/logcat/运行日志）。\n\n路径：\n", "Packaged as ZIP (6 log categories: system/app/bluetooth/env/logcat/run).\n\nPath:\n") + path +
-                                        Lang.t("\n\n您可自行将文件分享给开发者进行设备适配分析。", "\n\nYou can share it with the developer for device adaptation."))
+                        showSimpleDialog(Lang.t("日志已保存", "Logs saved"),
+                                Lang.t("保存路径：\n", "Saved to:\n") + path)
                     }
                 } catch (t: Exception) {
-                    postToView(owner) { toast(Lang.t("日志抓取失败: ", "Log capture failed: ") + t.message) }
+                    postToView(owner) { toast(Lang.t("导出失败：", "Export failed: ") + t.message) }
                 }
             }.start()
         }
@@ -1176,7 +1112,8 @@ class SettingsFragment : Fragment() {
     private fun resetCustomIcon() {
         // 3.0.5: 只删本应用内的图标文件（无需 Root）
         val ok = IconStore.clear(requireContext().applicationContext)
-        toast(if (ok) "已恢复默认图标（下次连接生效）" else "恢复失败")
+        toast(if (ok) Lang.t("已恢复默认图标（下次连接生效）", "Restored default icon (takes effect on reconnect)")
+        else Lang.t("恢复失败", "Restore failed"))
     }
 
     private fun postToView(owner: LifecycleOwner, action: () -> Unit) {
@@ -1195,11 +1132,12 @@ class SettingsFragment : Fragment() {
                 val png = IconStore.readPng(appContext, uri)
                 val ok = IconStore.save(appContext, png)
                 postToView(owner) {
-                    toast(if (ok) "弹窗图标已更新（下次连接生效）" else "写入图标失败")
+                    toast(if (ok) Lang.t("弹窗图标已更新（下次连接生效）", "Popup icon updated (takes effect on reconnect)")
+                    else Lang.t("写入图标失败", "Failed to save icon"))
                     if (ok) scheduleRebuild(250L)
                 }
             } catch (t: Throwable) {
-                postToView(owner) { toast("图标处理失败: ${t.message}") }
+                postToView(owner) { toast(Lang.t("图标处理失败：${t.message}", "Failed to process icon: ${t.message}")) }
             }
         }.start()
     }
