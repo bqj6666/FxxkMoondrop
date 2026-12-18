@@ -165,32 +165,36 @@ object RootShell {
     private fun run(bin: String, cmd: String, timeoutSec: Long): Pair<String, Int>? {
         var p: Process? = null
         return try {
-            p = Runtime.getRuntime().exec(arrayOf(bin, "-c", cmd))
+            p = ProcessBuilder(bin, "-c", cmd).redirectErrorStream(true).start()
+            runCatching { p.outputStream.close() }
             val sb = StringBuilder()
-            // stdout 与 stderr 都要读，否则缓冲区可能写满导致子进程阻塞
-            val out = Thread {
+            val reader = Thread {
                 try {
-                    BufferedReader(InputStreamReader(p!!.inputStream)).forEachLine { sb.append(it).append('\n') }
+                    BufferedReader(InputStreamReader(p.inputStream)).use { br ->
+                        br.forEachLine { sb.append(it).append('\n') }
+                    }
                 } catch (_: Throwable) { }
             }
-            val err = Thread {
-                try {
-                    BufferedReader(InputStreamReader(p!!.errorStream)).forEachLine { sb.append(it).append('\n') }
-                } catch (_: Throwable) { }
-            }
-            out.start(); err.start()
+            reader.start()
             val finished = p.waitFor(timeoutSec, TimeUnit.SECONDS)
-            out.join(500); err.join(500)
             if (!finished) {
-                try { p.destroy() } catch (_: Throwable) { }
+                try { p.destroyForcibly() } catch (_: Throwable) { }
+                try { p.inputStream.close() } catch (_: Throwable) { }
+                reader.join(500)
                 Log.w(TAG, "root 命令超时（" + bin + "）：" + cmd.take(60))
                 return null
             }
+            reader.join(500)
             Pair(sb.toString(), p.exitValue())
-        } catch (t: Throwable) {
-            // 该候选不存在（IOException）或无权限 —— 换下一个候选
-            try { p?.destroy() } catch (_: Throwable) { }
+        } catch (_: Throwable) {
             null
+        } finally {
+            p?.let { proc ->
+                try { proc.inputStream.close() } catch (_: Throwable) { }
+                try { proc.errorStream.close() } catch (_: Throwable) { }
+                try { proc.outputStream.close() } catch (_: Throwable) { }
+                try { if (proc.isAlive) proc.destroyForcibly() } catch (_: Throwable) { }
+            }
         }
     }
 }

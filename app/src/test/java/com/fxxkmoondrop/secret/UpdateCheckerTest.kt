@@ -233,4 +233,25 @@ class UpdateCheckerTest {
         assertEquals("a & b", UpdateChecker.decodeEntities("a &amp; b"))
     }
 
+    @Test
+    fun `downloadUrl 对特殊字符编码并保留常规版本 tag`() {
+        assertEquals(
+                "https://github.com/bqj6666/FxxkMoondrop/releases/download/330-3.2.10/app-release.apk",
+                UpdateChecker.downloadUrl("330-3.2.10"))
+        assertEquals(
+                "https://github.com/bqj6666/FxxkMoondrop/releases/download/ci-199/app-release.apk",
+                UpdateChecker.downloadUrl("ci-199"))
+        assertEquals(
+                "https://github.com/bqj6666/FxxkMoondrop/releases/download/v1.0%20rc%232/app-release.apk",
+                UpdateChecker.downloadUrl("v1.0 rc#2"))
+    }
+
+    @Test
+    fun `缓存有效期在设备重启时间归零后自动失效`() {
+        assertTrue(UpdateChecker.isCacheFresh(cachedAt = 1000L, now = 2000L, ttlMs = 5000L))
+        assertFalse(UpdateChecker.isCacheFresh(cachedAt = 10000L, now = 500L, ttlMs = 5000L))
+        assertFalse(UpdateChecker.isCacheFresh(cachedAt = 1000L, now = 7000L, ttlMs = 5000L))
+        assertFalse(UpdateChecker.isCacheFresh(cachedAt = 0L, now = 100L, ttlMs = 5000L))
+    }
+
 }

@@ -292,4 +292,39 @@ class GaiaCommandsTest {
         assertThrows(IllegalArgumentException::class.java) { GaiaCommands.codecGet(99) }
         assertThrows(IllegalArgumentException::class.java) { GaiaCommands.codecSet(99, true) }
     }
+
+    @Test
+    fun srcSetPeqAndSnHelpers_delegateFullPayloadsToBleSourceProtocol() {
+        assertArrayEquals(
+            BleSourceProtocol.cmdSetPeqPregain(3, -350),
+            GaiaCommands.srcSetPeqPregain(3, -350)
+        )
+        assertArrayEquals(
+            BleSourceProtocol.cmdSetPeqPoint(4, 2, 1200, -450, 4096, 1),
+            GaiaCommands.srcSetPeqPoint(4, 2, 1200, -450, 4096, 1)
+        )
+        assertArrayEquals(
+            BleSourceProtocol.cmdCommitPeq(5, 1, 300),
+            GaiaCommands.srcCommitPeq(5, 1, 300)
+        )
+        assertArrayEquals(
+            BleSourceProtocol.cmdSetMicGain(6, -500),
+            GaiaCommands.srcSetMicGain(6, -500)
+        )
+        assertArrayEquals(
+            BleSourceProtocol.cmdGetEarbudSnLeft(7, 10),
+            GaiaCommands.srcGetEarbudSnLeft(7, 10)
+        )
+        assertArrayEquals(
+            BleSourceProtocol.cmdGetEarbudSnRight(8, 10),
+            GaiaCommands.srcGetEarbudSnRight(8, 10)
+        )
+    }
+
+    @Test
+    fun isFeaturePairList_rejectsTruncatedBitmapEvenWithOddLength() {
+        val truncatedBitmap = byteArrayOf(0x00, 0x00, 0x01, 0x04, 0x00)
+        assertFalse(GaiaCommands.isFeaturePairList(truncatedBitmap))
+        assertTrue(GaiaCommands.isFeaturePayloadTruncated(truncatedBitmap))
+    }
 }

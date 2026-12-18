@@ -32,7 +32,7 @@ object DcIcons {
             }
             else -> if (mode == 0) R.drawable.ic_led_on else R.drawable.ic_led_off
         }
-        val d = M3Ui.moduleDrawable(context, res) ?: return null
+        val d = M3Ui.moduleDrawable(context, res)?.mutate() ?: return null
         d.setBounds(0, 0, px, px)
         d.setTint(color)
         return d

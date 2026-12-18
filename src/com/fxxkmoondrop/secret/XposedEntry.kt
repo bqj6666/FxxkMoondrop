@@ -58,8 +58,9 @@ class XposedEntry : XposedModule() {
         @JvmField
         var moondropCtx: Context? = null
 
-        /** alpha2.39: 设备详情页注入时缓存 Preference 实例 -> 设备名（IdentityHashMap，绑定阶段读取）。 */
-        private val deviceNameByPref = java.util.IdentityHashMap<Any, String>()
+        /** alpha2.39: 设备详情页注入时缓存 Preference 实例 -> 设备名（WeakHashMap，随 Preference GC 自动释放）。 */
+        private val deviceNameByPref =
+                java.util.Collections.synchronizedMap(java.util.WeakHashMap<Any, String>())
 
         /** 模式映射（用户实测 AncV2Plugin 枚举：1=关闭, 2=降噪, 4=透传）
          * App 按钮语义：0=关闭, 1=降噪, 2=透传, 3=抗风, 4=自适应, 5=直播
@@ -87,10 +88,11 @@ class XposedEntry : XposedModule() {
             java.util.Collections.synchronizedList(ArrayList<Pair<Context, BroadcastReceiver>>())
 
     private fun reg(ctx: Context, r: BroadcastReceiver, f: IntentFilter, flag: Int) {
+        val appCtx = ctx.applicationContext ?: ctx
         // flag < 0 = 不带标志的旧式注册（API 33 以下），保持与原行为一致
-        if (flag >= 0) ctx.registerReceiver(r, f, flag)
-        else @Suppress("UnspecifiedRegisterReceiverFlag") ctx.registerReceiver(r, f)
-        regReceivers.add(ctx.applicationContext to r)
+        if (flag >= 0) appCtx.registerReceiver(r, f, flag)
+        else @Suppress("UnspecifiedRegisterReceiverFlag") appCtx.registerReceiver(r, f)
+        regReceivers.add(appCtx to r)
     }
 
     fun unregisterAllReceivers() {
@@ -140,7 +142,10 @@ class XposedEntry : XposedModule() {
         xlog("onHotReloading: cleanup receivers & allow")
         try { unregisterAllReceivers() } catch (th: Throwable) { xlog("hot reload unregister fail: " + th) }
         try { clearBtWatch() } catch (_: Throwable) { }
+        try { clearDetailWatch() } catch (_: Throwable) { }
         try { fastPairHook.unregisterAllReceivers() } catch (th: Throwable) { xlog("hot reload gms unregister fail: " + th) }
+        try { com.fxxkmoondrop.secret.hook.HearableControlHook.shutdownForHotReload() } catch (_: Throwable) { }
+        try { DexKitLocator.releaseBridge() } catch (_: Throwable) { }
         return true
     }
 
@@ -345,6 +350,10 @@ class XposedEntry : XposedModule() {
                         if (chain.thisObject === lastDetailFragment) {
                             lastDetailFragment = null
                             clearDetailWatch()
+                            officialSpatialController = null
+                            lastSpatialDevice = null
+                            officialTakeoverAddr = null
+                            settingsCtx = null
                         }
                     } catch (th: Throwable) { Log.d(TAG, "detail watch cleanup failed: $th") }
                     null
@@ -370,18 +379,24 @@ class XposedEntry : XposedModule() {
                     "com.android.settings.bluetooth.BluetoothDetailsSpatialAudioController", true, cl)
             val m = cls.getDeclaredMethod("isAvailable")
             hook(m).intercept { chain ->
-                val cached = HookHelper.getObjectField(chain.thisObject, "mCachedDevice")
-                if (!AncProfileLib.isMoondrop(HookHelper.callMethod(cached, "getName") as? String)) {
-                    // 不是我们的耳机（含系统原生就支持空间音频的他牌耳机）：一切交还官方，
-                    // 否则会把人家本来能用的那两个开关一起弄没。
-                    officialSpatialController = null
-                    officialTakeoverAddr = null
-                    return@intercept chain.proceed()
+                val handled = try {
+                    val cached = HookHelper.getObjectField(chain.thisObject, "mCachedDevice")
+                    if (!AncProfileLib.isMoondrop(HookHelper.callMethod(cached, "getName") as? String)) {
+                        // 不是我们的耳机（含系统原生就支持空间音频的他牌耳机）：一切交还官方，
+                        // 否则会把人家本来能用的那两个开关一起弄没。
+                        officialSpatialController = null
+                        officialTakeoverAddr = null
+                        false
+                    } else {
+                        // 是我们的耳机：官方行是否登场由我们说了算（本机系统侧永远判定不可用）。
+                        officialSpatialController = chain.thisObject
+                        officialTakeoverAddr = HookHelper.callMethod(cached, "getAddress") as? String
+                        true
+                    }
+                } catch (_: Throwable) {
+                    false
                 }
-                // 是我们的耳机：官方行是否登场由我们说了算（本机系统侧永远判定不可用）。
-                officialSpatialController = chain.thisObject
-                officialTakeoverAddr = HookHelper.callMethod(cached, "getAddress") as? String
-                true
+                if (handled) true else chain.proceed()
             }
             xlog("official spatial rows: isAvailable hooked")
         } catch (th: Throwable) {
@@ -394,14 +409,16 @@ class XposedEntry : XposedModule() {
             // 可用性：官方的两道门禁都放开，官方那两行才会被创建并保留。
             val m1 = sc.getDeclaredMethod("isAvailableForDevice", devCls)
             hook(m1).intercept { chain ->
-                if (!oursSpatialDevice(chain.args[0])) return@intercept chain.proceed()
-                lastSpatialDevice = chain.args[0]
+                val ours = try { oursSpatialDevice(chain.args.getOrNull(0)) } catch (_: Throwable) { false }
+                if (!ours) return@intercept chain.proceed()
+                try { lastSpatialDevice = chain.args.getOrNull(0) } catch (_: Throwable) { }
                 chain.proceed()
                 true
             }
             val m2 = sc.getDeclaredMethod("hasHeadTracker", devCls)
             hook(m2).intercept { chain ->
-                if (!oursSpatialDevice(chain.args[0])) return@intercept chain.proceed()
+                val ours = try { oursSpatialDevice(chain.args.getOrNull(0)) } catch (_: Throwable) { false }
+                if (!ours) return@intercept chain.proceed()
                 chain.proceed()
                 true
             }
@@ -410,53 +427,75 @@ class XposedEntry : XposedModule() {
             val m3 = sc.getDeclaredMethod("getCompatibleAudioDevices")
             hook(m3).intercept { chain ->
                 // 无参方法只能认最近一次问过的设备；不是我们的耳机就交还官方那本账。
-                val dev = lastSpatialDevice ?: return@intercept chain.proceed()
-                if (!oursSpatialDevice(dev)) return@intercept chain.proceed()
-                val out = java.util.ArrayList<Any>()
-                if (spatialOnForOfficial()) out.add(dev)
-                out
+                val out: java.util.ArrayList<Any>? = try {
+                    val dev = lastSpatialDevice
+                    if (dev != null && oursSpatialDevice(dev)) {
+                        java.util.ArrayList<Any>().apply {
+                            if (spatialOnForOfficial()) add(dev)
+                        }
+                    } else {
+                        null
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+                out ?: chain.proceed()
             }
             // 点击：官方照旧调系统（本机这一步没有实际效果），我们同时把耳机端命令发出去：
             // 空间音频开 = 30°（头部追踪未开），关 = 关闭追踪。
             val m4 = sc.getDeclaredMethod("addCompatibleAudioDevice", devCls)
             hook(m4).intercept { chain ->
-                if (!oursSpatialDevice(chain.args[0])) return@intercept chain.proceed()
-                lastSpatialDevice = chain.args[0]
-                pushSpatialCommand(DeviceDetailsPanel.Command.SetSpatialEnabled(true))
-                // 打开空间音频就补一档（默认 30°）；用户手动关过追踪则不动，免得顶掉他的选择。
-                if (!userClosedTracking(settingsCtx)) {
-                    pushSpatialCommand(DeviceDetailsPanel.Command.SetTrackingMode(
-                            AncProfileLib.trackingModeFor(spatialOn = true, headTrackingOn = false)))
-                    lastDcState = lastDcState?.copy(spatialOn = true, spatialUiMode = 1)
-                } else {
-                    lastDcState = lastDcState?.copy(spatialOn = true)
-                }
+                try {
+                    val dev = chain.args.getOrNull(0)
+                    if (oursSpatialDevice(dev)) {
+                        lastSpatialDevice = dev
+                        pushSpatialCommand(DeviceDetailsPanel.Command.SetSpatialEnabled(true))
+                        // 打开空间音频就补一档（默认 30°）；用户手动关过追踪则不动，免得顶掉他的选择。
+                        if (!userClosedTracking(settingsCtx)) {
+                            pushSpatialCommand(DeviceDetailsPanel.Command.SetTrackingMode(
+                                    AncProfileLib.trackingModeFor(spatialOn = true, headTrackingOn = false)))
+                            lastDcState = lastDcState?.copy(spatialOn = true, spatialUiMode = 1)
+                        } else {
+                            lastDcState = lastDcState?.copy(spatialOn = true)
+                        }
+                    }
+                } catch (_: Throwable) { }
                 chain.proceed()
             }
             val m5 = sc.getDeclaredMethod("removeCompatibleAudioDevice", devCls)
             hook(m5).intercept { chain ->
-                if (!oursSpatialDevice(chain.args[0])) return@intercept chain.proceed()
-                pushSpatialCommand(DeviceDetailsPanel.Command.SetSpatialEnabled(false))
-                pushSpatialCommand(DeviceDetailsPanel.Command.SetTrackingMode(
-                        AncProfileLib.trackingModeFor(spatialOn = false, headTrackingOn = false)))
-                lastDcState = lastDcState?.copy(spatialOn = false, spatialUiMode = 0)
+                try {
+                    if (oursSpatialDevice(chain.args.getOrNull(0))) {
+                        pushSpatialCommand(DeviceDetailsPanel.Command.SetSpatialEnabled(false))
+                        pushSpatialCommand(DeviceDetailsPanel.Command.SetTrackingMode(
+                                AncProfileLib.trackingModeFor(spatialOn = false, headTrackingOn = false)))
+                        lastDcState = lastDcState?.copy(spatialOn = false, spatialUiMode = 0)
+                    }
+                } catch (_: Throwable) { }
                 chain.proceed()
             }
             // 官方头部追踪（开/关）接到我们的三档：开 = 全方位，关 = 30°（空间音频仍开着）。
             val m6 = sc.getDeclaredMethod("isHeadTrackerEnabled", devCls)
             hook(m6).intercept { chain ->
-                if (!oursSpatialDevice(chain.args[0])) return@intercept chain.proceed()
-                trackingOnForOfficial()
+                val enabled: Boolean? = try {
+                    if (oursSpatialDevice(chain.args.getOrNull(0))) trackingOnForOfficial() else null
+                } catch (_: Throwable) {
+                    null
+                }
+                enabled ?: chain.proceed()
             }
             val m7 = sc.getDeclaredMethod("setHeadTrackerEnabled", java.lang.Boolean.TYPE, devCls)
             hook(m7).intercept { chain ->
-                if (!oursSpatialDevice(chain.args[1])) return@intercept chain.proceed()
-                val on = chain.args[0] as? Boolean ?: false
-                val spatialOn = spatialOnForOfficial()
-                pushSpatialCommand(DeviceDetailsPanel.Command.SetTrackingMode(
-                        AncProfileLib.trackingModeFor(spatialOn, on)))
-                lastDcState = lastDcState?.copy(
-                        spatialUiMode = AncProfileLib.trackingModeFor(spatialOn, on))
+                try {
+                    if (oursSpatialDevice(chain.args.getOrNull(1))) {
+                        val on = chain.args.getOrNull(0) as? Boolean ?: false
+                        val spatialOn = spatialOnForOfficial()
+                        pushSpatialCommand(DeviceDetailsPanel.Command.SetTrackingMode(
+                                AncProfileLib.trackingModeFor(spatialOn, on)))
+                        lastDcState = lastDcState?.copy(
+                                spatialUiMode = AncProfileLib.trackingModeFor(spatialOn, on))
+                    }
+                } catch (_: Throwable) { }
                 chain.proceed()
             }
             xlog("official spatial rows: Spatializer state/click hooked")
@@ -475,17 +514,21 @@ class XposedEntry : XposedModule() {
     private fun hookOfficialRowGating(cl: ClassLoader) {
         try {
             val pCls = Class.forName("androidx.preference.Preference", true, cl)
+            val getKeyM = runCatching { pCls.getMethod("getKey") }.getOrNull()
             for (name in arrayOf("isVisible", "isEnabled")) {
                 val m = pCls.getDeclaredMethod(name)
                 hook(m).intercept { chain ->
-                    val key = HookHelper.callMethod(chain.thisObject, "getKey") as? String
-                    if (officialTakeoverAddr != null &&
-                            (key == "spatial_audio" || key == "head_tracking")) {
-                        officialRowUsable(key)
-                    } else {
-                        // 别台设备（他牌耳机）的两行原样交还官方，我们不插手。
-                        chain.proceed()
-                    }
+                    if (officialTakeoverAddr == null) return@intercept chain.proceed()
+                    try {
+                        val key = (getKeyM?.invoke(chain.thisObject)
+                                ?: HookHelper.callMethod(chain.thisObject, "getKey")) as? String
+                        if (officialTakeoverAddr != null &&
+                                (key == "spatial_audio" || key == "head_tracking")) {
+                            return@intercept officialRowUsable(key)
+                        }
+                    } catch (_: Throwable) { }
+                    // 别台设备（他牌耳机）的两行原样交还官方，我们不插手。
+                    chain.proceed()
                 }
             }
             xlog("official spatial rows: gating hooked")
@@ -637,10 +680,12 @@ class XposedEntry : XposedModule() {
                         // 于是同一条面板会在别的位置再画一份（表现为重复行/大片空白）。
                         // 换绑到别的条目时把残留的面板摘掉，只保留本条目自己那一行。
                         try {
-                            iv0?.findViewWithTag<android.view.View>("fxxk_device_panel")?.let { iv0.removeView(it) }
-                            // 被我们藏起来的孩子恢复可见：紧接着官方自己的绑定会重设各自该有的可见性。
-                            if (iv0 != null) for (ci in 0 until iv0.childCount) {
-                                iv0.getChildAt(ci).visibility = android.view.View.VISIBLE
+                            iv0?.findViewWithTag<android.view.View>("fxxk_device_panel")?.let { panel ->
+                                iv0.removeView(panel)
+                                // 被我们藏起来的孩子恢复可见：紧接着官方自己的绑定会重设各自该有的可见性。
+                                for (ci in 0 until iv0.childCount) {
+                                    iv0.getChildAt(ci).visibility = android.view.View.VISIBLE
+                                }
                             }
                         } catch (th: Throwable) { Log.d(TAG, "strip stale panel failed: $th") }
                         chain.proceed()
@@ -740,9 +785,9 @@ class XposedEntry : XposedModule() {
                             val cd = HookHelper.getObjectField(thisObj, "cachedDevice")
                             cd?.let { HookHelper.callMethod(it, "getName") as? String }
                         }
-                    deviceNameByPref[pref] = deviceName ?: ""
                     // alpha2.39: 只在 Moondrop 设备显示面板，其他蓝牙设备不注入
                     if (!AncProfileLib.isMoondrop(deviceName)) return@intercept HookGuard.nullSafe(chain)
+                    deviceNameByPref[pref] = deviceName ?: ""
                     val zh = langZh(context)
                     HookHelper.callMethod(pref, "setTitle", if (zh) "Moondrop 耳机控制" else "Moondrop Headset Control")
                     HookHelper.callMethod(pref, "setSummary", if (zh) "降噪 / 空间音频 / 增益 / 指示灯" else "ANC / spatial / gain / LED")
@@ -790,11 +835,16 @@ class XposedEntry : XposedModule() {
                 val clickM = spCls.declaredMethods.firstOrNull { it.name == "onPreferenceClick" }
                 if (clickM != null) {
                     hook(clickM).intercept { chain ->
-                        val key = HookHelper.callMethod(chain.args[0], "getKey") as? String
-                        // 他牌耳机（系统原生就支持空间音频的那些）的点击原样交还官方，
-                        // 否则会被我们下面那句当成「没就绪」直接吞掉，开关点了没反应。
-                        if (officialTakeoverAddr == null) return@intercept chain.proceed()
-                        if (!officialRowUsable(key)) return@intercept false
+                        val usable = try {
+                            // 他牌耳机（系统原生就支持空间音频的那些）的点击原样交还官方，
+                            // 否则会被我们下面那句当成「没就绪」直接吞掉，开关点了没反应。
+                            if (officialTakeoverAddr == null) return@intercept chain.proceed()
+                            val key = HookHelper.callMethod(chain.args.getOrNull(0), "getKey") as? String
+                            officialRowUsable(key)
+                        } catch (_: Throwable) {
+                            true
+                        }
+                        if (!usable) return@intercept false
                         val r = chain.proceed()
                         try {
                             val frag = lastDetailFragment
@@ -842,7 +892,7 @@ class XposedEntry : XposedModule() {
         // 这里用设备自带元数据里的切片地址挂上官方控制器，挂得上才有内容、才放它出来。
         val ctx = HookHelper.callMethod(thisObj, "getContext") as? Context
         if (ctx != null) {
-            settingsCtx = ctx
+            settingsCtx = ctx.applicationContext ?: ctx
             fetchDcState(ctx, detailDeviceName(thisObj))
             refreshOfficialRows()
         }
@@ -1038,14 +1088,15 @@ class XposedEntry : XposedModule() {
                 addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED)
                 addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED)
             }
+            val appCtx = ctx.applicationContext ?: ctx
             if (android.os.Build.VERSION.SDK_INT >= 33) {
-                ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                appCtx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
-                ctx.registerReceiver(receiver, filter)
+                appCtx.registerReceiver(receiver, filter)
             }
             lastBtReceiver = receiver
-            lastBtReceiverCtx = ctx.applicationContext
+            lastBtReceiverCtx = appCtx
         } catch (th: Throwable) { Log.e(TAG, "watchDetailState failed", th) }
     }
 
@@ -1386,11 +1437,13 @@ class XposedEntry : XposedModule() {
             val devCls = Class.forName("android.bluetooth.BluetoothDevice", true, cl)
             val m = implCls.getDeclaredMethod("getInvisibleProfilePreferenceKeys", Context::class.java, devCls)
             hook(m).intercept { chain ->
-                val dev = chain.args.getOrNull(1)
-                val name = HookHelper.callMethod(dev, "getName") as? String
-                if (AncProfileLib.isMoondrop(name)) {
-                    return@intercept HookGuard.safe(chain, java.util.Collections.emptySet<String>())
-                }
+                try {
+                    val dev = chain.args.getOrNull(1)
+                    val name = HookHelper.callMethod(dev, "getName") as? String
+                    if (AncProfileLib.isMoondrop(name)) {
+                        return@intercept HookGuard.safe(chain, java.util.Collections.emptySet<String>())
+                    }
+                } catch (_: Throwable) { }
                 chain.proceed()
             }
             xlog("hookDetailProfileVisibility: provider hooked")
@@ -1401,11 +1454,13 @@ class XposedEntry : XposedModule() {
             val ctrlCls = Class.forName("com.android.settings.bluetooth.BluetoothDetailsProfilesController", true, cl)
             val m = ctrlCls.getDeclaredMethod("setInvisibleProfiles", List::class.java)
             hook(m).intercept { chain ->
-                val name = HookHelper.callMethod(
-                        HookHelper.getObjectField(chain.thisObject, "mCachedDevice"), "getName") as? String
-                if (AncProfileLib.isMoondrop(name)) {
-                    return@intercept HookGuard.safe(chain, null)
-                }
+                try {
+                    val name = HookHelper.callMethod(
+                            HookHelper.getObjectField(chain.thisObject, "mCachedDevice"), "getName") as? String
+                    if (AncProfileLib.isMoondrop(name)) {
+                        return@intercept HookGuard.safe(chain, null)
+                    }
+                } catch (_: Throwable) { }
                 chain.proceed()
             }
             xlog("hookDetailProfileVisibility: profiles controller hooked")

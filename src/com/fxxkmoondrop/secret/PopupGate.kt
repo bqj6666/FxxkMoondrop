@@ -108,17 +108,20 @@ class PopupGate {
             pendingDelay = null
         }
 
+        @Synchronized
         private fun onPendingTimeout() {
-            synchronized(PopupGate::class.java) {
-                if (!pendingActive) return
-                pendingActive = false
-                val key = pendingName ?: pendingAddr
-                connectedShown.add(key)
-                val ctx = appContext
-                if (ctx != null) {
-                    showConnectedPopup(ctx, pendingName, pendingAddr)
-                    Log.i(TAG, "deferred connected popup (timeout) for $pendingName")
-                }
+            if (!pendingActive) return
+            pendingActive = false
+            val n = pendingName
+            val a = pendingAddr
+            pendingName = null
+            pendingAddr = null
+            val key = n ?: a
+            if (key != null) connectedShown.add(key)
+            val ctx = appContext
+            if (ctx != null) {
+                showConnectedPopup(ctx, n, a)
+                Log.i(TAG, "deferred connected popup (timeout) for $n")
             }
         }
 
@@ -133,10 +136,18 @@ class PopupGate {
             }
             // 捕获局部变量：延迟期间 pendingName / pendingAddr 可能被下一次连接改写
             val ctx = c.applicationContext
+            var scheduled: Runnable? = null
             val r = Runnable {
-                pendingDelay = null
-                emitPopup(ctx, name, address)
+                val fire = synchronized(this@Companion) {
+                    if (pendingDelay !== scheduled) false
+                    else {
+                        pendingDelay = null
+                        true
+                    }
+                }
+                if (fire) emitPopup(ctx, name, address)
             }
+            scheduled = r
             pendingDelay = r
             popupHandler.postDelayed(r, sec * 1000L)
             Log.i(TAG, "connected popup delayed " + sec + "s for " + name)
@@ -213,8 +224,9 @@ class PopupGate {
                 Log.i(TAG, "connected popup skip (not Moondrop): $name")
                 return false
             }
-            if (address != null) connectedNames[address] = name
-            val key = if (isSimKey(address, name)) address else (name ?: address)
+            val sim = isSimKey(address, name)
+            if (!sim && address != null) connectedNames[address] = name
+            val key = if (sim) address else (name ?: address)
             if (userClosedKeys.contains(key)) {
                 Log.i(TAG, "connected popup skip (user closed): $name")
                 return false
@@ -222,7 +234,7 @@ class PopupGate {
             if (connectedShown.contains(key)) return false
             connectedShown.add(key)
             disconnectedShown.remove(key)
-            headsetConnected = true
+            if (!sim) headsetConnected = true
             showConnectedPopup(c, name, address)
             Log.i(TAG, "connected popup for $name")
             return true
@@ -305,9 +317,23 @@ class PopupGate {
         @JvmStatic
         @Synchronized
         fun markUserClosed(address: String?, name: String?) {
-            val key = if (isSimKey(address, name)) address else (name ?: address)
+            if (isSimKey(address, name)) {
+                Log.i(TAG, "user closed sim popup ignored: " + name + " (" + address + ")")
+                return
+            }
+            val hasRealTarget = (address != null && connectedNames.containsKey(address)) ||
+                (name != null && (connectedNames.containsValue(name) ||
+                    (pendingActive && pendingName == name) ||
+                    (headsetConnected && connectedShown.contains(name)))) ||
+                (address == null && name == null && (headsetConnected || pendingActive))
+            if (!hasRealTarget) {
+                Log.i(TAG, "user closed popup ignored (no active connection): " + name + " (" + address + ")")
+                return
+            }
+            val key = name ?: address
             if (key != null) userClosedKeys.add(key)
             cancelPending()
+            cancelDelay()
             Log.i(TAG, "user closed popup, suppress reconnect: " + name + " (" + address + ")")
         }
 
@@ -322,11 +348,14 @@ class PopupGate {
             }
             connectedNames.entries.removeAll { it.key == address || it.value == resolvedName }
             cancelPending()
+            cancelDelay()
             val key = if (isSimKey(address, resolvedName)) address else (resolvedName ?: address)
             if (disconnectedShown.contains(key)) return false
             disconnectedShown.add(key)
             connectedShown.remove(key)
             userClosedKeys.remove(key)
+            if (address != null) userClosedKeys.remove(address)
+            if (resolvedName != null) userClosedKeys.remove(resolvedName)
             headsetConnected = false
             Log.i(TAG, "disconnected (Google Fast Pair only, no popup): $name")
             return true
@@ -339,10 +368,19 @@ class PopupGate {
             if (address != null) {
                 connectedShown.remove(address)
                 disconnectedShown.remove(address)
+                userClosedKeys.remove(address)
             }
             if (name != null) {
                 connectedShown.remove(name)
                 disconnectedShown.remove(name)
+                userClosedKeys.remove(name)
+            }
+            if ((address != null && pendingAddr == address) || (name != null && pendingName == name)) {
+                cancelPending()
+            }
+            cancelDelay()
+            if (connectedNames.isEmpty() && !pendingActive) {
+                headsetConnected = false
             }
         }
     }

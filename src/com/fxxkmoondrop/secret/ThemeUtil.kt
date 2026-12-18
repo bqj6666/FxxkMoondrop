@@ -52,6 +52,17 @@ class ThemeUtil {
             return 0.0
         }
 
+        const val MIN_UI_SCALE = 0.8f
+        const val DEFAULT_UI_SCALE = 1.0f
+        const val MAX_UI_SCALE = 1.2f
+
+        /** 界面缩放钳制：异常值（NaN/Infinity）回退 1.0，其余限制在 [0.8, 1.2]。 */
+        @JvmStatic
+        fun clampUiScale(value: Float): Float {
+            if (!value.isFinite()) return DEFAULT_UI_SCALE
+            return value.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE)
+        }
+
         /** 用于 Activity onResume 检测任意主题项变更（模式/动态色/AMOLED/种子/规范/风格/对比度）。 */
         @JvmStatic
         fun themeSignature(c: Context): String =

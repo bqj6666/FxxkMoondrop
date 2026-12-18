@@ -47,12 +47,9 @@ class LogCollector {
 
         private const val ZIP_PREFIX = "FxxkMoondrop_logs_"
 
-        private var probeCtx: Context? = null
-
         /** 收集日志并打包 ZIP，返回保存路径；失败返回错误说明。须在子线程调用。 */
         @JvmStatic
         fun collect(ctx: Context): String {
-            probeCtx = ctx
             AppLog.init(ctx) // alpha2.16: 确保运行日志目录就绪
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val baseName = ZIP_PREFIX + stamp
@@ -67,7 +64,7 @@ class LogCollector {
                         buildSystemInfo(ctx, stamp),
                         buildAppInfo(ctx),
                         buildBleInfo(),
-                        buildEnvInfo(),
+                        buildEnvInfo(ctx),
                         buildLogcat(),
                         buildRuntimeLog())
 
@@ -90,11 +87,17 @@ class LogCollector {
 
                 // 4) 尝试复制到手机根目录 /storage/emulated/0/（Android 11+ 普通应用不可直接写公共根，Root 可）
                 val rootPath = tryCopyToPublicRoot(zipFile, "$baseName.zip")
-                if (rootPath != null) return rootPath
+                if (rootPath != null) {
+                    zipFile.delete()
+                    return rootPath
+                }
 
                 // 5) 无 Root：用 MediaStore 写入系统公共下载目录（Android 10+ 免存储权限，下载/文件里可见可分享）
                 val mediaPath = tryExportViaMediaStore(ctx, zipFile, "$baseName.zip")
-                if (mediaPath != null) return mediaPath
+                if (mediaPath != null) {
+                    zipFile.delete()
+                    return mediaPath
+                }
 
                 // 6) 最终兜底：应用内部私有目录
                 return zipFile.absolutePath + Lang.t(ctx, "\n（Root 与公共下载均不可用，已存应用内部目录；分享前请自行导出）", "\n(Root & public download unavailable, saved to app internal dir; export manually before sharing)")
@@ -129,7 +132,9 @@ class LogCollector {
             if (!EnvProbe.isRooted()) return null
             try {
                 val dest = Environment.getExternalStorageDirectory().absolutePath + "/" + fileName
-                val cmd = "rm -f '$dest'; cp '${src.absolutePath}' '$dest'; chmod 644 '$dest'"
+                val qDest = dest.replace("'", "'\\''")
+                val qSrc = src.absolutePath.replace("'", "'\\''")
+                val cmd = "rm -f '$qDest' && cp '$qSrc' '$qDest' && chmod 644 '$qDest'"
                 // 3.0.4: 走 RootShell（su/kp 自适应），不再硬编码 su
                 val out = RootShell.exec(cmd) ?: return null
                 if (File(dest).exists() && File(dest).length() > 0) return dest
@@ -238,7 +243,8 @@ class LogCollector {
                     if (bonded != null) {
                         sb.append("配对设备 (").append(bonded.size).append("):\n")
                         for (d in bonded) {
-                            sb.append("  ").append(d.name).append("  ").append(d.address).append('\n')
+                            val addr = if (DeviceMatcher.isMoondrop(d.name)) d.address else redactMac(d.address)
+                            sb.append("  ").append(d.name).append("  ").append(addr).append('\n')
                         }
                     }
                 } else {
@@ -251,8 +257,14 @@ class LogCollector {
             return sb.toString()
         }
 
+        private fun redactMac(addr: String?): String {
+            if (addr.isNullOrBlank()) return "(none)"
+            val parts = addr.split(':')
+            return if (parts.size == 6) "**:**:**:**:${parts[4]}:${parts[5]}" else "***"
+        }
+
         // ── 04 运行环境 ──
-        private fun buildEnvInfo(): String {
+        private fun buildEnvInfo(ctx: Context): String {
             val sb = StringBuilder()
             sb.append("==== 运行环境 ====\n")
             try {
@@ -260,7 +272,7 @@ class LogCollector {
                 sb.append("Root: ").append(if (EnvProbe.isRooted()) "检测到" else "未检测到")
                 sb.append(" | 入口=").append(RootShell.binary() ?: "无").append('\n')
                 sb.append("FastPairHook 模块: ")
-                        .append(if (EnvProbe.isFastPairHookActive(probeCtx)) "已激活" else "未激活").append('\n')
+                        .append(if (EnvProbe.isFastPairHookActive(ctx)) "已激活" else "未激活").append('\n')
             } catch (e: Exception) {
                 sb.append("环境探测失败: ").append(e).append('\n')
             }
@@ -284,19 +296,27 @@ class LogCollector {
         private fun buildLogcat(): String {
             val sb = StringBuilder()
             sb.append("==== logcat (tail 1000) ====\n")
+            var p: Process? = null
             try {
-                val p = Runtime.getRuntime().exec("logcat -d -t 1000")
-                val r = BufferedReader(InputStreamReader(p.inputStream))
+                p = ProcessBuilder("logcat", "-d", "-t", "1000")
+                        .redirectErrorStream(true)
+                        .start()
+                p.outputStream.close()
                 var n = 0
-                while (true) {
-                    val line = r.readLine() ?: break
-                    if (n >= 1200) break
-                    sb.append(line).append('\n')
-                    n++
+                BufferedReader(InputStreamReader(p.inputStream)).use { r ->
+                    while (n < 1200) {
+                        val line = r.readLine() ?: break
+                        sb.append(line).append('\n')
+                        n++
+                    }
                 }
-                p.waitFor()
+                if (n >= 1200 || !p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    p.destroyForcibly()
+                }
             } catch (e: Exception) {
                 sb.append("logcat 读取失败: ").append(e).append('\n')
+            } finally {
+                p?.destroyForcibly()
             }
             sb.append("==== 结束 ====\n")
             return sb.toString()

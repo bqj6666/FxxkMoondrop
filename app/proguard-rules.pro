@@ -24,32 +24,34 @@
     public <init>();
     public void onModuleLoaded(io.github.libxposed.api.XposedModuleInterface$ModuleLoadedParam);
     public void onPackageReady(io.github.libxposed.api.XposedModuleInterface$PackageReadyParam);
-    public void onHotReloading(io.github.libxposed.api.XposedModuleInterface$HotReloadingParam);
+    public boolean onHotReloading(io.github.libxposed.api.XposedModuleInterface$HotReloadingParam);
     public void onHotReloaded(io.github.libxposed.api.XposedModuleInterface$HotReloadedParam);
-    public void onSystemServerLoaded(io.github.libxposed.api.XposedModuleInterface$SystemServerLoadedParam);
 }
 
 # 入口类会 new 出 FastPairHookEntry（HearableControlHook 的宿主），
 # 这些 hook 宿主是「被入口静态引用」而非反射，按名字找不到，
 # 但其内部有大量反射调用系统类，保留其成员避免 R8 误判为未使用。
--keep class com.fxxkmoondrop.secret.hook.** {
-    public <init>();
-    public *** hook(...);
-}
+-keep class com.fxxkmoondrop.secret.hook.** { *; }
 
 # ── 2. 跨进程配置读取 ────────────────────────────────────────────
 # PrefsProvider 被 GMS 进程里的 hook 通过 ContentResolver 按
 # **authority 字符串**访问，类名不参与，但整个读取链要活着。
 -keep class com.fxxkmoondrop.secret.PrefsProvider { *; }
+-keep class com.fxxkmoondrop.secret.HearableSliceProvider { *; }
 
 # ── 3. Manifest 声明的组件 ───────────────────────────────────────
 # Activity / Service / Receiver 由系统按 manifest 里的**类名字符串**实例化，
 # 不 keep 就会被移除或改名 → 点击图标崩溃 / 服务起不来。
-# AGP 会自动从 manifest 提取这些，但显式声明避免 R8 规则依赖构建工具行为。
 -keep class com.fxxkmoondrop.secret.MainActivity { *; }
 -keep class com.fxxkmoondrop.secret.PermissionActivity { *; }
 -keep class com.fxxkmoondrop.secret.OnboardingActivity { *; }
--keep class com.fxxkmoondrop.secret.EqActivity { *; }
+-keep class com.fxxkmoondrop.secret.EqEditorActivity { *; }
+-keep class com.fxxkmoondrop.secret.ThemeSettingsActivity { *; }
+-keep class com.fxxkmoondrop.secret.DebugLogActivity { *; }
+-keep class com.fxxkmoondrop.secret.EqSppActivity { *; }
+-keep class com.fxxkmoondrop.secret.ServiceProbeActivity { *; }
+-keep class com.fxxkmoondrop.secret.ConnectLogActivity { *; }
+-keep class com.fxxkmoondrop.secret.ManualConnectActivity { *; }
 -keep class com.fxxkmoondrop.secret.HeadsetDetectService { *; }
 -keep class com.fxxkmoondrop.secret.AncTileService { *; }
 -keep class com.fxxkmoondrop.secret.BootReceiver { *; }
@@ -74,27 +76,3 @@
 
 # ── 7. 不要警告 DexKit / libxposed 的可选依赖 ─────────────────────
 -dontwarn org.luckypray.dexkit.**
-
-# ── 3.2.13: Miuix 弹层需要的 NavigationEventDispatcherOwner ──────────
-#
-# Miuix 的所有弹层（下拉 WindowDropdownMenu / OverlayListPopup 等）都读
-# Compose 的 `LocalWindowInfo.current`，它通过
-# `LocalNavigationEventDispatcherOwner` 反射/类型查找宿主 Activity 是否实现
-# `androidx.navigationevent.NavigationEventDispatcherOwner`。
-#
-# MainActivity 已经 `implements` 了它，但 **R8 会把这个接口从 class_defs 的
-# interfaces 列表里优化掉** —— 因为项目里没有任何静态引用能证明它需要
-# （R8 只看得到「没人调用这个接口」）。实测：dex 里 MainActivity 的
-# interfaces 列表为空，运行时必然抛
-#   IllegalStateException: No NavigationEventDispatcher was provided
-#   via LocalNavigationEventDispatcherOwner
-#
-# `-keep interface` + `-keepclassmembers class * implements` 双保险：
-# 前者保证接口本身不被裁，后者保证实现关系（interfaces 列表）被保留。
--keep interface androidx.navigationevent.NavigationEventDispatcherOwner
--keep interface androidx.navigationevent.NavigationEventDispatcher
--keep class * implements androidx.navigationevent.NavigationEventDispatcherOwner {
-    <init>(...);
-    *** getNavigationEventDispatcher();
-    *** navigationEventDispatcher();
-}

@@ -109,12 +109,21 @@ object AncProfileLib {
     fun isStalePartialCustom(rebuilt: IntArray, profileMap: IntArray): Boolean =
         rebuilt.contentEquals(DEFAULT_MAP) && !profileMap.contentEquals(DEFAULT_MAP)
 
+    private fun matchesModelKey(upperTrimmed: String, key: String): Boolean =
+            if (key == "PILL") {
+                upperTrimmed == "PILL" ||
+                        upperTrimmed.contains("MOONDROP PILL") ||
+                        upperTrimmed.contains("MOONDROP-PILL")
+            } else {
+                upperTrimmed.contains(key)
+            }
+
     fun resolve(deviceName: String?, custom: IntArray?): IntArray {
         if (custom != null) return custom
-        val n = deviceName?.uppercase()?.trim()
+        val n = deviceName?.uppercase(java.util.Locale.ROOT)?.trim()
         if (!n.isNullOrEmpty()) {
             for (p in PROFILES) {
-                if (n.contains(p.nameKey)) return p.map
+                if (matchesModelKey(n, p.nameKey)) return p.map
             }
         }
         return DEFAULT_MAP
@@ -130,10 +139,10 @@ object AncProfileLib {
         // alpha2.30: GET 映射由固件决定，与用户自定义 SET 映射无关。
         // 即使 customSet=true，只要设备匹配型号档案就用档案 getMap。
         // 仅当无匹配档案时返回 null（回退 indexOf）。
-        val n = deviceName?.uppercase()?.trim()
+        val n = deviceName?.uppercase(java.util.Locale.ROOT)?.trim()
         if (!n.isNullOrEmpty()) {
             for (p in PROFILES) {
-                if (n.contains(p.nameKey)) return p.getMap
+                if (matchesModelKey(n, p.nameKey)) return p.getMap
             }
         }
         return null
@@ -150,9 +159,9 @@ object AncProfileLib {
      * （issue #12 的「透传按钮是摆设」正是其中一例：发出去的档位设备根本不认）。
      */
     fun supportedUiModes(deviceName: String?): IntArray? {
-        val n = deviceName?.uppercase()?.trim()
+        val n = deviceName?.uppercase(java.util.Locale.ROOT)?.trim()
         if (n.isNullOrEmpty()) return null
-        val prof = PROFILES.firstOrNull { n.contains(it.nameKey) } ?: return null
+        val prof = PROFILES.firstOrNull { matchesModelKey(n, it.nameKey) } ?: return null
         val out = ArrayList<Int>(prof.map.size)
         for (ui in prof.map.indices) if (prof.map[ui] >= 0) out.add(ui)
         return out.toIntArray()
@@ -160,10 +169,10 @@ object AncProfileLib {
 
     /** 当前连接命中的档案名（调试/设置页展示用）；未命中返回 "默认" */
     fun matchedProfileName(deviceName: String?): String {
-        val n = deviceName?.uppercase()?.trim()
+        val n = deviceName?.uppercase(java.util.Locale.ROOT)?.trim()
         if (!n.isNullOrEmpty()) {
             for (p in PROFILES) {
-                if (n.contains(p.nameKey)) return p.nameKey
+                if (matchesModelKey(n, p.nameKey)) return p.nameKey
             }
         }
         return "默认"
@@ -206,9 +215,9 @@ object AncProfileLib {
     fun ledFeatureFor(deviceName: String?): Int = resolveDc(deviceName).ledFeature
 
     private fun matchAncV2(deviceName: String?): AncV2Profile? {
-        val n = deviceName?.uppercase()?.trim()
+        val n = deviceName?.uppercase(java.util.Locale.ROOT)?.trim()
         if (!n.isNullOrEmpty()) {
-            for (p in ANC_V2_PROFILES) if (n.contains(p.nameKey)) return p
+            for (p in ANC_V2_PROFILES) if (matchesModelKey(n, p.nameKey)) return p
         }
         return null
     }
@@ -386,22 +395,21 @@ object AncProfileLib {
     val DEFAULT_DC = DcProfile("默认", hasSpatial = false, hasGain = false, hasLed = false)
 
     fun resolveDc(deviceName: String?): DcProfile {
-        val n = deviceName?.uppercase()?.trim()
+        val n = deviceName?.uppercase(java.util.Locale.ROOT)?.trim()
         if (!n.isNullOrEmpty()) {
             for (p in DC_PROFILES) {
-                if (n.contains(p.nameKey)) return p
+                if (matchesModelKey(n, p.nameKey)) return p
             }
         }
         return DEFAULT_DC
     }
 
-    /** 是否为 Moondrop 设备：设备名含 "MOONDROP"，或命中任一已知 DC 型号档案。用于限定蓝牙详情页面板注入。 */
+    /** 是否为 Moondrop 设备：设备名含 "MOONDROP" / "水月雨"，或命中任一已知型号档案。用于限定蓝牙详情页面板注入。 */
     fun isMoondrop(deviceName: String?): Boolean {
-        val n = deviceName?.uppercase()?.trim() ?: return false
-        if (n.contains("MOONDROP")) return true
-        for (p in DC_PROFILES) {
-            if (n.contains(p.nameKey)) return true
-        }
-        return false
+        val n = deviceName?.uppercase(java.util.Locale.ROOT)?.trim() ?: return false
+        if (n.contains("MOONDROP") || n.contains("水月雨")) return true
+        if (PROFILES.any { matchesModelKey(n, it.nameKey) }) return true
+        if (ANC_V2_PROFILES.any { matchesModelKey(n, it.nameKey) }) return true
+        return DC_PROFILES.any { matchesModelKey(n, it.nameKey) }
     }
 }

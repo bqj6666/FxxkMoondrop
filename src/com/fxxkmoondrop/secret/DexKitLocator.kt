@@ -169,14 +169,21 @@ object DexKitLocator {
         }
     }
 
+    /** 释放 native DexKitBridge（保留已命中的类名缓存，避免在宿主进程长期占用 mmap 内存）。 */
+    @Synchronized
+    fun releaseBridge() {
+        bridge?.let { old -> runCatching { old.close() } }
+        bridge = null
+        bridgeOwner = null
+    }
+
     /**
      * 定位 [key] 对应的实际类名。
      * @return 混淆后的真实类名；无法定位时 null。
      */
+    @Synchronized
     fun locate(cl: ClassLoader, key: String): String? {
-        synchronized(cache) {
-            if (cache.containsKey(key)) return cache[key]
-        }
+        if (cache.containsKey(key)) return cache[key]
 
         val name = try {
             val b = ensureBridge(cl) ?: return null
@@ -199,7 +206,7 @@ object DexKitLocator {
             null
         }
 
-        synchronized(cache) { cache[key] = name }
+        cache[key] = name
         return name
     }
 

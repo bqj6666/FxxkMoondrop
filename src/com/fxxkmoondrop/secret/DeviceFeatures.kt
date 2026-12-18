@@ -50,6 +50,7 @@ object DeviceFeatures {
     private val supported = LinkedHashSet<Int>()
 
     @JvmStatic
+    @Synchronized
     fun onSupported(ids: IntArray) {
         supported.clear()
         ids.forEach { if (it in NAMES.keys) supported.add(it) }
@@ -57,9 +58,11 @@ object DeviceFeatures {
     }
 
     @JvmStatic
+    @Synchronized
     fun clear() = supported.clear()
 
     @JvmStatic
+    @Synchronized
     fun supports(feature: Int): Boolean = supported.contains(feature)
 
     @JvmStatic
@@ -70,6 +73,7 @@ object DeviceFeatures {
 
     /** 已支持的功能，按产品展示顺序排列。 */
     @JvmStatic
+    @Synchronized
     fun ordered(): List<Int> {
         val out = ArrayList<Int>()
         ORDER.forEach { if (supported.contains(it)) out.add(it) }

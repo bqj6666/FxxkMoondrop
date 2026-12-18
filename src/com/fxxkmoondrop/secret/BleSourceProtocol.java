@@ -467,13 +467,13 @@ public final class BleSourceProtocol {
             case CMD_SET_AUDIO_SOURCE:
                 return new SrcResponse(cmdId, seq, R_STATUS, parseStatus(p), 0, null, null, null, null, null, null, null, null, null, null, null, null, null);
             case CMD_GET_FW_VERSION: {
-                SrcStatus st = p.length >= 1 ? parseStatus(new byte[]{p[0]}) : null;
+                int fwStatus = p.length >= 1 ? u8(p[0]) : ST_INVALID_LENGTH;
                 SrcFwInfo fw = null;
                 if (p.length >= 13) {
                     byte[] f = Arrays.copyOfRange(p, 1, 13);
                     fw = new SrcFwInfo(u8(f[0]), u8(f[1]), u16le(f, 2), u8(f[4]), u8(f[5]), u8(f[6]), u8(f[7]), u32le(f, 8));
                 }
-                return new SrcResponse(cmdId, seq, R_FW, st, st == null ? 0 : st.statusCode, fw, null, null, null, null, null, null, null, null, null, null, null, null);
+                return new SrcResponse(cmdId, seq, R_FW, null, fwStatus, fw, null, null, null, null, null, null, null, null, null, null, null, null);
             }
             case CMD_GET_CAPABILITY:
                 return new SrcResponse(cmdId, seq, R_CAPABILITY, null, 0, null, parseCapability(p), null, null, null, null, null, null, null, null, null, null, null);
@@ -608,12 +608,18 @@ public final class BleSourceProtocol {
         switch (notifId) {
             case NOTIF_AUDIO_SOURCE_CHANGED:
             case NOTIF_SWITCH_STATE_CHANGED:
-            case NOTIF_CAPABILITY_CHANGED:
-                return new SrcNotification(notifId, seq, R_STATUS, parseStatus(p), null,
+            case NOTIF_CAPABILITY_CHANGED: {
+                SrcStatus st = parseStatus(p);
+                if (st == null) return null;
+                return new SrcNotification(notifId, seq, R_STATUS, st, null,
                         0, 0, 0, 0, 0, null, p);
-            case NOTIF_VOLUME_CHANGED:
-                return new SrcNotification(notifId, seq, R_VOLUME, null, parseVolume(p),
+            }
+            case NOTIF_VOLUME_CHANGED: {
+                SrcDeviceVolume vol = parseVolume(p);
+                if (vol == null) return null;
+                return new SrcNotification(notifId, seq, R_VOLUME, null, vol,
                         0, 0, 0, 0, 0, null, p);
+            }
             case NOTIF_PRESET_EQ_CHANGED:
                 if (p.length < 3) return null;
                 return new SrcNotification(notifId, seq, R_PRESET_CHANGE, null, null,
@@ -717,6 +723,7 @@ public final class BleSourceProtocol {
 
     // ---------- 载荷编码辅助（供事务层复用） ----------
     public static byte[] concatPregain(int preGain) {
+        if (preGain < -12800 || preGain >= 12800) throw new IllegalArgumentException("preGain range -12800..12799");
         return concat(new byte[]{(byte) USER_PEQ_PRESET}, i16leBytes(preGain));
     }
 

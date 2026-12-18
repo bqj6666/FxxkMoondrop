@@ -17,13 +17,18 @@ object AppIconColor {
     @JvmStatic
     fun of(ctx: Context, fallback: Int): Int {
         val bmp = runCatching {
-            val d = ctx.packageManager.getApplicationIcon(ctx.packageName)
+            val d = ctx.packageManager.getApplicationIcon(ctx.packageName).mutate()
             val size = 64
             val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-            val cv = Canvas(b)
-            d.setBounds(0, 0, size, size)
-            d.draw(cv)
-            b
+            try {
+                val cv = Canvas(b)
+                d.setBounds(0, 0, size, size)
+                d.draw(cv)
+                b
+            } catch (t: Throwable) {
+                if (!b.isRecycled) b.recycle()
+                throw t
+            }
         }.getOrNull() ?: return fallback
 
         val bins = HashMap<Int, IntArray>()   // 色相桶 -> [r,g,b,count]
@@ -42,8 +47,13 @@ object AppIconColor {
                 acc[3] += 1
             }
         }
-        val best = bins.values.maxByOrNull { it[3] } ?: return fallback
+        val best = bins.values.maxByOrNull { it[3] } ?: run {
+            if (!bmp.isRecycled) bmp.recycle()
+            return fallback
+        }
         val n = best[3].coerceAtLeast(1)
-        return Color.rgb(best[0] / n, best[1] / n, best[2] / n)
+        val result = Color.rgb(best[0] / n, best[1] / n, best[2] / n)
+        if (!bmp.isRecycled) bmp.recycle()
+        return result
     }
 }

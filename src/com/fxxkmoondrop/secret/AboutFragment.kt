@@ -363,7 +363,7 @@ class AboutFragment : Fragment() {
         val sv = page.sv
         val box = LinearLayout(requireContext())
         box.orientation = LinearLayout.VERTICAL
-        box.setPadding(dp(16), dp(8), dp(16), dp(28))
+        box.setPadding(dp(16), dp(8), dp(16), dp(16))
 
         // ── 头部卡：居中图标 + 旋转弧环 + 名称 + 两个信息 chip + 两个动作按钮 ──
         val header = LinearLayout(requireContext())
@@ -453,7 +453,6 @@ class AboutFragment : Fragment() {
         box.addView(M3Ui.wrapInCard(requireContext(), pal, header), LinearLayout.LayoutParams(-1, -2))
 
         // ── 项目 ──
-        box.addView(spacer(dp(24)))
         box.addView(M3Ui.sectionTitle(act, pal, Lang.t("项目", "Project")))
         // 「检查更新」「更新日志」都是联网功能：开关关着还留着入口，
         // 点下去必然失败，不如干脆不显示。
@@ -478,7 +477,6 @@ class AboutFragment : Fragment() {
                 LinearLayout.LayoutParams(-1, -2))
 
         // ── 许可 ──
-        box.addView(spacer(dp(24)))
         box.addView(M3Ui.sectionTitle(act, pal, Lang.t("许可", "License")))
         box.addView(M3Ui.groupCard(act, pal,
                 M3Ui.listRow(act, pal, R.drawable.ic_copyright,

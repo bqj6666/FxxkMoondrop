@@ -32,19 +32,20 @@ object EqPresetStore {
     // ───────────────────────── 纯函数 ─────────────────────────
 
     fun encode(list: List<Preset>): String {
+        fun finiteDouble(v: Float, def: Double): Double = if (v.isFinite()) v.toDouble() else def
         val arr = JSONArray()
         list.forEach { p ->
             val bands = JSONArray()
             p.bands.forEach { b ->
                 bands.put(JSONObject()
                         .put("f", b.freq)
-                        .put("g", b.gainDb.toDouble())
-                        .put("q", b.q.toDouble()))
+                        .put("g", finiteDouble(b.gainDb, 0.0))
+                        .put("q", finiteDouble(b.q, 1.0)))
             }
             arr.put(JSONObject()
                     .put("id", p.id)
                     .put("name", p.name)
-                    .put("preamp", p.preampDb.toDouble())
+                    .put("preamp", finiteDouble(p.preampDb, 0.0))
                     .put("bands", bands)
                     .put("at", p.createdAt))
         }
@@ -58,16 +59,22 @@ object EqPresetStore {
             val arr = JSONArray(json)
             (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val preamp = o.optDouble("preamp", 0.0).toFloat()
+                if (!preamp.isFinite()) return@mapNotNull null
                 val bandsJson = o.optJSONArray("bands") ?: return@mapNotNull null
-                val bands = (0 until bandsJson.length()).mapNotNull { j ->
+                val len = bandsJson.length()
+                if (len !in 1..32) return@mapNotNull null
+                val bands = ArrayList<MoondropEq.Band>(len)
+                for (j in 0 until len) {
                     val b = bandsJson.optJSONObject(j) ?: return@mapNotNull null
-                    MoondropEq.Band(b.optInt("f", 1000),
-                            b.optDouble("g", 0.0).toFloat(),
-                            b.optDouble("q", 1.0).toFloat())
+                    val f = b.optInt("f", -1)
+                    val g = b.optDouble("g", Double.NaN).toFloat()
+                    val q = b.optDouble("q", Double.NaN).toFloat()
+                    if (f !in 1..48000 || !g.isFinite() || !q.isFinite() || q <= 0f) return@mapNotNull null
+                    bands.add(MoondropEq.Band(f, g, q))
                 }
-                if (bands.isEmpty()) return@mapNotNull null
                 Preset(o.optString("id", ""), o.optString("name", ""),
-                        o.optDouble("preamp", 0.0).toFloat(), bands, o.optLong("at", 0L))
+                        preamp, bands, o.optLong("at", 0L))
             }.filter { it.id.isNotBlank() && it.name.isNotBlank() }
         } catch (_: Throwable) {
             emptyList()

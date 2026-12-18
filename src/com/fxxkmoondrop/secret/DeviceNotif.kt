@@ -338,6 +338,7 @@ object DeviceNotif {
     }
 
     private fun cancel(ctx: Context, id: Int) {
+        if (id == ID) lastSig = null
         try {
             NotificationManagerCompat.from(ctx).cancel(id)
         } catch (_: Throwable) {

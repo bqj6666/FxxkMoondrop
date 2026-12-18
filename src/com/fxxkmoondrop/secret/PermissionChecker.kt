@@ -69,7 +69,8 @@ class PermissionChecker {
             // （FolkPatch 的 pathhide 等），App 侧看到的和「设备根本没 root」一模一样，
             // 因此失败绝不能当结论。用户在管理器里补上授权后点这一项即可重新检测。
             val rootBin = RootShell.binary()
-            val rootOk = rootBin != null || EnvProbe.isRooted()
+            val rootOk = rootBin != null
+            val rootDetected = rootOk || RootShell.sawBinaryLastProbe() || EnvProbe.isRooted()
 
             // FastPairHook 项与 GAIA 项共用的实测结果。
             // 3.0.5-hotfix: 本函数本来就要实测 hook，且两个调用方都在子线程，所以直接取实测值 ——
@@ -90,7 +91,7 @@ class PermissionChecker {
             if (hookActive) {
                 gaiaOk = true
                 gaiaDetail = Lang.t(ctx, "FastPairHook 桥接：LE 地址发现 → GAIA 直连", "FastPairHook bridge: LE discover → GAIA direct")
-            } else if (!rootOk) {
+            } else if (!rootDetected) {
                 gaiaOk = true
                 gaiaDetail = Lang.t(ctx, "备用模式：应用内置 BLE 自扫（无需 Root）", "Fallback: built-in BLE scan (no Root needed)")
             } else {
@@ -103,7 +104,7 @@ class PermissionChecker {
                     when {
                         rootOk -> Lang.t(ctx, "已授权（仅增强：GMS 图标、编解码器显示）",
                                 "Granted (boost only: GMS icon, codec label)")
-                        RootShell.sawBinaryLastProbe() -> Lang.t(ctx,
+                        RootShell.sawBinaryLastProbe() || EnvProbe.isRooted() -> Lang.t(ctx,
                                 "已找到 root 入口但未取得授权。请在 Root 管理器中授权后点击此项重新检测",
                                 "Root entry found but not granted. Authorize it in your root manager, then tap here to re-check")
                         else -> Lang.t(ctx,

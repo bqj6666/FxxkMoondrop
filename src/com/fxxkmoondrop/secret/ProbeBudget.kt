@@ -40,6 +40,7 @@ internal object ProbeBudget {
     const val MAX_ATTEMPTS = 2
 
     private val attempts = HashMap<String, Int>()
+    private val displayNames = HashMap<String, String>()
 
     /** 归一化设备名作键 —— 与 [DeviceMatcher] 的判定口径保持一致。 */
     fun keyOf(name: String?): String =
@@ -58,7 +59,12 @@ internal object ProbeBudget {
     fun note(name: String?) {
         val k = keyOf(name)
         if (k.isEmpty()) return
-        attempts[k] = (attempts[k] ?: 0) + 1
+        val trimmed = name?.trim().orEmpty()
+        if (trimmed.isNotEmpty() && !displayNames.containsKey(k)) {
+            displayNames[k] = trimmed
+        }
+        val cur = attempts[k] ?: 0
+        if (cur < Int.MAX_VALUE) attempts[k] = cur + 1
     }
 
     /** 已用次数（供测试与日志）。 */
@@ -69,6 +75,7 @@ internal object ProbeBudget {
     @Synchronized
     fun reset() {
         attempts.clear()
+        displayNames.clear()
     }
 
     /**
@@ -83,5 +90,5 @@ internal object ProbeBudget {
      */
     @Synchronized
     fun exhaustedNames(): List<String> =
-        attempts.filterValues { it >= MAX_ATTEMPTS }.keys.toList()
+        attempts.filterValues { it >= MAX_ATTEMPTS }.keys.map { displayNames[it] ?: it }
 }

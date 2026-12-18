@@ -7,14 +7,11 @@
        两者值同为 com.fxxkmoondrop.secret，删除不改变任何行为。
      - 移除 .PopupActivity 声明：该类在源码中不存在、全仓零引用、无 intent-filter、
        exported=false，永远不会被启动。 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="351"
-    android:versionName="3.3.1">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- 3.2.13: 移除 <uses-sdk>。AGP 9 起禁止在 manifest 里控制 SDK 版本
          （minSdk/targetSdk），会直接让 manifest merger 失败。
-         权威源是 app/build.gradle.kts 的 defaultConfig（minSdk 26 / targetSdk 36），
-         两者本就一致，删除不改变任何行为。 -->
+         权威源是 app/build.gradle.kts 的 defaultConfig，删除不改变任何行为。 -->
 
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
@@ -103,8 +100,7 @@
         <provider
             android:name=".HearableSliceProvider"
             android:authorities="com.fxxkmoondrop.secret.slices"
-            android:exported="true"
-            android:grantUriPermissions="true" />
+            android:exported="true" />
 
         <service
             android:name=".AncTileService"
@@ -125,7 +121,6 @@
                 <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
                 <action android:name="android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED" />
                 <action android:name="android.bluetooth.headset.profile.action.CONNECTION_STATE_CHANGED" />
-                <action android:name="com.fxxkmoondrop.secret.BT_EVENT" />
             </intent-filter>
         </receiver>
 

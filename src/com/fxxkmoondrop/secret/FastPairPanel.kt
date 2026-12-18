@@ -22,7 +22,11 @@ object FastPairPanel {
 
     /** 与 App 内一致的四档：降噪 / 关闭 / 透传 / 自适应 */
     fun buildView(ctx: Context, onPick: (Int) -> Unit): View {
-        val themed = android.view.ContextThemeWrapper(ctx, R.style.Theme_FxxkMoondrop)
+        val modCtx = try {
+            if (ctx.packageName == HookIpc.APP) ctx
+            else ctx.createPackageContext(HookIpc.APP, Context.CONTEXT_IGNORE_SECURITY)
+        } catch (_: Throwable) { ctx }
+        val themed = android.view.ContextThemeWrapper(modCtx, R.style.Theme_FxxkMoondrop)
         val pal = ThemeUtil.Palette(themed)
 
         val card = LinearLayout(themed)
@@ -47,8 +51,8 @@ object FastPairPanel {
         card.addView(row, LinearLayout.LayoutParams(-1, -2))
 
         for ((mode, label) in listOf(
-                0 to Lang.t(themed, "降噪", "ANC"),
-                1 to Lang.t(themed, "关闭", "Off"),
+                1 to Lang.t(themed, "降噪", "ANC"),
+                0 to Lang.t(themed, "关闭", "Off"),
                 2 to Lang.t(themed, "透传", "Pass"),
                 4 to Lang.t(themed, "自适应", "Auto"))) {
             val btn = M3Ui.actionButton(themed, label, 0,
@@ -66,10 +70,10 @@ object FastPairPanel {
     fun refresh(panel: View, mode: Int) {
         val root = panel as? android.view.ViewGroup ?: return
         val row = root.getChildAt(1) as? android.view.ViewGroup ?: return
+        val pal = ThemeUtil.Palette(root.context)
         for (i in 0 until row.childCount) {
             val b = row.getChildAt(i) as? com.google.android.material.button.MaterialButton ?: continue
             val m = (b.tag as? String)?.removePrefix("fp_btn_")?.toIntOrNull() ?: continue
-            val pal = ThemeUtil.Palette(b.context)
             b.backgroundTintList = android.content.res.ColorStateList.valueOf(
                     if (m == mode) pal.primary else pal.surfaceContainerHighest)
             b.setTextColor(if (m == mode) pal.onPrimary else pal.onSurface)

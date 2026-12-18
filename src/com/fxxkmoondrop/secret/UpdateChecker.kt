@@ -112,7 +112,9 @@ object UpdateChecker {
 
     @JvmStatic
     fun setChannel(ctx: Context, ch: Channel) {
+        val changed = channel(ctx) != ch
         prefs(ctx).edit().putInt(KEY_CHANNEL, if (ch == Channel.PRERELEASE) 1 else 0).apply()
+        if (changed) recordAvailability(ctx.applicationContext, null, null)
     }
 
     private fun prefs(ctx: Context) =
@@ -172,8 +174,13 @@ object UpdateChecker {
     }
 
     /** APK 下载链接：直接构造，不请求 API（实测 302 跳 CDN，不占配额）。 */
+    internal fun encodePathSegment(segment: String): String =
+        java.net.URLEncoder.encode(segment, "UTF-8")
+            .replace("+", "%20")
+            .replace("%7E", "~")
+
     @JvmStatic
-    fun downloadUrl(tag: String): String = "$REPO/releases/download/$tag/$ASSET"
+    fun downloadUrl(tag: String): String = "$REPO/releases/download/${encodePathSegment(tag)}/$ASSET"
 
     /**
      * 解析 releases.atom 兜底源。
@@ -296,7 +303,11 @@ object UpdateChecker {
             Channel.PRERELEASE -> {
                 val rSha = extractCommit(remote.body)
                 val lSha = localCommit(app)
-                if (!isCommitNewer(rSha, lSha)) return Result.UpToDate(remote.tag)
+                if (!isCommitNewer(rSha, lSha)) {
+                    recordAvailability(app, null, null)
+                    return Result.UpToDate(remote.tag)
+                }
+                recordAvailability(app, remote.tag, remote.tag)
                 Result.Available(UpdateInfo(
                         tag = remote.tag,
                         versionName = null,
@@ -389,7 +400,7 @@ object UpdateChecker {
 
         // API 优先（Markdown 原文，格式最好）
         val viaApi = try {
-            JSONObject(httpGet(API_TAG + tag) ?: "").optString("body").ifBlank { null }
+            JSONObject(httpGet(API_TAG + encodePathSegment(tag)) ?: "").optString("body").ifBlank { null }
         } catch (t: Throwable) {
             Log.d(TAG, "releaseBody api failed: " + t)
             null
@@ -543,9 +554,22 @@ object UpdateChecker {
             val code = conn.responseCode
             if (code !in 200..299) {
                 Log.d(TAG, "http $code for $url")
+                try { conn.errorStream?.close() } catch (_: Throwable) { }
                 null
             } else {
-                conn.inputStream.bufferedReader().use { it.readText() }
+                conn.inputStream.use { inp ->
+                    val buf = ByteArray(8192)
+                    val out = java.io.ByteArrayOutputStream()
+                    var total = 0
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > 2 * 1024 * 1024) break
+                        out.write(buf, 0, n)
+                    }
+                    out.toString("UTF-8")
+                }
             }
         } catch (t: Throwable) {
             Log.d(TAG, "http failed: " + t)
@@ -557,12 +581,15 @@ object UpdateChecker {
 
     // ── 缓存 ──────────────────────────────────────────────────────
 
+    internal fun isCacheFresh(cachedAt: Long, now: Long, ttlMs: Long = TTL_MS): Boolean =
+        cachedAt > 0L && now >= cachedAt && now - cachedAt <= ttlMs
+
     private fun readCache(app: Context, ch: Channel, force: Boolean): RemoteRelease? {
         if (force) return null
         val p = prefs(app)
         if (p.getInt(KEY_CACHE_CHANNEL, -1) != (if (ch == Channel.PRERELEASE) 1 else 0)) return null
         val at = p.getLong(KEY_CACHE_AT, 0L)
-        if (android.os.SystemClock.elapsedRealtime() - at > TTL_MS) return null
+        if (!isCacheFresh(at, android.os.SystemClock.elapsedRealtime())) return null
         val tag = p.getString(KEY_CACHE_TAG, null) ?: return null
         return RemoteRelease(tag, p.getString(KEY_CACHE_BODY, null))
     }

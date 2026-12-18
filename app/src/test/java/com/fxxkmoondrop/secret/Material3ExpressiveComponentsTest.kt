@@ -92,4 +92,35 @@ class Material3ExpressiveComponentsTest {
             }
         }
     }
+
+    @Test
+    fun mediumHeaderHeightTokenIs112Dp() {
+        assertEquals(112, M3Ui.HEADER_MEDIUM_DP)
+    }
+
+    @Test
+    fun iconChipRoleMapsSemanticCategoriesAndFallsBack() {
+        assertEquals(0, M3Ui.iconChipRole(R.drawable.ic_headphones))
+        assertEquals(0, M3Ui.iconChipRole(R.drawable.ic_bluetooth))
+        assertEquals(1, M3Ui.iconChipRole(R.drawable.ic_description))
+        assertEquals(1, M3Ui.iconChipRole(R.drawable.ic_bug_report))
+        assertEquals(1, M3Ui.iconChipRole(R.drawable.ic_copyright))
+        assertEquals(2, M3Ui.iconChipRole(R.drawable.ic_person))
+        assertEquals(2, M3Ui.iconChipRole(R.drawable.ic_group))
+
+        val unknownKey = -7
+        assertEquals(M3Ui.iconChipBucket(unknownKey), M3Ui.iconChipRole(unknownKey))
+    }
+
+    @Test
+    fun clampUiScaleClampsBoundsAndNonFiniteValues() {
+        assertEquals(0.8f, ThemeUtil.clampUiScale(0.5f), 0.001f)
+        assertEquals(0.8f, ThemeUtil.clampUiScale(0.8f), 0.001f)
+        assertEquals(1.0f, ThemeUtil.clampUiScale(1.0f), 0.001f)
+        assertEquals(1.2f, ThemeUtil.clampUiScale(1.2f), 0.001f)
+        assertEquals(1.2f, ThemeUtil.clampUiScale(9.0f), 0.001f)
+        assertEquals(1.0f, ThemeUtil.clampUiScale(Float.NaN), 0.001f)
+        assertEquals(1.0f, ThemeUtil.clampUiScale(Float.POSITIVE_INFINITY), 0.001f)
+        assertEquals(1.0f, ThemeUtil.clampUiScale(Float.NEGATIVE_INFINITY), 0.001f)
+    }
 }

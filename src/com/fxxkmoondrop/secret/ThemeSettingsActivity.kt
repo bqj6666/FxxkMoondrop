@@ -108,7 +108,7 @@ class ThemeSettingsActivity : BaseActivity() {
             sp().edit().putInt("nav_mode", if (mi == 0) 1 else 0).commit()
             // 只写偏好：主页在 onResume 检测到变化后自己重建，不把用户弹回去
         }
-        val scale = UiStyle.clampScale(sp().getFloat("ui_scale", 1f))
+        val scale = ThemeUtil.clampUiScale(sp().getFloat("ui_scale", 1f))
         // 标题行：左侧说明这是哪一项，右侧显示当前百分比（此前只有一句「当前 100%」，没有项名）
         val titleRow = LinearLayout(this)
         titleRow.orientation = LinearLayout.HORIZONTAL

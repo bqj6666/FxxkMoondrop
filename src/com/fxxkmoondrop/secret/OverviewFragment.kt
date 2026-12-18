@@ -70,10 +70,15 @@ class OverviewFragment : Fragment() {
     private var cardSurfaceColor = 0
     private var ancStatus: TextView? = null
     private var ancTitle: TextView? = null
+    private var ancHint: TextView? = null
     private var ancBtnRow: LinearLayout? = null
     private var gaiaStateVal: TextView? = null
     private var headsetStateVal: TextView? = null
     private var battVal: TextView? = null
+    private var statusPanelView: View? = null
+    private var appVersionText = ""
+    private var connectGuideCard: View? = null
+    private var connectGuideSpacer: View? = null
     private var devInfoCard: View? = null
     private var devInfoSpacer: View? = null
     private var heroPulseAnim: android.animation.ValueAnimator? = null
@@ -99,8 +104,8 @@ class OverviewFragment : Fragment() {
     @Volatile private var lastRefreshAncMs = 0L  // alpha2.28: refreshAnc 节流 // alpha2.26.2: 抗风按钮列（用户可选隐藏）
     private var ancMode = -1
     private var dcControlCard: LinearLayout? = null  // alpha2.31
-    // alpha2.28: ANC icon bitmap cache (4 modes x 2 colors = 8 slots)
-    private var ancIconCache: Array<android.graphics.drawable.Drawable?>? = null
+    // alpha2.28: ANC icon drawable cache keyed by (mode, color)
+    private var ancIconCache: HashMap<Long, android.graphics.drawable.Drawable>? = null
     @Volatile private var moonProcState = Lang.t("未知", "Unknown")
     private val autoRefreshHandler = Handler(Looper.getMainLooper())
     private val viewHandler = Handler(Looper.getMainLooper())
@@ -172,8 +177,9 @@ class OverviewFragment : Fragment() {
 
         // ── 官方 StatusHeader（LSPosed Manager 同款：纯色胶囊 / 圆形指示器 / 呼吸 / 徽章 / 全圆角；内容居中）──
         val statusPanel = android.widget.FrameLayout(requireContext())
+        statusPanelView = statusPanel
         val panelBg = GradientDrawable()
-        // alpha2.53: 英雄卡改用强调色（原来用 container，深色下偏灰发闷）
+        // alpha2.53: 英雄卡底色由 updateRunStatus 按连接态统一切换
         panelBg.setColor(pal0.primary)
         panelBg.setCornerRadii(floatArrayOf(dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(),
                 dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat()))
@@ -196,7 +202,7 @@ class OverviewFragment : Fragment() {
         val silp = android.widget.FrameLayout.LayoutParams(dp(22), dp(22))
         silp.gravity = Gravity.CENTER
         statusIconChip!!.addView(statusIcon, silp)
-        // 官方 Active 呼吸（1.0 -> 1.05, 1900ms REVERSE）
+        // 官方 Active 呼吸（1.0 -> 1.05, 1900ms REVERSE），由 updateRunStatus 按连接状态启停
         if (Motion.animationsEnabled(requireContext())) {
             val pulse = android.animation.ValueAnimator.ofFloat(1f, 1.05f)
             pulse.duration = 1900
@@ -207,14 +213,13 @@ class OverviewFragment : Fragment() {
                 statusIconChip?.scaleX = v
                 statusIconChip?.scaleY = v
             }
-            pulse.start()
             heroPulseAnim = pulse
         }
         heroRow.addView(statusIconChip, LinearLayout.LayoutParams(dp(44), dp(44)))
         val chipLp = statusIconChip!!.layoutParams as LinearLayout.LayoutParams
         chipLp.marginEnd = dp(14)
         statusIconChip!!.layoutParams = chipLp
-        // 文本列：状态词（titleMedium）+ 版本（bodyMedium）——对齐 LSPosed 英雄卡
+        // 文本列：状态词（titleMedium）+ 副标题（bodyMedium）
         val texts = LinearLayout(requireContext())
         texts.orientation = LinearLayout.VERTICAL
         texts.gravity = Gravity.START
@@ -223,7 +228,7 @@ class OverviewFragment : Fragment() {
         svcStatus!!.isSingleLine = true
         svcStatus!!.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         svcStatus!!.setTextColor(pal0.onPrimary)
-        svcStatus!!.text = Lang.t("运行中", "Running")
+        svcStatus!!.text = Lang.t("耳机未连接", "Earbuds disconnected")
         texts.addView(svcStatus)
         texts.addView(spacer(dp(4)))
         statusSub = TextView(requireContext())
@@ -232,13 +237,15 @@ class OverviewFragment : Fragment() {
         statusSub!!.setTextColor((pal0.onPrimary and 0x00FFFFFF) or 0xB3000000.toInt())
         statusSub!!.isSingleLine = true
         statusSub!!.gravity = Gravity.START
-        try {
+        appVersionText = try {
             val pi = requireContext().packageManager.getPackageInfo(requireContext().packageName, 0)
             // 3.0.3: 去掉 "Alpha" 后缀，直接显示正式版本号（V3.0.3）
-            statusSub!!.text = "V" + (pi.versionName ?: "").removePrefix("alpha")
+            val raw = (pi.versionName ?: "").removePrefix("alpha")
+            if (raw.isNotEmpty()) "V$raw" else ""
         } catch (_: Exception) {
-            statusSub!!.text = ""
+            ""
         }
+        statusSub!!.text = appVersionText
         texts.addView(statusSub, LinearLayout.LayoutParams(-2, -2))
 
         heroRow.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
@@ -280,16 +287,14 @@ class OverviewFragment : Fragment() {
         // ── alpha2.4: 运行状态面板（GAIA 连接 / 耳机连接 / 左右耳电量）──
         buildStatusPanel(root)
 
-        root.addView(spacer(dp(16)))
-
-        // ── alpha2.52: 设备信息卡（设备名称 / 设备地址 / 型号档案）——
-        // 三个值均取自既有数据源（GAIA 连接名 / HeadsetGate / 型号档案库），未连接时占位
-        buildDeviceInfoCard(root)
-
         val devSp = spacer(dp(16))
         devSp.visibility = View.GONE
         devInfoSpacer = devSp
         root.addView(devSp)
+
+        // ── alpha2.52: 设备信息卡（设备名称 / 设备地址 / 型号档案）——
+        // 三个值均取自既有数据源（GAIA 连接名 / HeadsetGate / 型号档案库），未连接时隐藏
+        buildDeviceInfoCard(root)
 
         // ── 降噪控制（GAIA 直连）──
         ancTitle = TextView(requireContext())
@@ -297,12 +302,10 @@ class OverviewFragment : Fragment() {
         ancTitle!!.textSize = 14f
         ancTitle!!.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         ancTitle!!.setTextColor(pal0.primary)
-        ancTitle!!.setPadding(dp(8), dp(4), dp(8), dp(8))
+        ancTitle!!.setPadding(dp(8), dp(24), dp(8), dp(8))
         root.addView(ancTitle, lp(false))
         // alpha2.7: 始终显示，未连接时按钮禁用（视觉置灰）
         ancTitle!!.visibility = View.VISIBLE
-
-        root.addView(spacer(dp(4)))
 
         // alpha1.20: 弹窗同款三按钮（圆形按钮 + 图标 + 小字），高亮=当前模式（与 Google 弹窗一致）
         // 3.0.5: 4 -> 5 列。自适应列初始隐藏，由 updateAncStatus 按设备能力决定可见性
@@ -313,8 +316,7 @@ class OverviewFragment : Fragment() {
         val ancRow = LinearLayout(requireContext())
         ancRow.orientation = LinearLayout.HORIZONTAL
         ancRow.gravity = Gravity.CENTER
-        // alpha2.26.2: Material Experience —— M3 圆角卡片容器（card 色 + 28dp 圆角）
-        ancRow.setPadding(dp(16), dp(16), dp(16), dp(16))
+        ancRow.setPadding(0, 0, 0, dp(4))
         // alpha2.52: 走统一卡片外观（AMOLED 纯黑下带发丝描边，避免卡片与背景同色"消失"）
 
         // 出场顺序与通知栏按钮同源（[AncProfileLib.ANC_UI_ORDER]）：降噪 / 关闭 / 通透 打头，
@@ -392,13 +394,20 @@ class OverviewFragment : Fragment() {
         ancBtnRow = ancRow
         root.addView(ancBtnRow, lp(false))
         ancBtnRow!!.visibility = View.VISIBLE // alpha2.7: 始终显示，未连接时按钮禁用
+        val hintTv = TextView(requireContext())
+        hintTv.text = Lang.t("连接耳机后可切换降噪模式", "Connect earbuds to switch noise-control modes")
+        hintTv.textSize = 12f
+        hintTv.setTextColor(onVariant)
+        hintTv.setPadding(dp(8), dp(6), dp(8), 0)
+        ancHint = hintTv
+        root.addView(hintTv, lp(false))
         // alpha2.26.2: 按用户设置应用抗风按钮可见性
         val showWindInit = requireContext().getSharedPreferences("cfg", 0)
                 .getBoolean("show_wind", true)
         ancWindCol?.visibility = if (showWindInit) View.VISIBLE else View.GONE
         ancAdaptCol?.visibility = View.GONE // 3.0.5: 等能力上报再决定
 
-        root.addView(spacer(dp(8)))
+        root.addView(spacer(dp(16)))
 
         // ── 3.2.12: 均衡器入口 ──
         // 均衡器走 9ECA 私有协议，只有蓝讯 / 中科系主控的型号才提供该服务（高通 GAIA 系没有）。
@@ -559,7 +568,7 @@ class OverviewFragment : Fragment() {
             val ledBtn = holder.findViewWithTag<View>("it_btn")
             ledBtn?.contentDescription = Lang.t("指示灯", "Indicator") + ": " + ledNames[lm]
             ledBtn?.setOnClickListener {
-                DeviceControlBridge.setLed(lm)
+                DeviceControlBridge.setLed(if (lm == 0) 1 else 0)
                 refreshDcHighlight()
             }
             val sz = dp(48)
@@ -636,38 +645,95 @@ class OverviewFragment : Fragment() {
         }
 
         // alpha2.52: 点击后短暂禁用，防止连点重复触发刷新
-        // 3.3.x: 加载反馈改为**按钮内部**替换成官方 LoadingIndicator（M3 Expressive 加载组件），
-        // 不再在页面顶部单独挂一条 linear 进度条 —— 进度就该长在触发它的那个控件上。
         val refreshBox = android.widget.FrameLayout(requireContext())
-        // 禁用/启用完全由加载态驱动（见 showRefreshBar / stopRefreshSpinner）：
-        // 之前用 1500ms 防连点，时间一到按钮就自己解禁，而刷新还在跑 —— 加载中看着像可点。
-        val refreshBtn = makeButton(Lang.t("刷新状态", "Refresh"),
-                R.drawable.ic_refresh, container, onContainer, 0L) {
+        val refreshBtn = M3Ui.actionButton(
+                requireContext(),
+                Lang.t("刷新状态", "Refresh"),
+                R.drawable.ic_refresh,
+                pal0.secondaryContainer,
+                pal0.onSecondaryContainer,
+                View.OnClickListener {
                     showRefreshBar()
                     // 用户明确点刷新：支持列表强制重读一次（连接后已读过一次）
                     runCatching { GaiaBleClient.getInstance().requestSupportedFeatures(force = true) }
                     refreshAnc()
-                }
+                },
+                medium = false)
+        refreshBtn.minWidth = dp(148)
+        refreshBtn.minimumWidth = dp(148)
         refreshBox.addView(refreshBtn, android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
                 android.widget.FrameLayout.LayoutParams.WRAP_CONTENT))
         val refreshSpin = com.google.android.material.loadingindicator.LoadingIndicator(requireContext())
-        refreshSpin.indicatorSize = dp(22)
-        refreshSpin.setIndicatorColor(onContainerColor)
+        refreshSpin.indicatorSize = dp(20)
+        refreshSpin.setIndicatorColor(pal0.onSecondaryContainer)
         refreshSpin.visibility = View.GONE
         refreshBox.addView(refreshSpin, android.widget.FrameLayout.LayoutParams(
-                dp(22), dp(22), Gravity.CENTER))
-        refreshBox.addView(View(requireContext()), android.widget.FrameLayout.LayoutParams(-1, dp(2)))
+                dp(20), dp(20), Gravity.CENTER))
         this.refreshBtn = refreshBtn
         this.refreshSpin = refreshSpin
-        root.addView(refreshBox, LinearLayout.LayoutParams(-1, -2))
+        root.addView(refreshBox, LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(8)
+        })
 
-        root.addView(spacer(dp(12)))
+        val guideSp = spacer(dp(16))
+        connectGuideSpacer = guideSp
+        root.addView(guideSp)
 
-        root.addView(spacer(dp(20)))
+        val guideInner = LinearLayout(requireContext())
+        guideInner.orientation = LinearLayout.VERTICAL
+        guideInner.gravity = Gravity.CENTER_HORIZONTAL
+        guideInner.setPadding(dp(20), dp(20), dp(20), dp(20))
 
-        // alpha2.53: M3 LargeTopAppBar —— 大标题钉在上层，内容从下方穿过并随滚动收缩
-        val page = M3Ui.largeHeaderPage(requireActivity(), pal0, "MoonEar")
+        val guideChip = android.widget.FrameLayout(requireContext())
+        guideChip.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(pal0.secondaryContainer)
+        }
+        val guideIc = ImageView(requireContext())
+        guideIc.setImageResource(R.drawable.ic_bluetooth)
+        guideIc.imageTintList = ColorStateList.valueOf(pal0.onSecondaryContainer)
+        guideChip.addView(guideIc, android.widget.FrameLayout.LayoutParams(
+                dp(24), dp(24), Gravity.CENTER))
+        guideInner.addView(guideChip, LinearLayout.LayoutParams(dp(48), dp(48)))
+        guideInner.addView(spacer(dp(12)))
+
+        val guideTitle = TextView(requireContext())
+        guideTitle.text = Lang.t("尚未连接耳机", "No earbuds connected")
+        guideTitle.textSize = 16f
+        guideTitle.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        guideTitle.setTextColor(pal0.onSurface)
+        guideTitle.gravity = Gravity.CENTER
+        guideInner.addView(guideTitle, LinearLayout.LayoutParams(-2, -2))
+        guideInner.addView(spacer(dp(6)))
+
+        val guideSub = TextView(requireContext())
+        guideSub.text = Lang.t(
+                "在系统蓝牙中连接水月雨耳机后，这里将自动显示电量、降噪与扩展控制。",
+                "Connect your Moondrop earbuds in system Bluetooth settings to see battery, noise control, and extra features here.")
+        guideSub.textSize = 13f
+        guideSub.setTextColor(pal0.onVariant)
+        guideSub.gravity = Gravity.CENTER
+        guideSub.setLineSpacing(dp(2).toFloat(), 1.2f)
+        guideInner.addView(guideSub, LinearLayout.LayoutParams(-1, -2))
+        guideInner.addView(spacer(dp(14)))
+
+        val guideBtn = M3Ui.tonalButton(requireActivity(), pal0,
+                Lang.t("打开蓝牙设置", "Open Bluetooth settings")) {
+            runCatching { startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) }
+        }
+        guideInner.addView(guideBtn, LinearLayout.LayoutParams(-2, -2))
+
+        val guideCard = M3Ui.wrapInCard(requireContext(), pal0, guideInner)
+        connectGuideCard = guideCard
+        root.addView(guideCard, lp(false))
+
+        root.addView(spacer(dp(16)))
+
+        // alpha2.53: M3 TopAppBar —— 概览页使用中号展开高度，减少首屏顶部留白
+        val page = M3Ui.largeHeaderPage(requireActivity(), pal0, "MoonEar",
+                expandedDp = M3Ui.HEADER_MEDIUM_DP)
         page.sv.addView(root)
 
         // 菜单键由 MainActivity 统一提供（覆盖在 content 之上，所有 tab 常驻），
@@ -1133,40 +1199,106 @@ class OverviewFragment : Fragment() {
     }
 
     private fun updateStatus() {
-        // alpha2.53: 徽章显示当前耳机在用的编解码器，随连接状态刷新
-        statusBadge?.text = badgeText()
         refreshCodecBadge()
         updateRunStatus()
-        // alpha2.41.10: 主按钮已移除，运行状态统一由英雄卡展示
-        // alpha2.4: onResume 同步刷新状态面板（修复模拟恢复后电量行残留显示）
         updateStatusPanel()
     }
 
-    /** alpha1.11: 监听服务 + 降噪控制服务 整合为一项运行状态 */
-    private fun updateRunStatus() {
-        val svc = HeadsetDetectService.RUNNING
-        var ancSt = moonProcState
-        if (ancSt == null) ancSt = Lang.t("未知", "Unknown")
-        val ancOk = ancSt.contains("运行中")
-        val ancFrozen = ancSt.contains("冻结")
-        val text: String
-        if (svc && ancOk) {
-            text = Lang.t("运行中", "Running")
-        } else if (svc && ancFrozen) {
-            text = Lang.t("运行中（降噪控制已冻结）", "Running (ANC frozen)")
-        } else if (svc) {
-            text = Lang.t("监听运行中 · 降噪控制未运行", "Monitor running · ANC not running")
-        } else if (context?.let { KeepAlive.enabled(it) && !KeepAlive.shouldRecover(it) } == true) {
-            text = Lang.t("等待耳机连接", "Waiting for headset")
-        } else if (ancOk) {
-            text = Lang.t("监听未运行 · 降噪控制运行中", "Monitor not running · ANC running")
-        } else {
-            text = Lang.t("未运行", "Not running")
-        }
-        setHeroStatus(text)
+    private fun serviceShortState(svcRunning: Boolean, waiting: Boolean): String = when {
+        svcRunning -> Lang.t("服务运行中", "Service running")
+        waiting -> Lang.t("等待耳机连接", "Waiting for earbuds")
+        else -> Lang.t("监听未运行", "Monitor not running")
     }
 
-    /** alpha2.0 M3 英雄卡：状态 -> 官方图标（Material Icons）+ 纯文本，指示器色随状态 */
+    /** 根据真实耳机/GAIA 连接态与监听状态统一更新英雄卡文案、配色、图标与徽章。 */
+    private fun updateRunStatus() {
+        val ctx = context ?: return
+        val svcRunning = HeadsetDetectService.RUNNING ||
+                ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE).getBoolean("enable", true)
+        val waiting = !HeadsetDetectService.RUNNING &&
+                KeepAlive.enabled(ctx) && !KeepAlive.shouldRecover(ctx)
+        val realConn = HeadsetGate.getConnectedMac(ctx) != null
+        val gaia = GaiaBleClient.getInstance()
+        val gaiaConn = gaia.isConnected()
+        val sim = GaiaBleClient.isSimConnected()
+        val anyConn = realConn || gaiaConn || sim
+
+        val pal = ThemeUtil.Palette(ctx)
+        val cardBg: Int
+        val fg: Int
+        val iconRes: Int
+        val headline: String
+        val svcSummary = serviceShortState(svcRunning, waiting)
+        val verSuffix = if (appVersionText.isNotEmpty()) " · $appVersionText" else ""
+        val subtitle: String
+
+        when {
+            anyConn -> {
+                cardBg = pal.primary
+                fg = pal.onPrimary
+                iconRes = R.drawable.ic_headphones
+                headline = gaia.getConnectedDeviceName()?.takeIf { it.isNotBlank() }
+                        ?: if (sim) Lang.t("已连接（模拟）", "Connected (simulated)")
+                        else Lang.t("耳机已连接", "Earbuds connected")
+                subtitle = "$svcSummary$verSuffix"
+            }
+            svcRunning || waiting -> {
+                cardBg = pal.secondaryContainer
+                fg = pal.onSecondaryContainer
+                iconRes = R.drawable.ic_headphones
+                headline = Lang.t("耳机未连接", "Earbuds disconnected")
+                subtitle = "$svcSummary$verSuffix"
+            }
+            else -> {
+                cardBg = pal.errorContainer
+                fg = pal.onErrorContainer
+                iconRes = R.drawable.ic_block
+                headline = Lang.t("监听未运行", "Monitor not running")
+                subtitle = "${Lang.t("请在设置中开启后台监听", "Enable background monitor in Settings")}$verSuffix"
+            }
+        }
+
+        heroFg = fg
+        (statusPanelView?.background as? GradientDrawable)?.setColor(cardBg)
+        statusIcon?.let {
+            it.setImageResource(iconRes)
+            it.imageTintList = ColorStateList.valueOf(fg)
+        }
+        statusIconChip?.let {
+            val g = GradientDrawable()
+            g.shape = GradientDrawable.OVAL
+            g.setColor((fg and 0x00FFFFFF) or 0x26000000)
+            it.background = g
+        }
+        svcStatus?.text = headline
+        svcStatus?.setTextColor(fg)
+        statusSub?.text = subtitle
+        statusSub?.setTextColor((fg and 0x00FFFFFF) or 0xCC000000.toInt())
+
+        val link = linkTypeLabel()
+        statusBadge?.let { b ->
+            if (anyConn && link != null) {
+                b.text = badgeText()
+                b.setTextColor(cardBg)
+                (b.background as? GradientDrawable)?.setColor(fg)
+                b.visibility = View.VISIBLE
+            } else {
+                b.visibility = View.GONE
+            }
+        }
+
+        heroPulseAnim?.let { anim ->
+            if (anyConn && Motion.animationsEnabled(ctx)) {
+                if (!anim.isStarted) anim.start()
+                else if (anim.isPaused) anim.resume()
+            } else {
+                if (anim.isRunning) anim.pause()
+                statusIconChip?.scaleX = 1f
+                statusIconChip?.scaleY = 1f
+            }
+        }
+    }
+
     /** 官方 compositeOver：把半透明 src 叠在 dst 上（Compose compositeOverSurface 的 View 版） */
     private fun mixOver(src: Int, dst: Int): Int {
         val a = (src ushr 24) and 0xFF
@@ -1176,48 +1308,6 @@ class OverviewFragment : Fragment() {
         val g = (((src ushr 8) and 0xFF) * a + (((dst ushr 8) and 0xFF) * inv)) / 255
         val b = ((src and 0xFF) * a + ((dst and 0xFF) * inv)) / 255
         return 0xFF000000.toInt() or (r shl 16) or (g shl 8) or b
-    }
-
-    private fun setHeroStatus(text: String) {
-        var iconRes = R.drawable.ic_hourglass_empty
-        val label = text
-        // 3.3.2: 判据从 emoji 前缀改为**文字前缀**。
-        //
-        // 原实现靠 "✅" / "❄️" / "⚠️" / "⛔" 前缀区分状态 —— 等于把「状态」
-        // 编码进「展示文案」再解析回来：既脆弱（改文案就静默失效），
-        // 又逼着 UI 文案必须带 emoji。文案去掉 emoji 后这几行会全部落空，
-        // 状态一律显示成「检查中」+ 沙漏，属严重回归。
-        //
-        // 「冻结」必须**先于**「运行中」判断 —— 冻结态的文案是
-        // 「运行中（降噪控制已冻结）」，同样以「运行中」开头。
-        if (text.contains("冻结")) {
-            iconRes = R.drawable.ic_ac_unit
-        } else if (text.startsWith("运行中")) {
-            iconRes = R.drawable.ic_check
-        } else if (text.startsWith("监听")) {
-            iconRes = R.drawable.ic_warning
-        } else if (text.startsWith("未运行")) {
-            iconRes = R.drawable.ic_block
-        }
-        // 官方 StatusHeader：品牌后跟短状态词（Active/…），完整说明交给 detail 行
-        val shortWord: String
-        if (iconRes == R.drawable.ic_check) shortWord = Lang.t("运行中", "Running")
-        else if (iconRes == R.drawable.ic_ac_unit) shortWord = Lang.t("运行中", "Running")
-        else if (iconRes == R.drawable.ic_warning) shortWord = if (label.contains("监听未运行")) Lang.t("已停止", "Stopped") else Lang.t("监听中", "Monitoring")
-        else if (iconRes == R.drawable.ic_block) shortWord = Lang.t("未运行", "Not running")
-        else shortWord = Lang.t("检查中", "Checking")
-        statusIcon?.let {
-            it.setImageResource(iconRes)
-            it.imageTintList = ColorStateList.valueOf(heroFg)
-        }
-        statusIconChip?.let {
-            val g = GradientDrawable()
-            g.shape = GradientDrawable.OVAL
-            g.setColor((heroFg and 0x00FFFFFF) or 0x26000000)
-            it.background = g
-        }
-        svcStatus?.text = shortWord
-        svcStatus?.setTextColor(heroFg)
     }
 
     override fun onResume() {
@@ -1272,6 +1362,10 @@ class OverviewFragment : Fragment() {
         refreshBtn?.removeCallbacks(hideRefreshBar)
         refreshBtn = null
         refreshSpin = null
+        statusPanelView = null
+        ancHint = null
+        connectGuideCard = null
+        connectGuideSpacer = null
         devInfoCard = null
         devInfoSpacer = null
         dcControlCard = null
@@ -1319,15 +1413,13 @@ class OverviewFragment : Fragment() {
     /** alpha1.20: 主界面模式按钮图标（与 Google 弹窗同款绘制：电源/波浪/耳朵），颜色动态 */
     private fun buildMainModeIcon(mode: Int, px: Int, color: Int): android.graphics.drawable.Drawable? {
         // alpha2.52: 统一走 M3Ui 的 Material Symbols 矢量图标（主界面 / GMS 弹窗 / hook 面板同源）
-        // 选中态前景是 onPrimary（深色主题下不是白色），缓存键必须跟着改，否则深色下永不命中
-        val cacheKey = mode * 2 + (if (color == onPrimaryColor) 1 else 0)
-        val cache = ancIconCache
-        if (cache != null && cacheKey < cache.size) {
-            cache[cacheKey]?.let { return it }
+        val cacheKey = (mode.toLong() shl 32) or (color.toLong() and 0xFFFFFFFFL)
+        val cache = ancIconCache ?: HashMap<Long, android.graphics.drawable.Drawable>().also {
+            ancIconCache = it
         }
-        val drawable = M3Ui.ancModeDrawable(requireContext(), mode, px, color)
-        if (ancIconCache == null) ancIconCache = arrayOfNulls(8)
-        if (cacheKey < 8) ancIconCache!![cacheKey] = drawable
+        cache[cacheKey]?.let { return it }
+        val drawable = M3Ui.ancModeDrawable(requireContext(), mode, px, color) ?: return null
+        cache[cacheKey] = drawable
         return drawable
     }
 
@@ -1372,8 +1464,6 @@ class OverviewFragment : Fragment() {
      * 读不到时退回链路类型，再退到「未连接」，任何情况下不空着。
      */
     private fun refreshCodecBadge() {
-        // 免 root 不发起 su：拿不到编解码器就退回链路类型，不影响功能
-        if (!RootShell.isAvailable()) return
         // 无链路时不查（dumpsys 也在百毫秒级），并顺手清掉可能存在的过期值
         if (linkTypeLabel() == null) {
             codecLabel = null
@@ -1385,13 +1475,23 @@ class OverviewFragment : Fragment() {
         lastCodecQueryMs = now
         val owner = viewLifecycleOwner
         Thread {
-            val out = runRoot("dumpsys bluetooth_manager | grep -m1 'mCodecConfig:'")
-            val name = Regex("codecName:([A-Za-z0-9 ]+)").find(out ?: "")?.groupValues?.get(1)?.trim()
-            viewHandler.post {
-                codecQuerying = false
-                if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                    if (!name.isNullOrEmpty()) codecLabel = name
-                    statusBadge?.text = badgeText()
+            var name: String? = null
+            try {
+                // 免 root 不发起 su：拿不到编解码器就退回链路类型，不影响功能
+                if (!RootShell.isAvailable()) return@Thread
+                val out = runRoot("dumpsys bluetooth_manager | grep -m1 'mCodecConfig:'")
+                name = Regex("codecName:([A-Za-z0-9 ]+)").find(out ?: "")?.groupValues?.get(1)?.trim()
+            } finally {
+                viewHandler.post {
+                    codecQuerying = false
+                    if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                        val link = linkTypeLabel()
+                        if (link != null && !name.isNullOrEmpty()) codecLabel = name
+                        statusBadge?.let {
+                            it.text = badgeText()
+                            it.visibility = if (link != null) View.VISIBLE else View.GONE
+                        }
+                    }
                 }
             }
         }.start()
@@ -1478,11 +1578,13 @@ class OverviewFragment : Fragment() {
 
     private fun updateAncStatus() {
         updateRunStatus()
-        // alpha2.53: 徽章随连接状态同步刷新。
-        // 断开时 stateReceiver 只走 updateAncStatus（不走 updateStatus），
-        // 不在这里刷就会出现「已断连但仍显示 LDAC」。
+        // alpha2.53: 徽章随连接状态同步刷新（未连接时隐藏，不再与未连接提示重复）。
         refreshCodecBadge()
-        statusBadge?.text = badgeText()
+        val link = linkTypeLabel()
+        statusBadge?.let {
+            it.text = badgeText()
+            it.visibility = if (link != null) View.VISIBLE else View.GONE
+        }
         // alpha1.4: 降噪控制区块仅随真实耳机连接显示（模拟按钮不影响）
         val realConnected = HeadsetGate.getConnectedMac(requireContext()) != null
         // 3.2.10: 判据修正 —— 等待 GAIA 服务发现真正就绪再解锁降噪按钮。
@@ -1492,12 +1594,6 @@ class OverviewFragment : Fragment() {
             false
         }
         val ancEnabled = realConnected && gaiaReady
-        // 3.2.7: 设备已连接且能力探测**明确判定无 ANC**（probe.status()==2）时，
-        // 整个降噪区块（标题 + 按钮行）隐藏。此前是无条件显示，于是像 U.C.T.S(MD-OWS-014)
-        // 这种硬件本身就没有降噪的型号，主界面会挂着一排点了没反应的降噪按钮（issue #9）。
-        // 弹窗与通知本来就按能力处理（status==2 隐藏 mode bar / supportedUiModes 为空则无按钮），
-        // 这里只是把主界面补齐到同一条规则上。
-        // 未连接、或能力尚未探明（status==0）时维持既有行为：显示但置灰 —— 避免连接期间闪烁。
         val showAncBlock = !realConnected || try {
             GaiaBleClient.getInstance().ancCapabilityStatus() != 2
         } catch (_: Throwable) {
@@ -1505,13 +1601,12 @@ class OverviewFragment : Fragment() {
         }
         ancTitle?.let {
             it.visibility = if (showAncBlock) View.VISIBLE else View.GONE
-            it.alpha = if (ancEnabled) 1f else 0.45f
+            it.alpha = 1f
         }
         ancBtnRow?.let { it.visibility = if (showAncBlock) View.VISIBLE else View.GONE }
-        // 3.2.12: 均衡器入口只在设备确实提供 9ECA 服务时出现
+        ancHint?.visibility = if (showAncBlock && !ancEnabled) View.VISIBLE else View.GONE
+        // 3.2.12: 均衡器入口仅在 Moondrop 设备出现
         eqRow?.let {
-            // 均衡器现在走经典蓝牙 SPP（0A05 读 / 0A06 写），不再是 9ECA 私有服务：
-            // 只要是水月雨设备就先显示，页面自己读一次曲线来确认这台型号真的支持。
             val isMd = try {
                 DeviceMatcher.isMoondrop(GaiaBleClient.getInstance().getConnectedDeviceName())
             } catch (_: Throwable) {
@@ -1519,17 +1614,6 @@ class OverviewFragment : Fragment() {
             }
             it.visibility = if (isMd) View.VISIBLE else View.GONE
         }
-        // 3.2.20: 档位可见性统一按「型号档案声明支持」+「用户设置」决定。
-        //
-        // 原来只门控自适应(4) 一档，0..3 恒显示 —— 于是像知更鸟这类只有 2 档的设备
-        // （档案 setMap=[-1,1,2,-1]）会多出「关闭」「抗风噪」两个点了没反应的死按钮。
-        // 用户的原话是「透传按钮貌似是个摆设」，正是同一类问题。
-        //
-        // 规则（与设备详情面板、通知栏共用同一份 supportedUiModes）：
-        //   · 档案声明支持该档 -> 显示；声明不支持(-1) -> 隐藏
-        //   · 能力尚未探明（空数组）-> 维持既有「显示但置灰」，避免连接期间闪烁
-        //   · 抗风(3) 另受用户开关 show_wind 约束（沿用既有设置项）
-        //   · 自适应(4) 另要求 realConnected（连接后能力才会被探到；断开即收回）
         ancCols?.let { cols ->
             val uiModes = try {
                 GaiaBleClient.getInstance().supportedUiModes()
@@ -1550,23 +1634,49 @@ class OverviewFragment : Fragment() {
                 col.visibility = if (supported && byUser && needsConn) View.VISIBLE else View.GONE
             }
         }
+        ancBtnRow?.let { row ->
+            val visibleCols = ArrayList<LinearLayout>()
+            for (ci in 0 until row.childCount) {
+                val col = row.getChildAt(ci) as? LinearLayout ?: continue
+                if (col.visibility == View.VISIBLE) visibleCols.add(col)
+            }
+            for (vi in visibleCols.indices) {
+                val holder = visibleCols[vi].getChildAt(0) ?: continue
+                val clp = holder.layoutParams as? LinearLayout.LayoutParams ?: continue
+                val wantL = if (vi == 0) 0 else dp(3)
+                val wantR = if (vi == visibleCols.lastIndex) 0 else dp(3)
+                if (clp.leftMargin != wantL || clp.rightMargin != wantR) {
+                    clp.leftMargin = wantL
+                    clp.rightMargin = wantR
+                    holder.layoutParams = clp
+                }
+            }
+        }
+        val disBg = (onSurfaceColor and 0x00FFFFFF) or 0x1F000000
+        val disFg = (onSurfaceColor and 0x00FFFFFF) or 0x61000000
         ancBtns?.let { btns ->
             for (i in btns.indices) {
                 val hol = btns[i] ?: continue
-                hol.isEnabled = ancEnabled   // 官方 disabled 态自带 38% 视觉，不额外压 alpha
-                val sel = (i == ancMode)
-                // 选中态交给官方 MaterialButton（isChecked 驱动容器色），图标单独换色
+                hol.isEnabled = ancEnabled
+                val sel = ancEnabled && (i == ancMode)
                 val mb = hol.findViewWithTag<View>("anc_btn")
                         as? com.google.android.material.button.MaterialButton
                 mb?.isChecked = sel
                 mb?.isEnabled = ancEnabled
+                mb?.backgroundTintList = if (ancEnabled) {
+                    ColorStateList(
+                            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                            intArrayOf(primaryColor, containerColor))
+                } else {
+                    ColorStateList.valueOf(disBg)
+                }
+                val fg = if (!ancEnabled) disFg else if (sel) onPrimaryColor else onContainerColor
                 val iv = hol.findViewWithTag<View>("fxxk_main_icon") as? ImageView
-                iv?.setImageDrawable(buildMainModeIcon(i, dp(18),
-                        if (sel) onPrimaryColor else onContainerColor))
-                iv?.alpha = if (ancEnabled) 1f else 0.38f
+                iv?.alpha = 1f
+                iv?.setImageDrawable(buildMainModeIcon(i, dp(18), fg))
                 ancLabels?.get(i)?.let {
-                    it.setTextColor(if (sel) onPrimaryColor else onContainerColor)
-                    it.alpha = if (ancEnabled) 1f else 0.4f
+                    it.alpha = 1f
+                    it.setTextColor(fg)
                 }
             }
         }
@@ -1612,55 +1722,23 @@ class OverviewFragment : Fragment() {
         // alpha2.8: 左右耳电量行出现/消失动画（Material fade+slide）
         battRow?.let { row ->
             val show = mac != null
-            if (show != battRowShown) {
+            if (show != battRowShown || !row.isLaidOut) {
                 battRowShown = show
-                if (show) {
-                    row.visibility = View.VISIBLE
-                    if (row.isLaidOut) {
-                        row.alpha = 0f
-                        row.translationY = dp(8).toFloat()
-                        row.animate().alpha(1f).translationY(0f)
-                                .setDuration(Motion.MEDIUM1)
-                                .setInterpolator(Motion.enter()).start()
-                    }
-                } else {
-                    if (row.isLaidOut) {
-                        row.animate().alpha(0f).translationY(dp(8).toFloat())
-                                .setDuration(Motion.SHORT4)
-                                .setInterpolator(Motion.exit())
-                                .withEndAction { if (!battRowShown) row.visibility = View.GONE }
-                                .start()
-                    } else {
-                        row.visibility = View.GONE
-                    }
-                }
-            }
-            if (!row.isLaidOut) {
-                // 首次布局前：直接应用可见性，避免默认 VISIBLE 与逻辑状态不一致
-                row.visibility = if (show) View.VISIBLE else View.GONE
-                row.alpha = 1f
-                row.translationY = 0f
+                M3Ui.setRowVisible(row, show, animate = row.isLaidOut)
             }
         }
     }
 
     /** alpha2.4: 运行状态面板（GAIA 连接 / 耳机连接 / 左右耳电量；分组卡官方样式） */
     private fun buildStatusPanel(root: LinearLayout) {
-        val card = LinearLayout(requireContext())
-        card.orientation = LinearLayout.VERTICAL
-
-        card.addView(makeStatusRow(R.drawable.ic_bluetooth, Lang.t("GAIA 状态", "GAIA Status"), 0),
-                LinearLayout.LayoutParams(-1, -2))
-        card.addView(makeStatusRow(R.drawable.ic_headphones, Lang.t("耳机连接", "Earbud Connection"), 1),
-                LinearLayout.LayoutParams(-1, -2))
-        battRow = makeStatusRow(R.drawable.ic_battery_full, Lang.t("左右耳电量", "L/R Battery"), 2)
-        // alpha2.52: 新建行默认 GONE 并把动画状态复位。
-        // 原实现新建行是默认 VISIBLE，而 battRowShown 初始为 false，
-        // 当 show==false 时 `show != battRowShown` 判定不成立 -> 漏掉隐藏 -> 未连接时残留显示。
+        val pal = ThemeUtil.Palette(requireContext())
+        val rowGaia = makeStatusRow(R.drawable.ic_bluetooth, Lang.t("GAIA 状态", "GAIA Status"), 0)
+        val rowHeadset = makeStatusRow(R.drawable.ic_headphones, Lang.t("耳机连接", "Earbud Connection"), 1)
+        val rowBatt = makeStatusRow(R.drawable.ic_battery_full, Lang.t("左右耳电量", "L/R Battery"), 2)
         battRowShown = false
-        battRow?.visibility = View.GONE
-        card.addView(battRow, LinearLayout.LayoutParams(-1, -2))
-        root.addView(M3Ui.wrapInCard(requireContext(), ThemeUtil.Palette(requireContext()), card), lp(false))
+        rowBatt.visibility = View.GONE
+        battRow = rowBatt
+        root.addView(M3Ui.groupCard(requireActivity(), pal, rowGaia, rowHeadset, rowBatt), lp(false))
     }
 
     private fun makeStatusRow(iconRes: Int, title: String, which: Int): LinearLayout {
@@ -1670,15 +1748,24 @@ class OverviewFragment : Fragment() {
         // M3 单行列表规范：行高 56dp（垂直内边距 8dp，由 minimumHeight 撑住），水平 16dp
         row.setPadding(dp(16), dp(8), dp(16), dp(8))
         row.minimumHeight = dp(56)
+        val p0 = ThemeUtil.Palette(requireContext())
+        val (chipBgCol, chipFgCol) = M3Ui.iconChipColors(p0, iconRes)
+        val iconChip = android.widget.FrameLayout(requireContext())
+        iconChip.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(chipBgCol)
+        }
         val ic = ImageView(requireContext())
         ic.setImageResource(iconRes)
-        ic.imageTintList = ColorStateList.valueOf(onContainerColor)
-        val ilp = LinearLayout.LayoutParams(dp(24), dp(24))
+        ic.imageTintList = ColorStateList.valueOf(chipFgCol)
+        iconChip.addView(ic, android.widget.FrameLayout.LayoutParams(
+                dp(22), dp(22), Gravity.CENTER))
+        val ilp = LinearLayout.LayoutParams(dp(40), dp(40))
         ilp.marginEnd = dp(16)
-        row.addView(ic, ilp)
+        row.addView(iconChip, ilp)
         val t = TextView(requireContext())
         t.text = title
-        t.textSize = 14f
+        t.textSize = 15f
         t.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         t.setTextColor(onSurfaceColor)
         row.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
@@ -1686,7 +1773,6 @@ class OverviewFragment : Fragment() {
         val valTv = TextView(requireContext())
         valTv.textSize = 13f
         valTv.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        val p0 = ThemeUtil.Palette(requireContext())
         valTv.setTextColor(p0.onSecondaryContainer)
         valTv.gravity = Gravity.CENTER
         valTv.isSingleLine = true
@@ -1709,23 +1795,20 @@ class OverviewFragment : Fragment() {
 
     /**
      * alpha2.52: 设备信息卡（设备名称 / 设备地址 / 型号档案）。
-     * 行结构与状态卡一致（M3 单行列表规范），数据全部来自既有来源，未连接时占位。
+     * 行结构与状态卡一致（M3 单行列表规范），数据全部来自既有来源，未连接时隐藏。
      */
     private fun buildDeviceInfoCard(root: LinearLayout) {
-        val card = LinearLayout(requireContext())
-        card.orientation = LinearLayout.VERTICAL
-
-        card.addView(makeStatusRow(R.drawable.ic_devices,
-                Lang.t("设备名称", "Device name"), 3), LinearLayout.LayoutParams(-1, -2))
-        card.addView(makeStatusRow(R.drawable.ic_settings_ethernet,
-                Lang.t("设备地址", "Device address"), 4), LinearLayout.LayoutParams(-1, -2))
-        card.addView(makeStatusRow(R.drawable.ic_tune,
-                Lang.t("型号档案", "Model profile"), 5), LinearLayout.LayoutParams(-1, -2))
-        // alpha2.52: 未连接 GAIA 时整卡（含外层 MaterialCardView 壳）隐藏
-        val wrapped = M3Ui.wrapInCard(requireContext(), ThemeUtil.Palette(requireContext()), card)
-        wrapped.visibility = View.GONE
-        devInfoCard = wrapped
-        root.addView(wrapped, lp(false))
+        val pal = ThemeUtil.Palette(requireContext())
+        val card = M3Ui.groupCard(
+            requireActivity(),
+            pal,
+            makeStatusRow(R.drawable.ic_devices, Lang.t("设备名称", "Device name"), 3),
+            makeStatusRow(R.drawable.ic_settings_ethernet, Lang.t("设备地址", "Device address"), 4),
+            makeStatusRow(R.drawable.ic_tune, Lang.t("型号档案", "Model profile"), 5)
+        )
+        card.visibility = View.GONE
+        devInfoCard = card
+        root.addView(card, lp(false))
     }
 
     private val DASH = "—"
@@ -1733,8 +1816,15 @@ class OverviewFragment : Fragment() {
     private fun applyStatusChip(tv: TextView?, active: Boolean, pal: ThemeUtil.Palette) {
         tv ?: return
         val bg = tv.background as? GradientDrawable
-        bg?.setColor(if (active) pal.container else pal.surfaceContainerHigh)
-        tv.setTextColor(if (active) pal.onContainer else pal.onVariant)
+        if (active) {
+            bg?.setColor(pal.container)
+            bg?.setStroke(0, 0)
+            tv.setTextColor(pal.onContainer)
+        } else {
+            bg?.setColor(pal.surfaceContainerHighest)
+            bg?.setStroke(M3Ui.hairline(requireContext()), pal.cardStroke)
+            tv.setTextColor(pal.onVariant)
+        }
     }
 
     /** alpha2.4: 刷新运行状态面板（GAIA / 耳机 / 电量） */
@@ -1753,6 +1843,9 @@ class OverviewFragment : Fragment() {
         // alpha2.52: 设备信息卡与间距仅在 GAIA 已连接时显示
         devInfoCard?.visibility = if (g) View.VISIBLE else View.GONE
         devInfoSpacer?.visibility = if (g) View.VISIBLE else View.GONE
+        val anyConn = g || mac != null || sim
+        connectGuideCard?.visibility = if (anyConn) View.GONE else View.VISIBLE
+        connectGuideSpacer?.visibility = if (anyConn) View.GONE else View.VISIBLE
         val dn = GaiaBleClient.getInstance().getConnectedDeviceName()
         devNameVal?.text = dn ?: DASH
         devMacVal?.text = mac ?: DASH

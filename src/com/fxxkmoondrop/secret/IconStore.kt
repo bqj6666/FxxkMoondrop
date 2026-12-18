@@ -86,7 +86,18 @@ object IconStore {
     }
 
     fun readPng(ctx: Context, uri: Uri): ByteArray {
-        val bitmap = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                ?: throw IOException("Cannot open the selected image")
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IOException("Cannot decode the selected image")
+        }
+        var sample = 1
+        while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bitmap = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
                 ?: throw IOException("Cannot decode the selected image")
         try {
             val longSide = maxOf(bitmap.width, bitmap.height)
@@ -158,17 +169,22 @@ object IconStore {
         sp.edit().putInt(KEY_VER, sp.getInt(KEY_VER, 0) + 1).apply()
     }
 
+    private val legacyExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "IconStore-legacy").apply { isDaemon = true }
+    }
+
     /** 有 Root 时兼容写 GMS 老位置（纯增强；失败只记日志，不做任何提示）。 */
     private fun writeGmsLegacyIfRooted(ctx: Context, png: ByteArray) {
-        Thread {
+        legacyExecutor.execute {
             try {
-                if (!RootShell.isAvailable()) return@Thread
+                if (!RootShell.isAvailable()) return@execute
                 val tmp = File.createTempFile("moondrop-legacy-", ".png", ctx.cacheDir)
                 try {
                     tmp.outputStream().use { it.write(png) }
-                    val cmd = "cp '" + tmp.absolutePath + "' " + GMS_LEGACY_PATH +
-                            " && chown $(stat -c %u:%g /data/user/0/com.google.android.gms) " + GMS_LEGACY_PATH +
-                            " && chmod 644 " + GMS_LEGACY_PATH + " && echo OK"
+                    val qTmp = tmp.absolutePath.replace("'", "'\\''")
+                    val cmd = "cp '$qTmp' $GMS_LEGACY_PATH" +
+                            " && chown $(stat -c %u:%g /data/user/0/com.google.android.gms) $GMS_LEGACY_PATH" +
+                            " && chmod 644 $GMS_LEGACY_PATH && echo OK"
                     val out = RootShell.exec(cmd)
                     Log.i(TAG, "gms legacy write: " + (if (out != null && out.contains("OK")) "ok" else "skipped"))
                 } finally {
@@ -177,15 +193,15 @@ object IconStore {
             } catch (t: Throwable) {
                 Log.w(TAG, "gms legacy write failed: $t")
             }
-        }.start()
+        }
     }
 
     private fun clearGmsLegacyIfRooted() {
-        Thread {
+        legacyExecutor.execute {
             try {
-                if (!RootShell.isAvailable()) return@Thread
+                if (!RootShell.isAvailable()) return@execute
                 RootShell.exec("rm -f " + GMS_LEGACY_PATH)
             } catch (_: Throwable) { }
-        }.start()
+        }
     }
 }

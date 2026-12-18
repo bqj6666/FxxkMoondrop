@@ -91,4 +91,29 @@ class EqPresetStoreTest {
         assertEquals(0f, p.bands[0].gainDb, 1e-4f)
         assertFalse(p.bands[0] === pr.bands[0])
     }
+
+    @Test
+    fun encodeSanitizesNonFiniteAndDecodeRejectsCorruptedOrOversizedBands() {
+        val badFloats = EqPresetStore.Preset(
+            "nan", "BadFloats", Float.NaN,
+            listOf(MoondropEq.Band(1000, Float.POSITIVE_INFINITY, Float.NaN)), 1L
+        )
+        val encoded = EqPresetStore.encode(listOf(badFloats))
+        val decoded = EqPresetStore.decode(encoded)
+        assertEquals(1, decoded.size)
+        assertEquals(0f, decoded[0].preampDb, 1e-4f)
+        assertEquals(0f, decoded[0].bands[0].gainDb, 1e-4f)
+        assertEquals(1f, decoded[0].bands[0].q, 1e-4f)
+
+        val partialCorrupt = """[{"id":"a","name":"Bad","preamp":0,"bands":[{"f":100,"g":1,"q":1},"oops"]}]"""
+        assertTrue(EqPresetStore.decode(partialCorrupt).isEmpty())
+
+        val tooMany = (1..33).joinToString(",") { """{"f":1000,"g":0,"q":1}""" }
+        assertTrue(EqPresetStore.decode("""[{"id":"a","name":"Many","preamp":0,"bands":[$tooMany]}]""").isEmpty())
+
+        org.junit.Assert.assertNull(MoondropEq.decode(byteArrayOf(0x00, 0x05, 0, 0, 0, 0, 3, -24, 16, 0, 0)))
+        val emptyPre = MoondropEq.withAutoPreamp(MoondropEq.Profile(2f, mutableListOf()))
+        assertEquals(0f, emptyPre.preampDb, 1e-4f)
+        assertTrue(MoondropEq.magnitudeDb(MoondropEq.Profile(Float.NaN, mutableListOf(MoondropEq.Band(1000, Float.NaN, 0f))), -1.0).isFinite())
+    }
 }

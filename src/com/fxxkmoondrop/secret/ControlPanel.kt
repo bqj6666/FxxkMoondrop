@@ -326,6 +326,7 @@ object ControlPanel {
             val holder = FrameLayout(ctx)
             val b = View(ctx)
             b.tag = "dc_bg"
+            b.isDuplicateParentStateEnabled = true
             val g0 = GradientDrawable()
             g0.shape = GradientDrawable.OVAL
             g0.setColor(containerCol)
@@ -375,6 +376,7 @@ object ControlPanel {
             val holder = FrameLayout(ctx)
             val b = View(ctx)
             b.tag = "dc_bg"
+            b.isDuplicateParentStateEnabled = true
             val g0 = GradientDrawable()
             g0.shape = GradientDrawable.OVAL
             g0.setColor(containerCol)
@@ -388,7 +390,7 @@ object ControlPanel {
             il.gravity = Gravity.CENTER
             holder.addView(icon, il)
             holder.tag = "dc_btn_led_" + lm
-            holder.setOnClickListener { callbacks.setLed(lm) }
+            holder.setOnClickListener { callbacks.setLed(if (lm == 0) 1 else 0) }
             val sz = dp(48)
             col.addView(holder, LinearLayout.LayoutParams(sz, sz))
             val lbl = TextView(ctx)
@@ -429,17 +431,9 @@ object ControlPanel {
         val anyVisible = profile.hasGain || profile.hasLed || windVisible || codecVisible
         card.visibility = if (anyVisible) View.VISIBLE else View.GONE
 
-        // alpha2.39.1: 禁用态用暗中性灰（dark 下 onVariant 偏浅会发白），不发白
-        // system_neutral1_80 不是有效 tone（Android 只有 0/10/50/…/1000），原先恒走 fallback。
-        // 且禁用灰在两个主题下方向相反：深色要偏暗、浅色要偏亮，必须分主题取不同 tone。
-        val darkCp = ThemeUtil.isDark(ctx)
-        val grey = if (darkCp) ThemeUtil.dyn(ctx, "system_neutral1_800", 0xFF2A2A2E.toInt())
+        val pal = ThemeUtil.Palette(ctx)
+        val grey = if (pal.dark) ThemeUtil.dyn(ctx, "system_neutral1_800", 0xFF2A2A2E.toInt())
         else ThemeUtil.dyn(ctx, "system_neutral1_100", 0xFFE0E0E0.toInt())
-        val primary = ThemeUtil.dyn(ctx, "system_accent1_400",
-            if (ThemeUtil.isDark(ctx)) 0xFFD0BCFF.toInt() else 0xFF6750A4.toInt())
-        // 与 buildDcCard 初始底色一致：深色用 system_accent1_800（深紫），避免发白
-        val containerCal = ThemeUtil.dyn(ctx, "system_accent1_800",
-            if (ThemeUtil.isDark(ctx)) 0xFF4F378B.toInt() else 0xFFE8DEF8.toInt())
 
         val gLevel = state.gainLevel
         val ledOn = state.ledOn
@@ -465,7 +459,7 @@ object ControlPanel {
                         else -> false
                     }
                     // 同主界面：选中态底色是 primary，前景必须用 onPrimary 才满足对比度
-                    val iconColor = if (active) onPrimaryOf(ctx) else onContainerOf(ctx)
+                    val iconColor = if (active) pal.onPrimary else pal.onContainer
                     val featType = when (feature) { "gain" -> 1; "led" -> 2; else -> 0 }
                     if (!state.gaiaReady) {
                         holder.isEnabled = false
@@ -476,15 +470,15 @@ object ControlPanel {
                             g.setColor(grey)
                             bgV.background = M3Ui.pressRipple(ctx, g)
                         }
-                        iv?.setImageDrawable(DcIcons.build(ctx, featType, idx, dp(22), grey))
+                        iv?.setImageDrawable(DcIcons.build(ctx, featType, idx, dp(22), pal.onVariant))
                     } else {
                         holder.isEnabled = true
                         holder.alpha = 1f
                         if (bgV != null) {
                             val g = GradientDrawable()
                             g.shape = GradientDrawable.OVAL
-                            g.setColor(if (active) primary else containerCal)
-                            if (active) g.setStroke(dp(2), onPrimaryOf(ctx))
+                            g.setColor(if (active) pal.primary else pal.container)
+                            if (active) g.setStroke(dp(2), pal.onPrimary)
                             bgV.background = M3Ui.pressRipple(ctx, g)
                         }
                         iv?.setImageDrawable(DcIcons.build(ctx, featType, idx, dp(22), iconColor))
@@ -516,6 +510,7 @@ object ControlPanel {
                 android.util.Log.d(TAG, "settings switch inflated=$name root=" + v.javaClass.name +
                         " sw=" + (sw?.javaClass?.name ?: "null"))
                 if (sw != null) {
+                    (sw.parent as? android.view.ViewGroup)?.removeView(sw)
                     sw.tag = tag
                     sw.isClickable = true
                     sw.isFocusable = true
@@ -537,22 +532,6 @@ object ControlPanel {
         }
         return null
     }
-
-    /** 图标构建：与主界面 buildMainModeIcon 一致（系统 Canvas 绘制）。 */
-    private fun buildMainModeIcon(ctx: Context, mode: Int, px: Int, color: Int): android.graphics.drawable.Drawable? {
-        // alpha2.52: 统一走 M3Ui 的 Material Symbols 矢量图标（设置 hook 面板 / GMS 弹窗同源）
-        return M3Ui.ancModeDrawable(ctx, mode, px, color)
-    }
-
-    private fun onContainerOf(ctx: Context): Int = ThemeUtil.dyn(ctx, "system_accent1_50",
-        if (ThemeUtil.isDark(ctx)) 0xFF4F378B.toInt() else 0xFFE8DEF8.toInt())
-
-    /** 与 ThemeUtil.Palette.onPrimary 同源：primary 上的前景色（深色主题=深色，浅色主题=白）。 */
-    private fun onPrimaryOf(ctx: Context): Int =
-        if (ThemeUtil.isDark(ctx)) ThemeUtil.dyn(ctx, "system_accent1_900", 0xFF21005D.toInt())
-        else 0xFFFFFFFF.toInt()
-
-    private fun dp(ctx: Context, px: Int): Int = (px * ctx.resources.displayMetrics.density).toInt()
 
     private fun spacer(ctx: Context, h: Int): View {
         val v = View(ctx)

@@ -368,35 +368,39 @@ object GaiaCommands {
     /** 查询 PEQ 配置 */
     @JvmStatic fun srcGetPeqConfig(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_PEQ_CONFIG, seq, null)
 
-    /** 设置 PEQ 前置增益 */
+    /** 设置 PEQ 前置增益（委托 BleSourceProtocol 保留 s16le 与 USER_PEQ_PRESET） */
     @JvmStatic fun srcSetPeqPregain(seq: Int, pregain: Int): ByteArray =
-            srcCommand(SRC_CMD_SET_PEQ_PREGAIN, seq, byteArrayOf(pregain.toByte()))
+            BleSourceProtocol.cmdSetPeqPregain(seq, pregain)
 
     /** 查询 PEQ 点 */
     @JvmStatic fun srcGetPeqPoint(seq: Int, point: Int): ByteArray =
-            srcCommand(SRC_CMD_GET_PEQ_POINT, seq, byteArrayOf(point.toByte()))
+            BleSourceProtocol.cmdGetPeqPoint(seq, point)
 
-    /** 设置 PEQ 点（官方 setPoint: index, frequency, gain, q, filterType） */
+    /** 设置 PEQ 点（委托 BleSourceProtocol 保留 16 位 freq/gain/q） */
     @JvmStatic fun srcSetPeqPoint(seq: Int, index: Int, freq: Int, gain: Int, q: Int, filterType: Int): ByteArray =
-            srcCommand(SRC_CMD_SET_PEQ_POINT, seq, byteArrayOf(
-                    index.toByte(), freq.toByte(), gain.toByte(), q.toByte(), filterType.toByte()))
+            BleSourceProtocol.cmdSetPeqPoint(seq, index, freq, gain, q, filterType)
 
-    /** 提交 PEQ */
-    @JvmStatic fun srcCommitPeq(seq: Int, type: Int): ByteArray =
-            srcCommand(SRC_CMD_COMMIT_PEQ, seq, byteArrayOf(type.toByte()))
+    /** 提交 PEQ（委托 BleSourceProtocol 保留 16 位 revision） */
+    @JvmOverloads
+    @JvmStatic fun srcCommitPeq(seq: Int, type: Int, revision: Int = 0): ByteArray =
+            BleSourceProtocol.cmdCommitPeq(seq, type, revision)
 
     /** 查询麦克风增益 */
-    @JvmStatic fun srcGetMicGain(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_MIC_GAIN, seq, null)
+    @JvmStatic fun srcGetMicGain(seq: Int): ByteArray = BleSourceProtocol.cmdGetMicGain(seq)
 
-    /** 设置麦克风增益 */
+    /** 设置麦克风增益（委托 BleSourceProtocol 保留 s16le） */
     @JvmStatic fun srcSetMicGain(seq: Int, gain: Int): ByteArray =
-            srcCommand(SRC_CMD_SET_MIC_GAIN, seq, byteArrayOf(gain.toByte()))
+            BleSourceProtocol.cmdSetMicGain(seq, gain)
 
     /** 查询耳机颜色/语言/SN */
     @JvmStatic fun srcGetEarbudColor(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_EARBUD_COLOR, seq, null)
     @JvmStatic fun srcGetEarbudLanguage(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_EARBUD_LANGUAGE, seq, null)
-    @JvmStatic fun srcGetEarbudSnLeft(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_EARBUD_SN_LEFT, seq, null)
-    @JvmStatic fun srcGetEarbudSnRight(seq: Int): ByteArray = srcCommand(SRC_CMD_GET_EARBUD_SN_RIGHT, seq, null)
+    @JvmOverloads
+    @JvmStatic fun srcGetEarbudSnLeft(seq: Int, offset: Int = 0): ByteArray =
+            BleSourceProtocol.cmdGetEarbudSnLeft(seq, offset)
+    @JvmOverloads
+    @JvmStatic fun srcGetEarbudSnRight(seq: Int, offset: Int = 0): ByteArray =
+            BleSourceProtocol.cmdGetEarbudSnRight(seq, offset)
 
     /** Ping */
     @JvmStatic fun srcPing(seq: Int): ByteArray = srcCommand(SRC_CMD_PING, seq, null)
@@ -615,7 +619,16 @@ object GaiaCommands {
     @JvmStatic
     fun isFeaturePairList(payload: ByteArray?): Boolean {
         val p = payload ?: return false
-        return p.isNotEmpty() && p.size % 2 == 1 && (p[0].toInt() and 0xFF) <= 1
+        if (p.size == 1) return (p[0].toInt() and 0xFF) == 0
+        if (p.size < 3 || p.size % 2 != 1 || (p[0].toInt() and 0xFF) > 1) return false
+        var i = 1
+        while (i + 1 < p.size) {
+            val featureId = p[i].toInt() and 0xFF
+            val version = p[i + 1].toInt() and 0xFF
+            if (featureId > 0x7F || version < 1) return false
+            i += 2
+        }
+        return true
     }
 
     /** 能力位图是否被截断（位图长度非 4 的倍数，末尾 feature word 会丢失）。

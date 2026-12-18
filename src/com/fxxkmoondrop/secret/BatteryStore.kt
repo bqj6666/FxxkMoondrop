@@ -17,7 +17,8 @@ class BatteryStore {
         /** 系统广播电量 */
         @JvmStatic
         fun set(address: String?, level: Int) {
-            if (address != null && level >= 0) levels[address] = level
+            if (address == null) return
+            if (level in 0..100) levels[address] = level else levels.remove(address)
         }
 
         /** 系统广播电量读取 */
@@ -30,11 +31,11 @@ class BatteryStore {
         /** GAIA 左右耳电量写入；batteryId: 1=左耳 2=右耳 3=充电盒 */
         @JvmStatic
         fun setGaiaLevel(address: String?, batteryId: Int, level: Int) {
-            if (address == null || level < 0) return
+            if (address == null || level > 100) return
             when (batteryId) {
-                1 -> gaiaLeft[address] = level
-                2 -> gaiaRight[address] = level
-                3 -> gaiaCase[address] = level // alpha2.31: 充电盒独立缓存
+                1 -> if (level >= 0) gaiaLeft[address] = level else gaiaLeft.remove(address)
+                2 -> if (level >= 0) gaiaRight[address] = level else gaiaRight.remove(address)
+                3 -> if (level >= 0) gaiaCase[address] = level else gaiaCase.remove(address) // alpha2.31: 充电盒独立缓存
             }
         }
 

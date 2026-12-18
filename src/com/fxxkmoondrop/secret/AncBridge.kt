@@ -32,19 +32,23 @@ class AncBridge {
             CtrlBus.bind(ctx)
         }
 
+        /** 同步锁：保护模式缓存、防抖状态与回滚序号 */
+        private val stateLock = Any()
         /** 最新 ANC 模式缓存 */
         @Volatile
         private var currentMode = -1
         @Volatile
         private var currentModeVersion = 0 // 用于 UI 刷新
 
-        /** alpha1.20: 把当前模式广播给 GMS（弹窗按钮高亮用）；无 Context 时静默 */
+        /** alpha1.20: 把当前模式广播给 GMS（弹窗按钮高亮用）；无 Context 或未知档位时静默 */
         @JvmStatic
         fun sendModeState() {
+            val mode = synchronized(stateLock) { currentMode }
+            if (mode < 0) return
             val c = sCtx ?: return
             try {
                 val i = Intent(ACTION_FP_MODE_STATE)
-                i.putExtra("mode", currentMode)
+                i.putExtra("mode", mode)
                 i.setPackage("com.google.android.gms")
                 c.sendBroadcast(i)
             } catch (t: Throwable) {
@@ -81,41 +85,47 @@ class AncBridge {
         @JvmStatic
         fun getCurrentModeVersion(): Int = currentModeVersion
 
-        /** 由 GaiaBleClient 回调调用，更新模式 */
+        /** 由 GaiaBleClient 回调或回滚调用，更新模式（-1 表示复位为未知） */
         @JvmStatic
         fun notifyAncMode(mode: Int) {
-            if (mode >= 0 && mode < MODE_NAMES.size) {
+            if (mode != -1 && (mode < 0 || mode >= MODE_NAMES.size)) return
+            synchronized(stateLock) {
                 currentMode = mode
                 currentModeVersion++
+            }
+            if (mode >= 0) {
                 Log.d(TAG, "ANC mode updated: $mode (${MODE_NAMES[mode]})")
                 sendModeState() // alpha1.20: 通知 GMS 弹窗同步高亮
-                CtrlBus.postDcChanged() // alpha2.39: 推送跨进程状态给设备详情页
-                // 第 5 项：ANC 通知高亮跟随模式。
-                // 挂在这里而不是 GaiaBleClient.Callback.onAncMode —— 实测 GA2 的模式数据
-                // 走 AncBridge 内部回调（fetchAncMode / setAncMode 的 callback），
-                // 外层 callback 不一定被触发，挂外层会漏刷新。
-                sCtx?.let { DeviceNotif.refreshAnc(it) }
-                // 切片内容（蓝牙详情页那行）也要跟着变：notifyChange 才会让
-                // SliceLiveData 重新 bind，否则一直显示缓存里的旧 Slice。
-                sCtx?.let { c ->
-                    try {
-                        val addr = GaiaBleClient.getInstance().deviceAddress
-                        if (!addr.isNullOrEmpty()) c.contentResolver.notifyChange(
-                                HearableSliceProvider.uriFor(addr, null), null)
-                    } catch (_: Throwable) { }
-                }
-                // 3.2.12: 磁贴也挂这里 —— 它与通知栏是同一份「当前档位」的两种呈现，
-                // 挂在同一个点上才不会出现「通知栏已变、磁贴还是旧档位」
-                AncTileService.refreshAll(sCtx)
+            } else {
+                Log.d(TAG, "ANC mode reset to -1")
             }
+            CtrlBus.postDcChanged() // alpha2.39: 推送跨进程状态给设备详情页
+            // 第 5 项：ANC 通知高亮跟随模式。
+            // 挂在这里而不是 GaiaBleClient.Callback.onAncMode —— 实测 GA2 的模式数据
+            // 走 AncBridge 内部回调（fetchAncMode / setAncMode 的 callback），
+            // 外层 callback 不一定被触发，挂外层会漏刷新。
+            sCtx?.let { DeviceNotif.refreshAnc(it) }
+            // 切片内容（蓝牙详情页那行）也要跟着变：notifyChange 才会让
+            // SliceLiveData 重新 bind，否则一直显示缓存里的旧 Slice。
+            sCtx?.let { c ->
+                try {
+                    val addr = GaiaBleClient.getInstance().deviceAddress
+                    if (!addr.isNullOrEmpty()) c.contentResolver.notifyChange(
+                            HearableSliceProvider.uriFor(addr, null), null)
+                } catch (_: Throwable) { }
+            }
+            // 3.2.12: 磁贴也挂这里 —— 它与通知栏是同一份「当前档位」的两种呈现，
+            // 挂在同一个点上才不会出现「通知栏已变、磁贴还是旧档位」
+            AncTileService.refreshAll(sCtx)
         }
 
         /** 设置 ANC 模式（UI：0=关闭 1=降噪 2=透传 3=抗风 4=自适应 5=直播）
          *  alpha2.14: UI 模式直传 GaiaBleClient，由能力探测结果选择协议路径
          *  （AudioCuration / ANC V2 / ANC V1），设备枚举映射在 GaiaCommands.ancDevFromUi */
-        /** 最近一次下发（仅用于 200ms 重入去重） */
+        /** 最近一次下发与序号（仅用于 200ms 重入去重与防乱序回滚，受 stateLock 保护） */
         private var lastSentMode = -1
         private var lastSentAt = 0L
+        private var setSeq = 0L
 
         @JvmStatic
         fun setAncMode(mode: Int, source: String = "unknown") {
@@ -129,20 +139,25 @@ class AncBridge {
             // 「同档位回声」守卫拦不住；而弹窗被跳过时完全不复现。
             // 只拦面板来源，主界面 / 通知 / 快捷开关等用户操作不受影响。
             val fromPanel = source == "fp-popup" || source == "prefs"
-            if (fromPanel && mode != lastSentMode && nowMs - lastSentAt < 1200L) {
-                Log.i(TAG, "panel echo suppressed: $mode (last=$lastSentMode src=$source)")
-                return
+            val seq: Long
+            val prevMode: Int
+            synchronized(stateLock) {
+                if (fromPanel && mode != lastSentMode && nowMs - lastSentAt < 1200L) {
+                    Log.i(TAG, "panel echo suppressed: $mode (last=$lastSentMode src=$source)")
+                    return
+                }
+                if (mode == lastSentMode && nowMs - lastSentAt < 200L) {
+                    Log.d(TAG, "setAncMode reentry ignored: " + mode)
+                    return
+                }
+                lastSentMode = mode
+                lastSentAt = nowMs
+                seq = ++setSeq
+                prevMode = currentMode
             }
-            if (mode == lastSentMode && nowMs - lastSentAt < 200L) {
-                Log.d(TAG, "setAncMode reentry ignored: " + mode)
-                return
-            }
-            lastSentMode = mode
-            lastSentAt = nowMs
             Log.d(TAG, "setAncMode ui=$mode src=$source (path 由能力探测自动选择)")
             // alpha1.21: 乐观更新——GA2 AudioCuration 设备不回 ACK，不能依赖回调刷新
             // 缓存/弹窗高亮；先立即确认缓存并广播 GMS（设备真回包仍以设备为准覆盖）
-            val prevMode = currentMode
             notifyAncMode(mode)
             GaiaBleClient.getInstance().setAncMode(mode, object : GaiaBleClient.AncControlCallback {
                 override fun onAncModeResult(m: Int) {
@@ -150,9 +165,14 @@ class AncBridge {
                 }
 
                 override fun onAncError(message: String) {
+                    val isLatest = synchronized(stateLock) { seq == setSeq }
+                    if (!isLatest) {
+                        Log.d(TAG, "setAncMode stale error ignored seq=$seq: $message")
+                        return
+                    }
                     // alpha2.22: 发送被拒（能力未就绪/无ANC/不支持）时回滚乐观高亮，
                     // 让用户明确看到按钮没真正生效，避免"假高亮"误导
-                    Log.w(TAG, "setAncMode error: $message -> rollback highlight")
+                    Log.w(TAG, "setAncMode error: $message -> rollback highlight (prev=$prevMode)")
                     notifyAncMode(prevMode)
                 }
             })

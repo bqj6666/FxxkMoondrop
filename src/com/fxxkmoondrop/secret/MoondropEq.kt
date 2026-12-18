@@ -50,6 +50,7 @@ object MoondropEq {
      * 说明不是我们解出来的那种布局，宁可报「不认识」，也不要拿错误解释去画曲线/写回设备。
      */
     fun decode(p: ByteArray): Profile? {
+        if (p.size < 4 || p[0] != 0x00.toByte() || p[1] != 0x04.toByte()) return null
         val n = bandsFor(p.size) ?: return null
         for (i in 0 until n) if (p[2 + i * 7 + 6].toInt() != 0) return null
         fun s16(o: Int): Int {
@@ -72,8 +73,9 @@ object MoondropEq {
         require(n in 1..MAX_BANDS) { "bad band count $n" }
         val out = ByteArray(sizeFor(n))
         out[0] = 0x00; out[1] = 0x04
+        fun safeFinite(v: Float, fallback: Float = 0f): Float = if (v.isFinite()) v else fallback
         fun s16(o: Int, v: Float) {
-            val r = Math.round(v * GAIN_SCALE).coerceIn(-32768, 32767) and 0xFFFF
+            val r = Math.round(safeFinite(v) * GAIN_SCALE).coerceIn(-32768, 32767) and 0xFFFF
             out[o] = ((r shr 8) and 0xFF).toByte(); out[o + 1] = (r and 0xFF).toByte()
         }
         fun u16(o: Int, v: Int) {
@@ -85,7 +87,7 @@ object MoondropEq {
             val o = 2 + i * 7
             s16(o, if (i == 0) pr.preampDb else pr.bands[i - 1].gainDb)
             u16(o + 2, pr.bands[i].freq)
-            u16(o + 4, Math.round(pr.bands[i].q * Q_SCALE))
+            u16(o + 4, Math.round(safeFinite(pr.bands[i].q, 1f) * Q_SCALE))
             out[o + 6] = 0
         }
         s16(2 + n * 7, pr.bands[n - 1].gainDb)
@@ -104,29 +106,35 @@ object MoondropEq {
     /** 按 preamp 约等于 -最大正增益 补预增益，避免叠加削波（官方帧就是这个关系，误差 <=0.1 dB） */
     fun withAutoPreamp(pr: Profile): Profile {
         val p = pr.duplicate()
-        val max = p.bands.maxOf { it.gainDb }
+        val max = p.bands.map { it.gainDb }.filter { it.isFinite() }.maxOrNull() ?: 0f
         p.preampDb = if (max > 0f) -max else 0f
         return p
     }
 
     /** 频响预览用的幅度响应（dB），peaking 滤波器，RBJ cookbook 形式 */
     fun magnitudeDb(pr: Profile, hz: Double, fs: Double = 48000.0): Double {
-        var total = pr.preampDb.toDouble()
+        val basePre = if (pr.preampDb.isFinite()) pr.preampDb.toDouble() else 0.0
+        if (!fs.isFinite() || fs <= 0.0 || !hz.isFinite() || hz < 0.0 || hz > fs / 2.0) return basePre
+        var total = basePre
+        val w = 2 * Math.PI * hz / fs
+        val cw = Math.cos(w); val cw2 = Math.cos(2 * w); val sw = Math.sin(w); val sw2 = Math.sin(2 * w)
         for (b in pr.bands) {
-            val a = Math.pow(10.0, b.gainDb / 40.0)
-            val w0 = 2 * Math.PI * b.freq / fs
+            if (!b.gainDb.isFinite() || !b.q.isFinite()) continue
+            val a = Math.pow(10.0, b.gainDb.toDouble() / 40.0)
+            val freq = b.freq.toDouble().coerceIn(1.0, fs * 0.499)
+            val w0 = 2 * Math.PI * freq / fs
             val alpha = Math.sin(w0) / (2 * b.q.coerceAtLeast(0.05f))
             val cosw = Math.cos(w0)
             val b0 = 1 + alpha * a; val b1 = -2 * cosw; val b2 = 1 - alpha * a
             val a0 = 1 + alpha / a; val a1 = -2 * cosw; val a2 = 1 - alpha / a
-            val w = 2 * Math.PI * hz / fs
-            val cw = Math.cos(w); val cw2 = Math.cos(2 * w); val sw = Math.sin(w); val sw2 = Math.sin(2 * w)
             val numRe = b0 + b1 * cw + b2 * cw2
             val numIm = -(b1 * sw + b2 * sw2)
             val denRe = a0 + a1 * cw + a2 * cw2
             val denIm = -(a1 * sw + a2 * sw2)
-            val mag = Math.sqrt(numRe * numRe + numIm * numIm) / Math.sqrt(denRe * denRe + denIm * denIm)
-            total += 20 * Math.log10(mag)
+            val denSq = denRe * denRe + denIm * denIm
+            if (denSq <= 1e-24) continue
+            val mag = Math.sqrt(numRe * numRe + numIm * numIm) / Math.sqrt(denSq)
+            if (mag > 1e-12 && mag.isFinite()) total += 20 * Math.log10(mag)
         }
         return total
     }

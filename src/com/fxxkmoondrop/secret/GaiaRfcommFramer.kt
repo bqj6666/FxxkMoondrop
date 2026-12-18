@@ -45,10 +45,46 @@ class GaiaRfcommFramer {
         private const val VERSION_WITH_LENGTH_EXTENSION = 4
         /** PDU 中 cmdValue 头占 4 字节（vendor 2B + cmdValue 2B） */
         private const val PDU_HEADER_SIZE = 4
+        /** 单帧合理载荷上限，防止 0xFF 噪点吞掉后续全部流 */
+        private const val MAX_FRAME_PAYLOAD = 1024
+        private const val FEATURE_PUDDING_GAIN = 0x1E
+        private const val FEATURE_PUDDING_LED = 0x26
     }
 
     /** 待切分缓冲（包含半截帧） */
-    private val buf = ArrayList<Byte>(128)
+    private var data = ByteArray(128)
+    private var head = 0
+    private var tail = 0
+
+    private fun byteAt(index: Int): Int = data[head + index].toInt() and 0xFF
+
+    private fun append(chunk: ByteArray) {
+        if (chunk.isEmpty()) return
+        val curLen = tail - head
+        val need = curLen + chunk.size
+        if (tail + chunk.size <= data.size) {
+            System.arraycopy(chunk, 0, data, tail, chunk.size)
+            tail += chunk.size
+            return
+        }
+        if (need <= data.size) {
+            if (curLen > 0) System.arraycopy(data, head, data, 0, curLen)
+            head = 0
+            tail = curLen
+            System.arraycopy(chunk, 0, data, tail, chunk.size)
+            tail += chunk.size
+            return
+        }
+        var cap = data.size
+        while (cap < need) cap *= 2
+        val grown = ByteArray(cap)
+        if (curLen > 0) System.arraycopy(data, head, grown, 0, curLen)
+        head = 0
+        tail = curLen
+        System.arraycopy(chunk, 0, grown, tail, chunk.size)
+        tail += chunk.size
+        data = grown
+    }
 
     /**
      * 喂入一个 burst 的字节并切分。
@@ -59,35 +95,53 @@ class GaiaRfcommFramer {
      * @return 切分出的 PDU 列表（可能为空）
      */
     fun feed(chunk: ByteArray, burstEnd: Boolean): List<ByteArray> {
-        for (b in chunk) buf.add(b)
+        append(chunk)
         val out = ArrayList<ByteArray>(2)
 
         while (true) {
-            if (buf.size < 2) break
-            val b0 = buf[0].toInt() and 0xFF
-            val b1 = buf[1].toInt() and 0xFF
+            val size = tail - head
+            if (size < 2) break
+            val b0 = byteAt(0)
+            val b1 = byteAt(1)
 
             if (b0 == SOF) {
                 // ---- 传输帧：FF Ver Flags Len... ----
-                if (buf.size < 4) break // 还看不到 flags/长度，等待
+                if (size < 4) break // 还看不到 flags/长度，等待
                 val version = b1
-                val flags = buf[2].toInt() and 0xFF
+                val flags = byteAt(2)
+                if (version !in 1..4 ||
+                        (flags and (FLAG_CHECKSUM or FLAG_LENGTH_EXTENSION).inv()) != 0 ||
+                        (version < VERSION_WITH_LENGTH_EXTENSION && (flags and FLAG_LENGTH_EXTENSION) != 0)) {
+                    consume(1)
+                    continue
+                }
                 val hasLenExt = version >= VERSION_WITH_LENGTH_EXTENSION &&
                         (flags and FLAG_LENGTH_EXTENSION) != 0
                 val headerLen = if (hasLenExt) 5 else 4
-                if (buf.size < headerLen) break
+                if (size < headerLen) break
                 val length = if (hasLenExt) {
-                    ((buf[3].toInt() and 0xFF) shl 8) or (buf[4].toInt() and 0xFF)
+                    (byteAt(3) shl 8) or byteAt(4)
                 } else {
-                    buf[3].toInt() and 0xFF
+                    byteAt(3)
+                }
+                if (length > MAX_FRAME_PAYLOAD) {
+                    consume(1)
+                    continue
+                }
+                if (size >= headerLen + 1 && byteAt(headerLen) != VENDOR_HI) {
+                    consume(1)
+                    continue
+                }
+                if (size >= headerLen + 2 && byteAt(headerLen + 1) != VENDOR_LO) {
+                    consume(1)
+                    continue
                 }
                 val hasChecksum = (flags and FLAG_CHECKSUM) != 0
                 val pduLen = length + PDU_HEADER_SIZE
                 val total = headerLen + pduLen + (if (hasChecksum) 1 else 0)
-                if (buf.size < total) break // 半截帧，保留等待后续 burst
+                if (size < total) break // 半截帧，保留等待后续 burst
                 // 帧完整：切出 PDU（跳过传输头，含校验和则跳过尾部）
-                val pdu = ByteArray(pduLen)
-                for (i in 0 until pduLen) pdu[i] = buf[headerLen + i]
+                val pdu = data.copyOfRange(head + headerLen, head + headerLen + pduLen)
                 consume(total)
                 out.add(pdu)
                 continue
@@ -95,32 +149,32 @@ class GaiaRfcommFramer {
 
             if (b0 == VENDOR_HI && b1 == VENDOR_LO) {
                 // ---- 裸 PDU：00 1D ... ----
-                if (buf.size < PDU_HEADER_SIZE) break
+                if (size < PDU_HEADER_SIZE) break
                 val fixedSize = bareFixedSize()
                 if (fixedSize != null) {
-                    if (buf.size < fixedSize) break
+                    if (size < fixedSize) break
                     if (fixedSize == PDU_HEADER_SIZE) {
-                        out.add(ByteArray(fixedSize) { buf[it] })
+                        out.add(data.copyOfRange(head, head + fixedSize))
                         consume(fixedSize)
                         continue
                     }
                     // An empty probe reply must not steal the next frame's first byte.
-                    val next = buf[PDU_HEADER_SIZE].toInt() and 0xFF
+                    val next = byteAt(PDU_HEADER_SIZE)
                     // shortcut: an empty reply plus a split 00 header is indistinguishable from state 0; prefer complete replies, use transport framing to disambiguate.
-                    val emptyReply = next == SOF || (next == VENDOR_HI && buf.size > PDU_HEADER_SIZE + 1 &&
-                            (buf[PDU_HEADER_SIZE + 1].toInt() and 0xFF) == VENDOR_LO)
-                    val size = if (emptyReply) PDU_HEADER_SIZE else fixedSize
-                    out.add(ByteArray(size) { buf[it] })
-                    consume(size)
+                    val emptyReply = next == SOF || (next == VENDOR_HI && size > PDU_HEADER_SIZE + 1 &&
+                            byteAt(PDU_HEADER_SIZE + 1) == VENDOR_LO)
+                    val cutSize = if (emptyReply) PDU_HEADER_SIZE else fixedSize
+                    out.add(data.copyOfRange(head, head + cutSize))
+                    consume(cutSize)
                     continue
                 }
                 // 从 offset 4 起找下一个帧起始（FF 或 00 1D）
                 var cut = -1
                 var i = 4
-                while (i < buf.size) {
-                    val v = buf[i].toInt() and 0xFF
-                    if (v == SOF || (v == VENDOR_HI && i + 1 < buf.size &&
-                                    (buf[i + 1].toInt() and 0xFF) == VENDOR_LO)) {
+                while (i < size) {
+                    val v = byteAt(i)
+                    if (v == SOF || (v == VENDOR_HI && i + 1 < size &&
+                                    byteAt(i + 1) == VENDOR_LO)) {
                         cut = i
                         break
                     }
@@ -128,18 +182,16 @@ class GaiaRfcommFramer {
                 }
                 if (cut > 0) {
                     // 找到下一帧边界：交付本段裸 PDU
-                    val pdu = ByteArray(cut)
-                    for (j in 0 until cut) pdu[j] = buf[j]
+                    val pdu = data.copyOfRange(head, head + cut)
                     consume(cut)
                     out.add(pdu)
                     continue
                 }
                 // 无边界：burst 已结束则整段交付（老设备单帧模式）
                 // shortcut: variable bare replies use burst/delimiter boundaries, require transport framing for split variable replies.
-                if (burstEnd && buf.size >= bareMinimumSize()) {
-                    val pdu = ByteArray(buf.size)
-                    for (j in pdu.indices) pdu[j] = buf[j]
-                    consume(buf.size)
+                if (burstEnd && size >= bareMinimumSize(size)) {
+                    val pdu = data.copyOfRange(head, tail)
+                    consume(size)
                     out.add(pdu)
                 }
                 // burst 未结束：保留等待下一 burst 的边界字节
@@ -154,36 +206,38 @@ class GaiaRfcommFramer {
 
     /** Expected size of state replies and empty codec SET acknowledgements. */
     private fun bareFixedSize(): Int? {
-        val commandValue = ((buf[2].toInt() and 0xFF) shl 8) or (buf[3].toInt() and 0xFF)
+        val commandValue = (byteAt(2) shl 8) or byteAt(3)
         val feature = commandValue shr 9
         val type = (commandValue shr 7) and 3
         val command = commandValue and 0x7F
-        val anc = feature == GaiaConstants.FEATURE_ANC_V2 || feature == GaiaConstants.F_AUDIO_CURATION
-        if (type == GaiaConstants.TYPE_NOTIFICATION && anc && command == 1) return 5
+        val ancV2 = feature == GaiaConstants.FEATURE_ANC_V2
+        if (type == GaiaConstants.TYPE_NOTIFICATION && ancV2 && command == 1) return 5
         if (type != GaiaConstants.TYPE_RESPONSE) return null
         if (feature == GaiaConstants.FEATURE_CODEC_TYPE &&
                 (command == GaiaConstants.CMD_CODEC_SET_LC3_STATE ||
                         command == GaiaConstants.CMD_CODEC_SET_LDAC_STATE ||
                         command == GaiaConstants.CMD_CODEC_SET_LHDC_STATE)) return PDU_HEADER_SIZE
-        return if ((anc && command == GaiaConstants.CMD_GET_CURRENT_MODE) ||
+        return if ((ancV2 && command == GaiaConstants.CMD_GET_CURRENT_MODE) ||
                 (feature == GaiaConstants.FEATURE_ANC_V1 && command == GaiaConstants.CMD_ANC1_GET_ANC_STATE) ||
-                (feature == GaiaConstants.FEATURE_DAC_GAIN && command == GaiaConstants.CMD_DAC_GET_GAIN) ||
+                ((feature == GaiaConstants.FEATURE_DAC_GAIN || feature == FEATURE_PUDDING_GAIN) &&
+                        command == GaiaConstants.CMD_DAC_GET_GAIN) ||
                 (feature == GaiaConstants.FEATURE_CODEC_TYPE &&
                         (command == GaiaConstants.CMD_CODEC_GET_LC3_STATE ||
                                 command == GaiaConstants.CMD_CODEC_GET_LDAC_STATE ||
                                 command == GaiaConstants.CMD_CODEC_GET_LHDC_STATE)) ||
-                (feature == GaiaConstants.FEATURE_LED && command == GaiaConstants.CMD_LED_GET_STATE) ||
+                ((feature == GaiaConstants.FEATURE_LED || feature == FEATURE_PUDDING_LED) &&
+                        command == GaiaConstants.CMD_LED_GET_STATE) ||
                 (feature == GaiaConstants.FEATURE_SPATIAL_AUDIO &&
                         (command == GaiaConstants.CMD_SPATIAL_GET_STATE || command == GaiaConstants.CMD_SPATIAL_GET_HEAD_TRACKING))) 5 else null
     }
 
-    private fun bareMinimumSize(): Int {
-        val commandValue = ((buf[2].toInt() and 0xFF) shl 8) or (buf[3].toInt() and 0xFF)
+    private fun bareMinimumSize(size: Int): Int {
+        val commandValue = (byteAt(2) shl 8) or byteAt(3)
         val feature = commandValue shr 9
         val command = commandValue and 0x7F
         return when {
             feature == GaiaConstants.FEATURE_BATTERY && command == GaiaConstants.CMD_GET_BATTERY_LEVELS ->
-                if ((buf.size - PDU_HEADER_SIZE) % 2 == 0) 6 else buf.size + 1
+                if ((size - PDU_HEADER_SIZE) % 2 == 0) 6 else size + 1
             feature == GaiaConstants.FEATURE_BASIC || feature == GaiaConstants.FEATURE_ANC_V2 ||
                     feature == GaiaConstants.F_AUDIO_CURATION -> 5
             else -> PDU_HEADER_SIZE
@@ -192,12 +246,19 @@ class GaiaRfcommFramer {
 
     /** 消费缓冲前 n 个字节 */
     private fun consume(n: Int) {
-        for (i in 0 until n) buf.removeAt(0)
+        head += n
+        if (head >= tail) {
+            head = 0
+            tail = 0
+        }
     }
 
     /** 缓冲残留字节数（诊断用） */
-    fun pendingSize(): Int = buf.size
+    fun pendingSize(): Int = tail - head
 
     /** 清空内部缓冲（断开重连时调用） */
-    fun reset() = buf.clear()
+    fun reset() {
+        head = 0
+        tail = 0
+    }
 }

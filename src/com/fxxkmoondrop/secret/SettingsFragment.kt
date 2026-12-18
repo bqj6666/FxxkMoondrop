@@ -97,7 +97,7 @@ class SettingsFragment : Fragment() {
         val sv = page.sv
         val box = LinearLayout(requireContext())
         box.orientation = LinearLayout.VERTICAL
-        box.setPadding(dp(16), 0, dp(16), dp(24))
+        box.setPadding(dp(16), 0, dp(16), dp(16))
 
         // 本页这几项（官方集成 / 弹窗图标）由 GMS 进程里的 Hook 承担，
         // 与 App 自身有没有 root **无关**：没 root 但 LSPosed 模块已启用 = 照常可用。
@@ -120,7 +120,6 @@ class SettingsFragment : Fragment() {
             runModeDetailTv = detailTv
         }
         box.addView(M3Ui.groupCard(requireActivity(), pal, rowRunMode))
-        box.addView(spacer(dp(14)))
 
         box.addView(M3Ui.sectionTitle(requireActivity(), pal, Lang.t("外观", "Appearance")))
 
@@ -144,7 +143,6 @@ class SettingsFragment : Fragment() {
             getSP().edit().putInt("lang", mi).commit()
             scheduleRebuild(0L)
         }
-        appear.addView(spacer(dp(12)))
         appear.addView(
             M3Ui.groupCard(requireActivity(), pal, themeEntry, langRow),
             LinearLayout.LayoutParams(-1, -2),
@@ -212,7 +210,6 @@ class SettingsFragment : Fragment() {
             iconSlot.visibility = android.view.View.GONE
         }
         val rowIcon = iconRow
-        box.addView(spacer(dp(10)))
 
         // 「行为」这个筐太杂（官方集成 / 通知 / 保活 / 后台 / 界面元素混在一起），
         // 改名「功能」，只留真正影响耳机功能与界面呈现的开关。
@@ -627,12 +624,10 @@ class SettingsFragment : Fragment() {
             scheduleRebuild(0L)
         }
         box.addView(M3Ui.groupCard(requireActivity(), pal, rowReset))
-        box.addView(spacer(dp(14)))
 
         // ── 后台：监听 / 隐藏 / 保活 —— 三项都在管「应用怎么活着」，与耳机功能无关 ──
         box.addView(M3Ui.sectionTitle(requireActivity(), pal, Lang.t("后台", "Background")))
         box.addView(M3Ui.groupCard(requireActivity(), pal, rowAuto, rowBg))
-        box.addView(spacer(dp(14)))
 
         // ── 诊断与测试：权限检查 / 日志抓取 / 弹窗图标 / 模拟测试，
         //    全是「排查与验证」用途，原来分散在「通用」与独立段，现在收拢一处 ──
@@ -726,7 +721,6 @@ class SettingsFragment : Fragment() {
         simBox.addView(spacer(dp(10)))
         // alpha2.38: 模拟断开按钮已移除（不再有断开弹窗，30s 自动恢复即可）
         box.addView(M3Ui.wrapInCard(requireContext(), pal, simBox), LinearLayout.LayoutParams(-1, -2))
-        box.addView(spacer(dp(14)))
 
         // ── 更新：联网检查更新（3.2.11）──
         //    默认关闭，且开关关闭时不发起任何请求（见 UpdateChecker.check 的首行返回）。
@@ -816,7 +810,6 @@ class SettingsFragment : Fragment() {
             UpdateChecker.setEnabled(requireContext(), checked)
             applyUpdateVisibility(true)
         }
-        box.addView(spacer(dp(14)))
 
         // ── 帮助：使用引导入口（3.1.0）—— 放在全页最底部，
         //    想重看功能概览、权限申请与各项开关时不必卸载重装 ──

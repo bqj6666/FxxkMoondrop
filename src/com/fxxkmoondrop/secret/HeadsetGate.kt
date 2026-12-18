@@ -44,13 +44,8 @@ class HeadsetGate {
                     remember(ctx, mac)
                     return mac
                 }
-                // alpha2.18: 实时探测未命中 -> 陈旧缓存立即作废（修复"耳机已断开仍显示已连接"）
-                if (cached != null) {
-                    Log.d(TAG, "quickScan miss -> stale cache invalidated: " + cached)
-                    clearConnectedMac(ctx)
-                }
                 asyncRefresh(ctx)
-                return null
+                return cached
             }
             val mac = fullScan(ctx)
             if (mac != null) {
@@ -123,8 +118,8 @@ class HeadsetGate {
 
         /** 异步补扫（节流 3s）：找到后缓存并广播 MAC_UPDATED */
         private fun asyncRefresh(ctx: Context) {
-            val now = System.currentTimeMillis()
-            if (now - sLastAsyncScanAt < SCAN_THROTTLE_MS) return
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (sLastAsyncScanAt != 0L && now - sLastAsyncScanAt < SCAN_THROTTLE_MS) return
             sLastAsyncScanAt = now
             val app = ctx.applicationContext
             Thread {
@@ -144,6 +139,11 @@ class HeadsetGate {
                         if (stale != null) {
                             Log.d(TAG, "async refresh miss -> stale cache invalidated: $stale")
                             clearConnectedMac(app)
+                            try {
+                                app.sendBroadcast(Intent(ACTION_MAC_UPDATED).setPackage(HookIpc.APP))
+                            } catch (e: Exception) {
+                                Log.w(TAG, "broadcast failed: $e")
+                            }
                         }
                     }
                 } catch (t: Throwable) {

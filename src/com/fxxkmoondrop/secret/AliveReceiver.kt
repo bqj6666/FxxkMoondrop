@@ -41,8 +41,11 @@ class AliveReceiver : BroadcastReceiver() {
                 val am = c.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
                 val i = Intent(c, AliveReceiver::class.java).setAction(ACTION)
                 val pi = PendingIntent.getBroadcast(c, 0, i,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                am.cancel(pi)
+                        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+                if (pi != null) {
+                    am.cancel(pi)
+                    pi.cancel()
+                }
                 Log.i(TAG, "keepalive alarm cancelled")
             } catch (e: Exception) {
                 Log.e(TAG, "alarm cancel failed: $e")

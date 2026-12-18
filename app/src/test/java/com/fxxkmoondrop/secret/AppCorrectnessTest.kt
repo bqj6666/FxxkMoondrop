@@ -136,4 +136,33 @@ class AppCorrectnessTest {
         }
         assertFalse(DeviceControlBridge.isAnyCodecPending())
     }
+
+    @Test fun batteryStoreRejectsOutOfRangeAndClearsNegativeAndDeviceFeaturesClears() {
+        val addr = "AA:BB:CC:DD:EE:01"
+        try {
+            BatteryStore.set(addr, 85)
+            assertEquals(85, BatteryStore.get(addr))
+            BatteryStore.set(addr, 255)
+            assertEquals(-1, BatteryStore.get(addr))
+            BatteryStore.set(addr, 70)
+            BatteryStore.set(addr, -1)
+            assertEquals(-1, BatteryStore.get(addr))
+
+            BatteryStore.setGaiaLevel(addr, 1, 255)
+            assertEquals(-1, BatteryStore.getGaiaLeft(addr))
+            BatteryStore.setGaiaLevel(addr, 1, 60)
+            assertEquals(60, BatteryStore.getGaiaLeft(addr))
+            BatteryStore.setGaiaLevel(addr, 1, -1)
+            assertEquals(-1, BatteryStore.getGaiaLeft(addr))
+
+            DeviceFeatures.onSupported(intArrayOf(8, 15))
+            assertTrue(DeviceFeatures.supports(8))
+            DeviceFeatures.clear()
+            assertFalse(DeviceFeatures.supports(8))
+        } finally {
+            BatteryStore.set(addr, -1)
+            BatteryStore.clearGaia(addr)
+            DeviceFeatures.clear()
+        }
+    }
 }

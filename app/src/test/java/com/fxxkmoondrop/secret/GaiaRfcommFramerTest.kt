@@ -125,4 +125,37 @@ class GaiaRfcommFramerTest {
             }
         }
     }
+
+    @Test fun `stray 0xFF bytes in stream resynchronize to subsequent valid frame`() {
+        val wrappedGain = byteArrayOf(0xff.toByte(), 3, 0, 1) + gain
+        val noisy = byteArrayOf(
+            0xff.toByte(), 3, 0, 0xff.toByte(), 0xaa.toByte(), 0xbb.toByte(),
+            0xff.toByte(), 0x99.toByte(), 0, 5
+        ) + wrappedGain
+        val framer = GaiaRfcommFramer()
+        val packets = framer.feed(noisy, true)
+        assertEquals(1, packets.size)
+        assertArrayEquals(gain, packets.single())
+        assertEquals(0, framer.pendingSize())
+    }
+
+    @Test fun `AudioCuration 4-byte mode reply and Pudding custom features frame cleanly`() {
+        val acMode = GaiaCommands.v3PacketVendor(
+            0x1d, GaiaConstants.F_AUDIO_CURATION, GaiaConstants.TYPE_RESPONSE,
+            GaiaConstants.CMD_GET_CURRENT_MODE, byteArrayOf(2, 1, 0, 0)
+        )
+        val puddingGain = GaiaCommands.v3PacketVendor(
+            0x1d, 0x1E, GaiaConstants.TYPE_RESPONSE, GaiaConstants.CMD_DAC_GET_GAIN, byteArrayOf(1)
+        )
+        val puddingLed = GaiaCommands.v3PacketVendor(
+            0x1d, 0x26, GaiaConstants.TYPE_RESPONSE, GaiaConstants.CMD_LED_GET_STATE, byteArrayOf(0)
+        )
+        val framer = GaiaRfcommFramer()
+        assertArrayEquals(acMode, framer.feed(acMode, true).single())
+        val custom = framer.feed(puddingGain + puddingLed, true)
+        assertEquals(2, custom.size)
+        assertArrayEquals(puddingGain, custom[0])
+        assertArrayEquals(puddingLed, custom[1])
+        assertEquals(0, framer.pendingSize())
+    }
 }

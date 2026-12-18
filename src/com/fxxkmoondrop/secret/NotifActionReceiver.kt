@@ -25,6 +25,8 @@ class NotifActionReceiver : BroadcastReceiver() {
         } catch (t: Throwable) {
             Log.w("MoondropNotif", "ensure service from notif fail", t)
         }
+        if (mode !in 0..5) return
+        AncBridge.bind(context)
         try {
             AncBridge.setAncMode(mode, "notif")
         } catch (t: Throwable) {

@@ -24,14 +24,19 @@ object AppLog {
     private const val MAX_FILE_BYTES = 512L * 1024
 
     private val lock = Any()
+    private val fileLock = Any()
     private val buf = LinkedList<String>()
+    private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "FxxkAppLogIo").apply { isDaemon = true }
+    }
     private var dir: File? = null
     private var file: File? = null
 
     /** 初始化（幂等）；传入任意 Context（application）即可。 */
     @JvmStatic
     fun init(ctx: Context) {
-        synchronized(lock) {
+        var warnMsg: String? = null
+        synchronized(fileLock) {
             if (dir != null) return
             val d = File(ctx.filesDir, "appslog")
             try {
@@ -39,15 +44,21 @@ object AppLog {
                     // alpha2.16.1: 目录创建失败必须显式失败，避免伪装成功导致日志只有内存
                     dir = null
                     file = null
-                    buf.addLast(stamp() + " [W] [AppLog] init failed: cannot create " + d.absolutePath)
-                    return
+                    warnMsg = stamp() + " [W] [AppLog] init failed: cannot create " + d.absolutePath
+                } else {
+                    dir = d
+                    file = File(d, "runtime.log")
                 }
-                dir = d
-                file = File(d, "runtime.log")
             } catch (e: Exception) {
                 dir = null
                 file = null
-                buf.addLast(stamp() + " [W] [AppLog] init exception: " + e)
+                warnMsg = stamp() + " [W] [AppLog] init exception: " + e
+            }
+        }
+        warnMsg?.let { msg ->
+            synchronized(lock) {
+                buf.addLast(msg)
+                while (buf.size > MAX_ENTRIES) buf.removeFirst()
             }
         }
     }
@@ -62,14 +73,24 @@ object AppLog {
         synchronized(lock) {
             buf.addLast(line)
             while (buf.size > MAX_ENTRIES) buf.removeFirst()
-            val ff = file ?: return
-            try {
-                if (ff.length() > MAX_FILE_BYTES) rotate(ff)
-                FileOutputStream(ff, true).use { out ->
-                    out.write((line + "\n").toByteArray(Charsets.UTF_8))
-                }
-            } catch (_: Exception) { }
         }
+        ioExecutor.execute {
+            synchronized(fileLock) {
+                val ff = file ?: return@execute
+                try {
+                    if (ff.length() > MAX_FILE_BYTES) rotate(ff)
+                    FileOutputStream(ff, true).use { out ->
+                        out.write((line + "\n").toByteArray(Charsets.UTF_8))
+                    }
+                } catch (_: Exception) { }
+            }
+        }
+    }
+
+    private fun flushIo() {
+        try {
+            ioExecutor.submit { }.get(2, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (_: Exception) { }
     }
 
     private fun rotate(ff: File) {
@@ -91,37 +112,40 @@ object AppLog {
      */
     @JvmStatic
     fun dumpAll(): String {
-        synchronized(lock) {
-            val sb = StringBuilder()
-            val f = file
-            val fileText = buildString {
+        flushIo()
+        val f: File?
+        val fileText: String
+        synchronized(fileLock) {
+            f = file
+            fileText = buildString {
                 if (f != null) {
                     try {
-                        if (f.exists() && f.length() > 0) append(f.readText(Charsets.UTF_8))
-                        // 轮转后的上一份（保留最近一次）
+                        // 轮转后的上一份较早（先输出），当前文件较新（后输出），保持时间正序
                         val old = File(f.parentFile, "runtime.1.log")
-                        if (old.exists() && old.length() > 0) {
+                        if (old.exists() && old.length() > 0) append(old.readText(Charsets.UTF_8))
+                        if (f.exists() && f.length() > 0) {
                             if (isNotEmpty() && !endsWith("\n")) append('\n')
-                            append(old.readText(Charsets.UTF_8))
+                            append(f.readText(Charsets.UTF_8))
                         }
                     } catch (_: Exception) { }
                 }
             }
-            sb.append("----- 文件日志 (runtime.log" + (f?.let { " ${it.length()}B" } ?: "") + ", 含轮转) -----\n")
-            if (fileText.isEmpty()) sb.append("(无)\n")
-            else sb.append(fileText).append(if (fileText.endsWith("\n")) "" else "\n")
-            sb.append("----- 内存中未落盘条目 (最近 ").append(MAX_ENTRIES).append(" 条) -----\n")
-            val fileLines = if (fileText.isEmpty()) emptySet() else fileText.lineSequence().toHashSet()
-            val memOnly = buf.filter { it !in fileLines }
-            if (memOnly.isEmpty()) sb.append("(无)\n")
-            else sb.append(memOnly.joinToString("\n")).append('\n')
-            return sb.toString()
         }
+        val fileLines = if (fileText.isEmpty()) emptySet() else fileText.lineSequence().toHashSet()
+        val memOnly = synchronized(lock) { buf.filter { it !in fileLines } }
+        val sb = StringBuilder()
+        sb.append("----- 文件日志 (runtime.log" + (f?.let { " ${it.length()}B" } ?: "") + ", 含轮转) -----\n")
+        if (fileText.isEmpty()) sb.append("(无)\n")
+        else sb.append(fileText).append(if (fileText.endsWith("\n")) "" else "\n")
+        sb.append("----- 内存中未落盘条目 (最近 ").append(MAX_ENTRIES).append(" 条) -----\n")
+        if (memOnly.isEmpty()) sb.append("(无)\n")
+        else sb.append(memOnly.joinToString("\n")).append('\n')
+        return sb.toString()
     }
 
     /** 当前日志文件路径（可能为 null） */
     @JvmStatic
-    fun filePath(): String? = synchronized(lock) { file?.absolutePath }
+    fun filePath(): String? = synchronized(fileLock) { file?.absolutePath }
 
     /** 字节数组 → "AA BB CC" 十六进制（帧日志用） */
     @JvmStatic

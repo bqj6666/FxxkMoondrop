@@ -113,13 +113,14 @@ object HearableControlHook {
      */
     private val registered = ConcurrentHashMap<Class<*>, Any>()
 
-    private var module: XposedModule? = null
-    private var appCtx: Context? = null
-    private var gateHooked = false
-    private var sendHooked = false
-    private var setEntryHooked = false
-    private var mgrSendHooked = false
-    private var lastMgrLogMs = 0L
+    @Volatile private var module: XposedModule? = null
+    @Volatile private var appCtx: Context? = null
+    @Volatile private var gateHooked = false
+    @Volatile private var sendHooked = false
+    @Volatile private var setEntryHooked = false
+    @Volatile private var mgrSendHooked = false
+    @Volatile private var lastMgrLogMs = 0L
+    @Volatile private var activateThread: Thread? = null
 
     /** 刚注入过的报文指纹与时间：意图入口用它滤掉自己的 NOTIFY，避免自触发死循环。 */
     @Volatile private var lastInjectPayloadHex: String? = null
@@ -268,14 +269,14 @@ object HearableControlHook {
                 val extras = chain.args.getOrNull(3) as? android.os.Bundle
                 val uri = if (chain.args.getOrNull(0) == "com.google.android.gms.nearby.fastpair" &&
                     chain.args.getOrNull(1) == "bind_slice")
-                    extras?.getParcelable<android.net.Uri>("slice_uri") else null
+                    runCatching { extras?.getParcelable<android.net.Uri>("slice_uri") }.getOrNull() else null
                 val eligible = ctx != null && uri != null &&
                     com.fxxkmoondrop.secret.HearableSliceProvider.isHostUri(uri.scheme, uri.authority, uri.path) &&
                     runCatching { HookIpc.enforceCaller(ctx) }.isSuccess
                 val res = chain.proceed()
                 if (!eligible) return@intercept res
                 val bundle = res as? android.os.Bundle
-                val slice = bundle?.getParcelable<android.app.slice.Slice>("slice")
+                val slice = runCatching { bundle?.getParcelable<android.app.slice.Slice>("slice") }.getOrNull()
                 if (!slice?.items.isNullOrEmpty()) return@intercept res
                 val replacement = runCatching {
                     com.fxxkmoondrop.secret.HearableSliceProvider.buildFor(ctx, uri)
@@ -515,10 +516,10 @@ object HearableControlHook {
                                     + " addr=" + addr + " payload="
                                     + (payload?.let { hex(it) } ?: "-"))
                         }
-                        if (ev == CODE_NOTIFY_ANC_STATE && payload != null && payload.size >= 4) {
+                        if (ev == CODE_NOTIFY_ANC_STATE && payload != null && payload.size >= 4 && addr != null) {
                             // 自己注入的报文不转发（防自触发）。
                             if (!isSelfInject(payload)) {
-                                forwardEntryIntent(addr ?: aliasesSnapshot().firstOrNull(), payload)
+                                forwardEntryIntent(addr, payload)
                             }
                         }
                     } catch (t: Throwable) {
@@ -734,46 +735,62 @@ object HearableControlHook {
      * 因此按固定间隔重试若干次；一旦拿到 ANC 模块实例就退出。
      */
     private fun scheduleActivate(cl: ClassLoader) {
-        Thread {
+        activateThread?.interrupt()
+        lateinit var t: Thread
+        t = Thread {
             var i = 0
-            while (true) {
-                i++
-                if (ancModule != null) {
-                    Log.d(TAG, "已激活，停止重试")
-                    return@Thread
-                }
-                try {
-                    if (activateOnce(cl)) {
-                        Log.d(TAG, "官方管理器激活成功（第 " + i + " 次）")
-                        // 自检：install 阶段的日志在 GMS 进程极早期会丢（logd 尚未就绪），
-                        // 这里（延迟几秒后）才能可靠地看到三个 hook 到底装没装上。
-                        Log.d(TAG, "自检 gate=" + gateHooked + " send=" + sendHooked
-                                + " entry=" + setEntryHooked + " mgr=" + mgrSendHooked
-                                + " module=" + (ancModule != null))
-                        injectState("activate")
+            try {
+                while (!Thread.currentThread().isInterrupted) {
+                    i++
+                    if (ancModule != null) {
+                        Log.d(TAG, "已激活，停止重试")
                         return@Thread
                     }
-                } catch (t: Throwable) {
-                    Log.d(TAG, "激活尝试 " + i + " 异常: " + unwrap(t))
+                    try {
+                        if (activateOnce(cl)) {
+                            Log.d(TAG, "官方管理器激活成功（第 " + i + " 次）")
+                            // 自检：install 阶段的日志在 GMS 进程极早期会丢（logd 尚未就绪），
+                            // 这里（延迟几秒后）才能可靠地看到三个 hook 到底装没装上。
+                            Log.d(TAG, "自检 gate=" + gateHooked + " send=" + sendHooked
+                                    + " entry=" + setEntryHooked + " mgr=" + mgrSendHooked
+                                    + " module=" + (ancModule != null))
+                            injectState("activate")
+                            return@Thread
+                        }
+                    } catch (th: Throwable) {
+                        Log.d(TAG, "激活尝试 " + i + " 异常: " + unwrap(th))
+                    }
+                    // 前 20 次 3 秒一探（等 Fast Pair 模块加载）；之后降到 30 秒，
+                    // 长期挂着等下一次设备事件（耳机重连等）。原来 20 次一过就永久放弃，
+                    // 于是那一次 GMS 重启后面板一直显示旧模式、点击也无效。
+                    val gap = if (i <= ACTIVATE_TRIES) ACTIVATE_INTERVAL_MS else 30000L
+                    if (i == ACTIVATE_TRIES + 1) {
+                        Log.d(TAG, "激活尚未成功，转为 30 秒一探继续等待"
+                                + "（已收集官方单例 " + registered.size + " 个）")
+                    }
+                    try {
+                        Thread.sleep(gap)
+                    } catch (_: InterruptedException) {
+                        return@Thread
+                    }
                 }
-                // 前 20 次 3 秒一探（等 Fast Pair 模块加载）；之后降到 30 秒，
-                // 长期挂着等下一次设备事件（耳机重连等）。原来 20 次一过就永久放弃，
-                // 于是那一次 GMS 重启后面板一直显示旧模式、点击也无效。
-                val gap = if (i <= ACTIVATE_TRIES) ACTIVATE_INTERVAL_MS else 30000L
-                if (i == ACTIVATE_TRIES + 1) {
-                    Log.d(TAG, "激活尚未成功，转为 30 秒一探继续等待"
-                            + "（已收集官方单例 " + registered.size + " 个）")
-                }
-                try {
-                    Thread.sleep(gap)
-                } catch (_: InterruptedException) {
-                    return@Thread
-                }
+            } finally {
+                if (activateThread === t) activateThread = null
             }
         }.apply {
             isDaemon = true
             name = "FxxkHearableActivate"
-        }.start()
+        }
+        activateThread = t
+        t.start()
+    }
+
+    fun shutdownForHotReload() {
+        activateThread?.let {
+            it.interrupt()
+            activateThread = null
+        }
+        try { DexKitLocator.releaseBridge() } catch (_: Throwable) { }
     }
 
     /**
@@ -829,7 +846,11 @@ object HearableControlHook {
         }
         Log.d(TAG, "官方 h() 已调用，ancModule=" + (ancModule != null)
                 + " store=" + (storeAccessor?.javaClass?.name ?: "<null>"))
-        return ancModule != null
+        if (ancModule != null) {
+            try { DexKitLocator.releaseBridge() } catch (_: Throwable) { }
+            return true
+        }
+        return false
     }
 
     /** 兜底：走静态 `dsmg.c(context, cls)`（需要 LocatorContext，实测通常不可用）。 */

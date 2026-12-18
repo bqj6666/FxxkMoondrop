@@ -260,4 +260,13 @@ class AncProfileLibTest {
         assertEquals(2, AncProfileLib.trackingModeFor(spatialOn = true, headTrackingOn = true))
     }
 
+    @Test
+    fun isMoondrop_includesRobinAndMatchesPillStrictly() {
+        assertTrue(AncProfileLib.isMoondrop("ROBIN'S EARPHONES"))
+        assertFalse(AncProfileLib.isMoondrop("Beats Pill"))
+        assertTrue(AncProfileLib.isMoondrop("Pill"))
+        assertTrue(AncProfileLib.isMoondrop("MOONDROP Pill"))
+        assertTrue(AncProfileLib.isMoondrop("水月雨梦回2"))
+    }
+
 }

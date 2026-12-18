@@ -26,6 +26,15 @@ object HookHelper {
                     return m.invoke(obj, *args)
                 } catch (_: IllegalArgumentException) {
                     // try next overload
+                } catch (t: java.lang.reflect.InvocationTargetException) {
+                    Log.w(TAG, "callMethod '$methodName' threw: ${t.targetException}")
+                    return null
+                } catch (t: ReflectiveOperationException) {
+                    Log.w(TAG, "callMethod '$methodName' failed: $t")
+                    return null
+                } catch (t: SecurityException) {
+                    Log.w(TAG, "callMethod '$methodName' denied: $t")
+                    return null
                 }
             }
             cls = cls.superclass
@@ -46,6 +55,15 @@ object HookHelper {
                     return m.invoke(null, *args)
                 } catch (_: IllegalArgumentException) {
                     // try next overload
+                } catch (t: java.lang.reflect.InvocationTargetException) {
+                    Log.w(TAG, "callStaticMethod '$methodName' threw: ${t.targetException}")
+                    return null
+                } catch (t: ReflectiveOperationException) {
+                    Log.w(TAG, "callStaticMethod '$methodName' failed: $t")
+                    return null
+                } catch (t: SecurityException) {
+                    Log.w(TAG, "callStaticMethod '$methodName' denied: $t")
+                    return null
                 }
             }
             c = c.superclass

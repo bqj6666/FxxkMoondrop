@@ -26,16 +26,20 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     @Volatile private var ledState = -1
     private val codecStates = java.util.concurrent.ConcurrentHashMap<Int, Int>()
     @Volatile private var pendingCodec = -1
-    @Volatile private var version = 0
+    private val version = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var stateListener: (() -> Unit)? = null
 
-    @Volatile private var gainMap: IntArray = AncProfileLib.DEFAULT_DC.gainMap
-    @Volatile private var gainLabels: List<String> = AncProfileLib.DEFAULT_DC.gainLabels
-    @Volatile private var gainCount: Int = AncProfileLib.DEFAULT_DC.gainCount
-    @Volatile private var trackingLabels: Array<String> = AncProfileLib.DEFAULT_DC.trackingLabels
+    private data class ProfileState(
+        val gainMap: IntArray = AncProfileLib.DEFAULT_DC.gainMap,
+        val gainLabels: List<String> = AncProfileLib.DEFAULT_DC.gainLabels,
+        val gainCount: Int = AncProfileLib.DEFAULT_DC.gainCount,
+        val trackingLabels: Array<String> = AncProfileLib.DEFAULT_DC.trackingLabels
+    )
 
-    fun getVersion(): Int = version
-    private fun bumpVersion() { version++ }
+    @Volatile private var profileState = ProfileState()
+
+    fun getVersion(): Int = version.get()
+    private fun bumpVersion() { version.incrementAndGet() }
 
     @JvmStatic
     fun setStateListener(l: (() -> Unit)?) { stateListener = l }
@@ -48,27 +52,29 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     @JvmStatic
     fun applyProfile(profile: AncProfileLib.DcProfile, prefs: SharedPreferences? = cfg()) {
         val lctx = appCtx()
-        if (prefs != null) {
-            // 增益映射
+        profileState = if (prefs != null) {
             val customGain = IntArray(profile.gainCount) { i ->
                 prefs.getInt("gain_map_" + i, profile.gainMap.getOrElse(i) { i })
             }
-            gainMap = customGain
-            gainCount = profile.gainCount
-            gainLabels = profile.gainLabels.map { AncProfileLib.localizeLabel(lctx, it) }
-            // 追踪标签
             val customLabels = Array(profile.trackingLabels.size) { i ->
                 val def = profile.trackingLabels[i]
                 val stored = prefs.getString("track_label_" + i, def) ?: def
                 // 存量数据里可能存的就是默认中文名，英文界面下同样要翻译
                 AncProfileLib.localizeLabel(lctx, stored)
             }
-            trackingLabels = customLabels
+            ProfileState(
+                gainMap = customGain,
+                gainLabels = profile.gainLabels.map { AncProfileLib.localizeLabel(lctx, it) },
+                gainCount = profile.gainCount,
+                trackingLabels = customLabels
+            )
         } else {
-            gainMap = profile.gainMap
-            gainLabels = profile.gainLabels.map { AncProfileLib.localizeLabel(lctx, it) }
-            gainCount = profile.gainCount
-            trackingLabels = profile.trackingLabels.map { AncProfileLib.localizeLabel(lctx, it) }.toTypedArray()
+            ProfileState(
+                gainMap = profile.gainMap,
+                gainLabels = profile.gainLabels.map { AncProfileLib.localizeLabel(lctx, it) },
+                gainCount = profile.gainCount,
+                trackingLabels = profile.trackingLabels.map { AncProfileLib.localizeLabel(lctx, it) }.toTypedArray()
+            )
         }
         notifyStateChanged()
     }
@@ -78,12 +84,14 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
                 ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE))
     }
 
-    fun gainLabels(): List<String> = gainLabels
-    fun gainCount(): Int = gainCount
-    fun trackingLabels(): Array<String> = trackingLabels
+    fun gainLabels(): List<String> = profileState.gainLabels
+    fun gainCount(): Int = profileState.gainCount
+    fun trackingLabels(): Array<String> = profileState.trackingLabels
 
-    fun gainDeviceCode(uiLevel: Int): Int? =
-        gainMap.getOrNull(uiLevel)?.takeIf { uiLevel in 0 until gainCount && it in 0..9 }
+    fun gainDeviceCode(uiLevel: Int): Int? {
+        val ps = profileState
+        return ps.gainMap.getOrNull(uiLevel)?.takeIf { uiLevel in 0 until ps.gainCount && it in 0..9 }
+    }
 
     fun isSpatialOn(): Boolean = spatialState == 1
     /** 面板 / 官方行读到的档位：空间音频开着就不会读到「关闭」，除非用户手动关过。 */
@@ -91,7 +99,7 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
             spatialOn = spatialState == 1,
             gaiaTracking = headTracking,
             userClosedTracking = userClosedTrackingPref())
-    fun getGainLevel(): Int = if (gainDeviceLevel >= 0) gainMap.indexOf(gainDeviceLevel) else -1
+    fun getGainLevel(): Int = if (gainDeviceLevel >= 0) profileState.gainMap.indexOf(gainDeviceLevel) else -1
     fun getLedState(): Int = ledState
     fun getCodecState(codec: Int): Int = codecStates[codec] ?: -1
     fun isCodecKnown(codec: Int): Boolean = getCodecState(codec) in 0..1
@@ -233,27 +241,25 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     @JvmStatic
     fun setTrackingMode(mode: Int) {
         headTracking = mode
-        bumpVersion()
+        notifyStateChanged()
         GaiaBleClient.getInstance().setHeadTracking(mode)
-        stateListener?.invoke()
     }
 
     @JvmStatic
     fun setGain(level: Int) {
-        Log.d("DeviceControlBridge", "setGain uiLevel=" + level + " gainCount=" + gainCount + " gainMap=" + gainMap.contentToString())
+        val ps = profileState
+        Log.d("DeviceControlBridge", "setGain uiLevel=" + level + " gainCount=" + ps.gainCount + " gainMap=" + ps.gainMap.contentToString())
         val code = gainDeviceCode(level) ?: return
         gainDeviceLevel = code
-        bumpVersion()
+        notifyStateChanged()
         GaiaBleClient.getInstance().setGain(code)
-        stateListener?.invoke()
     }
 
     @JvmStatic
     fun setLed(state: Int) {
         ledState = state
-        bumpVersion()
+        notifyStateChanged()
         GaiaBleClient.getInstance().setLed(state)
-        stateListener?.invoke()
     }
 
     @JvmOverloads

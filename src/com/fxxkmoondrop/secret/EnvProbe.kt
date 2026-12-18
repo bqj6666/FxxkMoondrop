@@ -155,7 +155,7 @@ class EnvProbe private constructor() {
          */
         @JvmStatic
         fun retryHookProbe() {
-            synchronized(this) {
+            synchronized(probeLock) {
                 sHookActive = null
                 sHookActiveAt = 0L
             }
@@ -163,50 +163,44 @@ class EnvProbe private constructor() {
 
         private fun pingHook(ctx: Context?): Boolean {
             if (ctx == null) return false
+            val appCtx = ctx.applicationContext ?: ctx
             val t0 = android.os.SystemClock.elapsedRealtime()
             val got = AtomicBoolean(false)
-            try {
-                val main = android.os.Handler(android.os.Looper.getMainLooper())
-                val r = object : BroadcastReceiver() {
-                    override fun onReceive(c: Context, i: Intent?) {
-                        got.set(true)
-                        android.util.Log.d("EnvProbe", "PONG received: " + (i?.action ?: "null"))
-                    }
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val r = object : BroadcastReceiver() {
+                override fun onReceive(c: Context, i: Intent?) {
+                    got.set(true)
+                    latch.countDown()
+                    android.util.Log.d("EnvProbe", "PONG received: " + (i?.action ?: "null"))
                 }
-                // alpha1.34: 注册/发送不依赖主线程 post（主线程繁忙时会错过 1.8s 窗口），
-                // 直接在调用线程注册+发送；注销仍走主线程延迟执行，避免 onReceive 未投递即注销。
+            }
+            var registered = false
+            try {
                 try {
                     val f = IntentFilter(ACTION_FASTPAIR_PONG)
-                    if (Build.VERSION.SDK_INT >= 33) {
-                        ctx.registerReceiver(r, f, Context.RECEIVER_EXPORTED)
-                    } else {
-                        ctx.registerReceiver(r, f)
-                    }
-                    android.util.Log.d("EnvProbe", "PONG receiver registered, sending PING")
+                    HookIpc.registerInternal(appCtx, r, f)
+                    registered = true
+                    android.util.Log.d("EnvProbe", "PONG receiver registered (internal), sending PING")
                     val ping = Intent(ACTION_FASTPAIR_PING)
                     ping.setPackage(PKG_GMS)
-                    ctx.sendBroadcast(ping)
+                    appCtx.sendBroadcast(ping)
                     android.util.Log.d("EnvProbe", "PING sent -> GMS")
                     AppLog.i("EnvProbe", "PING sent -> GMS")
-                    // 稍后自动注销，避免泄漏
-                    main.postDelayed({
-                        try { ctx.unregisterReceiver(r) } catch (_: Throwable) { }
-                    }, PING_TIMEOUT_MS + 400)
                 } catch (t: Throwable) {
                     android.util.Log.w("EnvProbe", "ping send: " + t.message)
                 }
-                // 调用线程等待 PONG（分段休眠，响应立即返回）
-                val end = System.currentTimeMillis() + PING_TIMEOUT_MS
-                while (System.currentTimeMillis() < end && !got.get()) {
-                    Thread.sleep(80)
+                if (registered) {
+                    latch.await(PING_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
                 }
             } catch (t: Throwable) {
                 android.util.Log.w("EnvProbe", "pingHook: " + t.message)
+            } finally {
+                if (registered) {
+                    try { appCtx.unregisterReceiver(r) } catch (_: Throwable) { }
+                }
             }
             val waited = android.os.SystemClock.elapsedRealtime() - t0
             android.util.Log.d("EnvProbe", "hook probe result: " + got.get() + " (waited " + waited + "ms)")
-            // 写进应用日志：下次导出日志能直接看到 PING 发出时刻与实际等待时长，
-            // 不必再靠超时常量倒推（issue #10 的 8.4s 延迟就是这么推算出来的）。
             AppLog.i("EnvProbe", "hook probe result=" + got.get() + " waited=" + waited + "ms")
             return got.get()
         }

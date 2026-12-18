@@ -128,7 +128,7 @@ class HearableSliceProvider : SliceProvider() {
                         .setPackage(ctx.packageName),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                 val action = SliceAction.create(
-                    pi, IconCompat.createWithResource(ctx, iconOf(m)), m + 1,
+                    pi, IconCompat.createWithResource(ctx, iconOf(m)), ListBuilder.ICON_IMAGE,
                     labels.getOrNull(m) ?: "")
                 lb.addAction(action)
             }

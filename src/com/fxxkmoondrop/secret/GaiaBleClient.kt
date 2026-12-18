@@ -1131,6 +1131,7 @@ class GaiaBleClient private constructor(
         handler.removeCallbacksAndMessages(null)
         gattOperations.close()
         try { DeviceControlBridge.reset() } catch (_: Exception) { }
+        try { DeviceFeatures.clear() } catch (_: Exception) { }
         dcBridge = null
         ancCallback = null
         retryReconnectRunnable = null

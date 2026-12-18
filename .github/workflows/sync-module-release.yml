@@ -43,7 +43,7 @@ jobs:
       MIRROR_REPO: Xposed-Modules-Repo/com.fxxkmoondrop.secret
     steps:
       - name: Checkout（全量历史 + tag，供生成更新日志）
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           tags: true

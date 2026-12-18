@@ -2,22 +2,17 @@ plugins {
     id("com.android.application")
     // 3.2.13: AGP 9.0 起 Kotlin 支持由 AGP 内置，
     // 不能再声明 org.jetbrains.kotlin.android（会直接报错，见 kotl.in/gradle/agp-built-in-kotlin）
-    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "com.fxxkmoondrop.secret"
-    // 3.2.13: 35 -> 37。Miuix（HyperOS 观感轨）全部版本的
-    // aar-metadata.properties 都写死 minCompileSdk=37，没有 35 可用的版本。
-    // 升的是**编译期**可见 API，targetSdk 仍是 36，运行时行为不变。
-    // 实测使用面极窄：全仓仅 2 处 VERSION_CODES.Q（API 35），
-    // 最高 SDK_INT 判断为 34，因此升级无行为变更风险。
+    // 已彻底移除 Miuix/Compose 轨，targetSdk 回归 36；material-color-utilities 5.0.1 要求 compileSdk >= 37。
     compileSdk = 37
 
     defaultConfig {
         applicationId = "com.fxxkmoondrop.secret"
         minSdk = 32
-        targetSdk = 37
+        targetSdk = 36
         versionCode = 403
         versionName = "3.4.3"
 
@@ -39,18 +34,15 @@ android {
 
     buildTypes {
         release {
-            // 3.2.13: false -> true。引入 Compose + Miuix 后体积从 6.1M 涨到 18M，
-            // 开 R8 压缩换回可接受的体积。
+            // 3.2.13: 开启 R8 压缩与资源裁剪，减小发布 APK 体积。
             //
             // 风险已逐项核实（全仓 91 处反射）：
             //   - 反射目标全是外部类（android.* / com.android.* / com.google.android.material.*
             //     / com.moondroplab.* / com.qualcomm.*），不在我们 APK 内，不受影响；
             //   - 真正的风险只有「LSPosed 按字符串加载入口」与「manifest 声明的组件
             //     被系统按字符串实例化」两类，已在 proguard-rules.pro 里按需 keep。
-            //
-            // ⚠️ 规则刻意不写 `-keep class com.fxxkmoondrop.secret.** { *; }`，
-            // 那等于放弃 R8 对我们代码的全部优化，体积收益会大幅缩水。
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -73,13 +65,6 @@ android {
             java.directories.add("../src")
             manifest.srcFile("src/main/AndroidManifest.xml")
         }
-    }
-
-    buildFeatures {
-        // 3.2.13: HyperOS 观感轨（UiStyle.MIUIX）需要 Compose。
-        // Material 轨不构建任何 Compose 源文件（源文件在 src/ 下按命名区分），
-        // 但 Compose 运行时仍会进 APK —— 体积影响见 docs/XIAOMI_INTEGRATION_PROGRESS.md。
-        compose = true
     }
 
     compileOptions {
@@ -117,51 +102,23 @@ android {
 }
 
 dependencies {
-    // AndroidX（版本与旧链 libs/ 一致，2026-08-23 对齐）
     implementation("androidx.activity:activity:1.9.0")
-    implementation("androidx.annotation:annotation:1.7.1")
-    implementation("androidx.annotation:annotation-experimental:1.0.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.appcompat:appcompat-resources:1.7.0")
     // 蓝牙详情页「耳机控制」：自己当 SliceProvider，交给系统官方 SliceView 渲染
     implementation("androidx.slice:slice-core:1.0.0")
     implementation("androidx.slice:slice-builders:1.0.0")
-    implementation("androidx.arch.core:core-runtime:2.2.0")
-    implementation("androidx.cardview:cardview:1.0.0")
-    implementation("androidx.constraintlayout:constraintlayout:2.1.4")
-    implementation("androidx.coordinatorlayout:coordinatorlayout:1.2.0")
     implementation("androidx.core:core:1.16.0")
-    implementation("androidx.cursoradapter:cursoradapter:1.0.0")
-    implementation("androidx.customview:customview:1.1.0")
     implementation("androidx.drawerlayout:drawerlayout:1.2.0")
     implementation("androidx.dynamicanimation:dynamicanimation:1.0.0")
-    implementation("androidx.emoji2:emoji2:1.4.0")
-    implementation("androidx.emoji2:emoji2-views:1.4.0")
-    implementation("androidx.emoji2:emoji2-views-helper:1.4.0")
     implementation("androidx.fragment:fragment:1.7.1")
-    implementation("androidx.interpolator:interpolator:1.0.0")
-    implementation("androidx.lifecycle:lifecycle-livedata:2.7.0")
-    implementation("androidx.lifecycle:lifecycle-livedata-core:2.7.0")
-    implementation("androidx.lifecycle:lifecycle-process:2.7.0")
     implementation("androidx.lifecycle:lifecycle-runtime:2.7.0")
-    implementation("androidx.lifecycle:lifecycle-service:2.7.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel:2.7.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-savedstate:2.7.0")
-    implementation("androidx.loader:loader:1.0.0")
     implementation("com.google.android.material:material:1.14.0")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
-    implementation("androidx.savedstate:savedstate:1.2.1")
-    implementation("androidx.savedstate:savedstate-ktx:1.2.1")
     implementation("androidx.transition:transition:1.5.1")
     implementation("androidx.vectordrawable:vectordrawable:1.2.0")
-    implementation("androidx.vectordrawable:vectordrawable-animated:1.1.0")
-    implementation("androidx.versionedparcelable:versionedparcelable:1.1.1")
-    implementation("androidx.viewpager:viewpager:1.0.0")
     implementation("androidx.viewpager2:viewpager2:1.1.0")
 
-    // Kotlin（与旧链 libs/ 版本一致）
     implementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.10")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 
     // Xposed API：仅编译期（运行时由 LSPosed 提供）
     compileOnly("io.github.libxposed:api:102.0.0")
@@ -172,9 +129,7 @@ dependencies {
     // 文档：https://luckypray.org/DexKit/
     implementation("org.luckypray:dexkit:2.3.0")
 
-    // 单元测试（纯 JVM，验证 GaiaCommands 帧构造）
-    // 3.3.2: 「M3 标准」调色板只用它的 HCT（Cam16 + 色调映射），无 Compose 依赖、体积很小。
-    // 之前通过 miuix 传递进来，但 implementation 不暴露给本模块编译期，必须显式声明。
+    // Material 3 Expressive 2025 动态配色 HCT / ColorSpec 计算（纯 JVM/Android）
     implementation("com.materialkolor:material-color-utilities:5.0.1")
 
     testImplementation("junit:junit:4.13.2")
@@ -185,50 +140,6 @@ dependencies {
     // 3.0.3: HookGuardTest 需要 XposedInterface.Chain 做桩，测试期才把它放进 classpath
     // （主代码仍是 compileOnly，运行时由 LSPosed 提供，不进 APK）
     testImplementation("io.github.libxposed:api:102.0.0")
-
-    // ── 3.2.13: HyperOS 观感轨（UiStyle.MIUIX）────────────────────────
-    // 许可：Miuix 为 Apache-2.0（不同于 HyperEars 的 AGPL-3.0，可放心引入）。
-    // 兼容性已核：miuix-ui-android 0.9.2 自身 minSdk=23，本模块 minSdk 32 满足。
-    // 参考项目 OppoPods / HyperEars 用 minSdk 35，本模块不跟随。
-    implementation(platform("androidx.compose:compose-bom:2026.05.01"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.activity:activity-compose")
-    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.4")
-    // 3.2.13: miuix-preference 提供 **官方**的下拉选择组件
-    // `OverlayDropdownPreference`（title/summary/items/selectedIndex/onSelectedIndexChange）。
-    // 版���与 miuix-ui 严格一致（同 0.9.2），来自同一个 BOM。
-    //
-    // 用它的原因（用户要求「按 MIUI 官方的用法和规范」）：
-    // 自己拼 Popup 反复踩坑 —— 点外部不关闭、宽度不可控、动画不对，
-    // 而 ListPopupColumn / OverlayListPopup 又依赖 Scaffold + androidx.navigation。
-    // 官方组件把这一整套都封装好了，排版与尺寸都按 HyperOS 规范。
-    // 参考用法：OppoPods 的 SettingsPage（同样 miuix 0.9.2）。
-    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.4")
-
-    // 3.2.13: androidx.navigation —— 只为拿到 Miuix 下拉所需的那个接口。
-    //
-    // `LocalWindowInfo.current` 由 androidx.navigation 提供，它要求宿主 Activity
-    // 实现 `NavigationEventDispatcherOwner`；`ComponentActivity` **只有在
-    // navigation 在 classpath 里时**才会实现该接口。没有它，Miuix 任何下拉
-    // / 弹层一打开就崩：
-    //   IllegalStateException: No NavigationEventDispatcher was provided
-    //   via LocalNavigationEventDispatcherOwner
-    //
-    // ⚠️ 我们**不使用** NavHost/NavController、不改任何页面架构，
-    // 纯粹是让 Miuix 的弹层能开。参考项目同样引了它
-    // （HyperEars 用 navigation-compose 2.10.0，OppoPods 用 navigation3-runtime）。
-    //
-    // 只引 runtime（不含 compose 导航 UI），体积增量最小。
-    implementation("androidx.navigation:navigation-runtime:2.10.0")
-    // navigationevent 是 navigation-runtime 的**传递**依赖（runtime scope），
-    // 编译期不可见，而 MainActivity 要实现它声明的接口 → 必须显式引入。
-    implementation("androidx.navigationevent:navigationevent-android:1.1.1")
-    // LocalNavigationEventDispatcherOwner / provides(...) 在 compose 变体里。
-    // 我们用它做**显式注入**（绕开 View 树查找），所以必须显式引入。
-    implementation("androidx.navigationevent:navigationevent-compose-android:1.1.1")
 }
 
 // 3.2.13: 删除 postEdf（EDF 作用域注入 + 重签）整段。

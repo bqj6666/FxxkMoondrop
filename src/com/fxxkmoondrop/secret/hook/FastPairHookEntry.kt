@@ -205,8 +205,8 @@ class FastPairHookEntry {
                                         val br = it.getIntExtra(EXTRA_BATTERY_RIGHT, -1)
                                         // alpha2.26.6: 无条件覆盖（含 -1），防止上次弹窗(如模拟连接 86/72)
                                         // 的渲染进程静态字段残留，导致真实弹窗显示旧模拟电量
-                                        if (bl >= 0) sBatteryLeft = bl
-                                        if (br >= 0) sBatteryRight = br
+                                        if (it.hasExtra(EXTRA_BATTERY_LEFT)) sBatteryLeft = bl
+                                        if (it.hasExtra(EXTRA_BATTERY_RIGHT)) sBatteryRight = br
                                         Log.d(TAG, "[FastPairHook] battery from intent: L=" + sBatteryLeft + " R=" + sBatteryRight)
                                     }
                                 } catch (t: Throwable) {
@@ -242,6 +242,7 @@ class FastPairHookEntry {
                 chain.proceed()
                 try {
                     val act = chain.thisObject as? android.app.Activity ?: return@intercept HookGuard.nullSafe(chain)
+                    if (act === sBatteryOverlayActivity) sBatteryOverlayActivity = null
                     if (!act.javaClass.name.contains("HalfSheet")) return@intercept HookGuard.nullSafe(chain)
                     if (act !== sHalfSheetActivity) return@intercept HookGuard.nullSafe(chain)
                     sHalfSheetActivity = null
@@ -642,12 +643,17 @@ class FastPairHookEntry {
         }
     }
 
-        fun refreshBatteryOverlay(left: Int, right: Int) {
+    fun refreshBatteryOverlay(left: Int, right: Int) {
         val act = sBatteryOverlayActivity ?: return
         if (left >= 0) sBatteryLeft = left
         if (right >= 0) sBatteryRight = right
+        if (act.isFinishing || act.isDestroyed) return
         Handler(Looper.getMainLooper()).post {
-            try { injectBatteryOverlay(act) } catch (_: Throwable) { }
+            try {
+                if (sBatteryOverlayActivity === act && !act.isFinishing && !act.isDestroyed) {
+                    injectBatteryOverlay(act)
+                }
+            } catch (_: Throwable) { }
         }
     }
 
@@ -655,8 +661,13 @@ class FastPairHookEntry {
     fun setSystemBattery(level: Int) {
         sBatterySysLevel = level
         val act = sBatteryOverlayActivity ?: return
+        if (act.isFinishing || act.isDestroyed) return
         Handler(Looper.getMainLooper()).post {
-            try { injectBatteryOverlay(act) } catch (_: Throwable) { }
+            try {
+                if (sBatteryOverlayActivity === act && !act.isFinishing && !act.isDestroyed) {
+                    injectBatteryOverlay(act)
+                }
+            } catch (_: Throwable) { }
         }
     }
 
@@ -937,9 +948,13 @@ class FastPairHookEntry {
             if (sCentralBtnId != 0 || btnId != 0) {
                 if (btnId != 0) sCentralBtnId = btnId
                 val refId = sCentralBtnId
+                val mainHandler = Handler(Looper.getMainLooper())
                 val placeBar = object : Runnable {
+                    private var tries = 0
                     override fun run() {
                         try {
+                            if (act.isFinishing || act.isDestroyed || !bar.isAttachedToWindow ||
+                                    bar.visibility == android.view.View.GONE || ++tries > 25) return
                             val ref = if (refId != 0) decor.findViewById<android.view.View>(refId) else null
                             if (ref != null && ref.width > 0 && ref.height > 0 && bar.width > 0 && bar.height > 0) {
                                 val rLoc = screenXY(ref); val dLoc = screenXY(decor)
@@ -955,11 +970,11 @@ class FastPairHookEntry {
                                     return
                                 }
                             }
-                            Handler(Looper.getMainLooper()).postDelayed(this, 120)
+                            mainHandler.postDelayed(this, 120)
                         } catch (_: Throwable) { }
                     }
                 }
-                Handler(Looper.getMainLooper()).postDelayed(placeBar, 120)
+                mainHandler.postDelayed(placeBar, 120)
             } else {
                 bar.visibility = android.view.View.VISIBLE
             }
@@ -1391,9 +1406,10 @@ class FastPairHookEntry {
 
     private fun reg(ctx: Context, r: BroadcastReceiver, f: IntentFilter, flag: Int,
                     senderPermission: String? = HookIpc.PERMISSION) {
-        if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(r, f, senderPermission, null, flag)
-        else @Suppress("UnspecifiedRegisterReceiverFlag") ctx.registerReceiver(r, f, senderPermission, null)
-        regReceivers.add(ctx.applicationContext to r)
+        val appCtx = ctx.applicationContext ?: ctx
+        if (Build.VERSION.SDK_INT >= 33) appCtx.registerReceiver(r, f, senderPermission, null, flag)
+        else @Suppress("UnspecifiedRegisterReceiverFlag") appCtx.registerReceiver(r, f, senderPermission, null)
+        regReceivers.add(appCtx to r)
     }
 
     /** 注销本进程注册过的全部动态接收器（热重载前调用）。 */
@@ -1499,7 +1515,7 @@ class FastPairHookEntry {
                         // Hearable Controls：原始模式先给官方桥接层（需全量程 0-5，
                         // 下面 0-3 是弹窗高亮的历史限制，两者不互相牵制）
                         HearableControlHook.onAncMode(mode)
-                        if (mode < 0 || mode > 3) return
+                        if (mode < 0 || mode > 4) return
                         sLastMode = mode
                         Log.d(TAG, "[FastPairHook] MODE_STATE received, mode=" + mode)
                         applyModeHighlight(mode)
@@ -1688,8 +1704,10 @@ class FastPairHookEntry {
                         if (n == null) n = result.device.name
                         val addr = result.device.address
                         if (addr == null) return
-                        Log.d(TAG, "[FastPairHook] LE scan result: " + addr
-                                + " name=" + (n ?: "<null>") + " rssi=" + result.rssi)
+                        if (DeviceMatcher.isMoondrop(n)) {
+                            Log.d(TAG, "[FastPairHook] LE scan result: " + addr
+                                    + " name=" + n + " rssi=" + result.rssi)
+                        }
                         var hit = false
                         if (!n.isNullOrEmpty() && DeviceMatcher.isMoondrop(n)) {
                             hit = true
@@ -1885,17 +1903,19 @@ class FastPairHookEntry {
         try {
             val f = File(ICON_PATH)
             if (f.exists() && f.length() > 0 && f.length() < 1024 * 1024) {
-                val fis = java.io.FileInputStream(f)
                 val buf = ByteArray(f.length().toInt())
                 var off = 0
-                while (off < buf.size) {
-                    val n = fis.read(buf, off, buf.size - off)
-                    if (n <= 0) break
-                    off += n
+                java.io.FileInputStream(f).use { fis ->
+                    while (off < buf.size) {
+                        val n = fis.read(buf, off, buf.size - off)
+                        if (n <= 0) break
+                        off += n
+                    }
                 }
-                fis.close()
-                Log.d(TAG, "[FastPairHook] icon bytes loaded: " + buf.size)
-                return buf
+                if (off <= 0) return null
+                val out = if (off < buf.size) buf.copyOf(off) else buf
+                Log.d(TAG, "[FastPairHook] icon bytes loaded: " + out.size)
+                return out
             }
         } catch (t: Throwable) {
             Log.d(TAG, "[FastPairHook] readIconBytes fail: " + t)

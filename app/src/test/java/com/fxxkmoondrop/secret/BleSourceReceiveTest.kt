@@ -179,4 +179,75 @@ class BleSourceReceiveTest {
         client.getPeqPoint(31, good)
         assertEquals(31, good.values.single().pointIndex)
     }
+
+    @Test fun `firmware version preserves error status and SN chunks fail on non-OK status`() {
+        val fwErr = BleSourceProtocol.parseResponse(BleSourceProtocol.buildFrame(
+            BleSourceProtocol.FRAME_RESPONSE, BleSourceProtocol.CMD_GET_FW_VERSION, 1,
+            byteArrayOf(BleSourceProtocol.ST_INFO_UNAVAILABLE.toByte())
+        ))
+        assertNotNull(fwErr)
+        assertEquals(BleSourceProtocol.ST_INFO_UNAVAILABLE, fwErr!!.fwStatus)
+        assertNull(fwErr.fw)
+        assertNull(BleSourceProtocol.parseResponse(BleSourceProtocol.buildFrame(
+            BleSourceProtocol.FRAME_RESPONSE, BleSourceProtocol.CMD_GET_FW_VERSION, 1, byteArrayOf()
+        )))
+
+        val errFirst = ReplyClient(byteArrayOf(
+            BleSourceProtocol.ST_STORAGE_ERROR.toByte(), 20, 0, 10,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+        ))
+        val snFirst = Result<ByteArray>()
+        errFirst.getLeftSn(snFirst)
+        assertTrue(snFirst.values.isEmpty())
+        assertEquals(1, snFirst.errors.size)
+
+        val responses = ArrayDeque(listOf(
+            byteArrayOf(0, 20, 0, 10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10),
+            byteArrayOf(BleSourceProtocol.ST_BUSY_SWITCHING.toByte(), 20, 10, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)
+        ))
+        val errSecond = object : BleSourceSwitchClient(Handler(), null) {
+            override fun execute(cmdId: Int, payload: ByteArray?, cb: SrcCallback<BleSourceProtocol.SrcResponse>) {
+                val frame = BleSourceProtocol.buildFrame(
+                    BleSourceProtocol.FRAME_RESPONSE, cmdId, 0, responses.removeFirst()
+                )
+                cb.onSuccess(BleSourceProtocol.parseResponse(frame)!!)
+            }
+        }
+        val snSecond = Result<ByteArray>()
+        errSecond.getLeftSn(snSecond)
+        assertTrue(snSecond.values.isEmpty())
+        assertEquals(1, snSecond.errors.size)
+    }
+
+    @Test fun `truncated notifications return null, out-of-range pregain errors cleanly, and callbacks run unlocked`() {
+        assertNull(BleSourceProtocol.parseNotification(BleSourceProtocol.buildFrame(
+            BleSourceProtocol.FRAME_NOTIFICATION, BleSourceProtocol.NOTIF_AUDIO_SOURCE_CHANGED, 0, byteArrayOf(0, 1)
+        )))
+        assertNull(BleSourceProtocol.parseNotification(BleSourceProtocol.buildFrame(
+            BleSourceProtocol.FRAME_NOTIFICATION, BleSourceProtocol.NOTIF_VOLUME_CHANGED, 0, byteArrayOf(0, 1, 2)
+        )))
+        assertThrows(IllegalArgumentException::class.java) { BleSourceProtocol.concatPregain(12800) }
+        val pre = Result<BleSourceProtocol.SrcPeqPreGain>()
+        ReplyClient(byteArrayOf()).setPeqPreGain(12800, pre)
+        assertTrue(pre.values.isEmpty())
+        assertEquals(1, pre.errors.size)
+
+        val lock = Object()
+        val client = BleSourceSwitchClient(Handler(), null, lock)
+        var heldInSuccess = true
+        var heldInError = true
+        installPending(client, 1, object : BleSourceSwitchClient.SrcCallback<BleSourceProtocol.SrcResponse> {
+            override fun onSuccess(value: BleSourceProtocol.SrcResponse) { heldInSuccess = Thread.holdsLock(lock) }
+            override fun onError(message: String) {}
+        })
+        client.onCharacteristicChanged(null, response(seq = 1))
+        assertFalse(heldInSuccess)
+
+        installPending(client, 2, object : BleSourceSwitchClient.SrcCallback<BleSourceProtocol.SrcResponse> {
+            override fun onSuccess(value: BleSourceProtocol.SrcResponse) {}
+            override fun onError(message: String) { heldInError = Thread.holdsLock(lock) }
+        })
+        client.clear()
+        assertFalse(heldInError)
+    }
 }

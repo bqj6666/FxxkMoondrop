@@ -33,8 +33,9 @@ class M3Ui {
         /** 下拉行右侧「当前值」TextView 的 tag（setDropdownValue 用） */
         private const val TAG_DROPDOWN_VALUE = "m3_dropdown_value"
 
-        // M3 LargeTopAppBar 规范：展开 152dp / 收起 64dp；标题 headlineMedium 28sp -> titleLarge 22sp
-        private const val HEADER_EXPANDED_DP = 152
+        // M3 LargeTopAppBar 规范：展开 152dp / 中号 112dp / 收起 64dp；标题 headlineMedium 28sp -> titleLarge 22sp
+        const val HEADER_EXPANDED_DP = 152
+        const val HEADER_MEDIUM_DP = 112
         private const val HEADER_COLLAPSED_DP = 64
         private const val HEADER_EXPANDED_SP = 28f
         private const val HEADER_COLLAPSED_SP = 22f
@@ -86,7 +87,7 @@ class M3Ui {
          * 外部（如悬浮底栏的收起逻辑）不能自己再 set 一遍，否则会顶掉大标题的收缩动画。
          */
         @JvmStatic
-        var pageScrollHook: ((Int) -> Unit)? = null
+        var pageScrollHook: ((android.widget.ScrollView, Int) -> Unit)? = null
 
         class LargeHeaderPage(val container: android.widget.FrameLayout,
                               val sv: android.widget.ScrollView,
@@ -304,7 +305,7 @@ class M3Ui {
 
             sv.setOnScrollChangeListener { _, _, sy, _, _ ->
                 header.onScroll(sy)
-                pageScrollHook?.invoke(sy)
+                pageScrollHook?.invoke(sv, sy)
             }
             header.apply(0f)
             sv.post { header.onScroll(sv.scrollY) }
@@ -315,14 +316,15 @@ class M3Ui {
         @JvmStatic
         @JvmOverloads
         fun largeHeaderPage(act: Activity, pal: ThemeUtil.Palette, title: String,
-                            extraBottomDp: Int = -1): LargeHeaderPage {
+                            extraBottomDp: Int = -1,
+                            expandedDp: Int = HEADER_EXPANDED_DP): LargeHeaderPage {
             val sbh = statusBarHeightFallback(act)
-            val baseExpanded = dp(act, HEADER_EXPANDED_DP)
+            val baseExpanded = dp(act, expandedDp)
             val resolvedBottomDp = if (extraBottomDp >= 0) extraBottomDp else {
                 val floatingNav = try {
                     act.getSharedPreferences("cfg", 0).getInt("nav_mode", 1) == 1
                 } catch (_: Throwable) { true }
-                if (floatingNav) 96 else 16
+                if (floatingNav) 108 else 16
             }
             val extraBottomPx = dp(act, resolvedBottomDp)
             val header = collapsingHeader(act, pal, title, baseExpanded, sbh)
@@ -352,7 +354,7 @@ class M3Ui {
 
             sv.setOnScrollChangeListener { _, _, sy, _, _ ->
                 header.onScroll(sy)
-                pageScrollHook?.invoke(sy)
+                pageScrollHook?.invoke(sv, sy)
             }
             header.apply(0f)
             sv.post { header.onScroll(sv.scrollY) }
@@ -805,7 +807,7 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
                 4 -> R.drawable.ic_anc_on
                 else -> R.drawable.ic_air
             }
-            val d = moduleDrawable(c, res) ?: return null
+            val d = moduleDrawable(c, res)?.mutate() ?: return null
             d.setBounds(0, 0, px, px)
             d.setTint(color)
             return d
@@ -1405,7 +1407,7 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
             //   左 24dp：与卡片内第一列文字同一条基准线（原来 16dp 比卡片内容更靠左，看着"挂"在卡片外）；
             //   上 20dp / 下 10dp：原来下边只有 8dp，标题底部会贴住卡片顶边，
             //   深色下圆角一压就像被卡片吞掉了半行字。
-            t.setPadding(dp(act, 24), dp(act, 20), dp(act, 24), dp(act, 10))
+            t.setPadding(dp(act, 24), dp(act, 24), dp(act, 24), dp(act, 8))
             return t
         }
 
@@ -1477,7 +1479,44 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
         fun iconChipBucket(key: Int): Int = Math.floorMod(key, 3)
 
         @JvmStatic
-        fun iconChipColors(pal: ThemeUtil.Palette, key: Int): Pair<Int, Int> = when (iconChipBucket(key)) {
+        fun iconChipRole(iconRes: Int): Int = when (iconRes) {
+            R.drawable.ic_headphones,
+            R.drawable.ic_bluetooth,
+            R.drawable.ic_anc_on,
+            R.drawable.ic_anc_off,
+            R.drawable.ic_anc_passthrough,
+            R.drawable.ic_air,
+            R.drawable.ic_battery_full,
+            R.drawable.ic_devices,
+            R.drawable.ic_home,
+            R.drawable.ic_sensors,
+            R.drawable.ic_refresh,
+            R.drawable.ic_restart_alt -> 0
+
+            R.drawable.ic_info,
+            R.drawable.ic_settings,
+            R.drawable.ic_settings_ethernet,
+            R.drawable.ic_description,
+            R.drawable.ic_bug_report,
+            R.drawable.ic_code,
+            R.drawable.ic_copyright,
+            R.drawable.ic_shield,
+            R.drawable.ic_visibility_off,
+            R.drawable.ic_warning,
+            R.drawable.ic_block -> 1
+
+            R.drawable.ic_person,
+            R.drawable.ic_group,
+            R.drawable.ic_image,
+            R.drawable.ic_tune,
+            R.drawable.ic_bolt,
+            R.drawable.ic_ac_unit -> 2
+
+            else -> iconChipBucket(iconRes)
+        }
+
+        @JvmStatic
+        fun iconChipColors(pal: ThemeUtil.Palette, key: Int): Pair<Int, Int> = when (iconChipRole(key)) {
             0 -> pal.container to pal.onContainer
             1 -> pal.secondaryContainer to pal.onSecondaryContainer
             else -> pal.tertiaryContainer to pal.onTertiaryContainer

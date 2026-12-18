@@ -52,8 +52,8 @@ class BootReceiver : BroadcastReceiver() {
                 }
                 else -> return
             }
-            KeepAlive.wake(c)
             c.startService(start)
+            KeepAlive.wake(c)
             Log.i(TAG, "service requested: ${i.action}")
         } catch (e: Exception) {
             // Background-start restrictions still apply; never bypass them with root or wake alarms.

@@ -98,9 +98,15 @@ class AncTileService : TileService() {
         val ctx = applicationContext
         val modes = supportedModes()
         if (modes.isEmpty()) {
-            t.state = Tile.STATE_UNAVAILABLE
+            val gaia = try { GaiaBleClient.getInstance() } catch (_: Throwable) { null }
+            val unsupported = gaia != null && !gaia.deviceAddress.isNullOrEmpty() && gaia.ancCapabilityStatus() == 2
+            t.state = Tile.STATE_INACTIVE
             t.label = Lang.t(ctx, "降噪", "Noise control")
-            setSubtitle(t, Lang.t(ctx, "耳机未连接", "Headset not connected"))
+            setSubtitle(t, if (unsupported) {
+                Lang.t(ctx, "不支持降噪 · 点按打开", "Unsupported · Tap to open")
+            } else {
+                Lang.t(ctx, "未连接 · 点按打开应用", "Not connected · Tap to open")
+            })
             t.icon = Icon.createWithResource(this, R.drawable.ic_anc_off)
             t.updateTile()
             return
