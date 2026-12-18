@@ -36,9 +36,10 @@ class ThemeUtil {
         fun amoled(c: Context): Boolean =
                 c.getSharedPreferences(SP, Context.MODE_PRIVATE).getBoolean("amoled", false)
 
-        /** AMOLED 是否真的生效：开着 且 当前为深色。UI 与色板统一用这个判定 */
+        /** AMOLED 是否真的生效：开着 且 当前为深色 且 未启用自定义背景。UI 与色板统一用这个判定 */
         @JvmStatic
-        fun amoledOn(c: Context): Boolean = amoled(c) && isDark(c)
+        fun amoledOn(c: Context): Boolean =
+                AppBackground.resolveAmoledActive(amoled(c), isDark(c), AppBackground.isActive(c))
 
         /** 系统无障碍对比度偏好（API 34+ UiModeManager.contrast，范围 [-1.0, 1.0]）。 */
         @JvmStatic
@@ -63,10 +64,10 @@ class ThemeUtil {
             return value.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE)
         }
 
-        /** 用于 Activity onResume 检测任意主题项变更（模式/动态色/AMOLED/种子/规范/风格/对比度/模糊）。 */
+        /** 用于 Activity onResume 检测任意主题项变更（模式/动态色/AMOLED/种子/规范/风格/对比度/模糊/背景）。 */
         @JvmStatic
         fun themeSignature(c: Context): String =
-                "${themeMode(c)}|${dynColor(c)}|${amoled(c)}|${seed(c)}|${ColorSpec.current(c).key}|${M3SchemeVariant.current(c).key}|${contrastLevel(c)}|${M3Blur.isEnabled(c)}"
+                "${themeMode(c)}|${dynColor(c)}|${amoled(c)}|${seed(c)}|${ColorSpec.current(c).key}|${M3SchemeVariant.current(c).key}|${contrastLevel(c)}|${M3Blur.isEnabled(c)}|${M3Blur.transparencyPercent(c)}|${M3Blur.blurRadiusDp(c)}|${AppBackground.mode(c)}|${AppBackground.revision(c)}"
 
         /** 种子颜色索引（动态色关闭时生效），默认 0=官方 LSPosed 粉 #f48fb1 */
         @JvmStatic
@@ -193,7 +194,7 @@ class ThemeUtil {
 
         init {
             dark = isDark(c)
-            val on = amoled(c) && dark
+            val on = amoledOn(c)
             amoledOn = on
 
             val prim: Int

@@ -173,7 +173,7 @@ class OverviewFragment : Fragment() {
         root.orientation = LinearLayout.VERTICAL
         // alpha2.52: 页面边距 24 -> 16dp（对齐 LSPosed / M3 屏幕边距 16dp）
         root.setPadding(dp(16), dp(4), dp(16), dp(16))
-        root.setBackgroundColor(surface)
+        root.setBackgroundColor(M3Ui.pageBackgroundColor(requireContext(), pal0))
 
         // ── 官方 StatusHeader（LSPosed Manager 同款：纯色胶囊 / 圆形指示器 / 呼吸 / 徽章 / 全圆角；内容居中）──
         val statusPanel = android.widget.FrameLayout(requireContext())
@@ -740,7 +740,7 @@ class OverviewFragment : Fragment() {
 
         val outer = LinearLayout(requireContext())
         outer.orientation = LinearLayout.VERTICAL
-        outer.setBackgroundColor(surface)
+        outer.setBackgroundColor(M3Ui.pageBackgroundColor(requireContext(), pal0))
 
         outer.addView(page.container, LinearLayout.LayoutParams(-1, 0, 1f))
 

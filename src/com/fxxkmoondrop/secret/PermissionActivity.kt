@@ -42,7 +42,7 @@ class PermissionActivity : BaseActivity() {
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(pal.surface)
+        root.setBackgroundColor(M3Ui.pageBackgroundColor(this, pal))
         M3Ui.applyEdgeToEdgePadding(root, dp(16), dp(10), dp(16), dp(24))
 
         // ── 官方 Top Bar（64dp MaterialToolbar + 返回箭头）──
@@ -247,9 +247,8 @@ class PermissionActivity : BaseActivity() {
             if (item.ok) {
                 ic.alpha = 0.4f
             } else {
-                row.background = RippleDrawable(
-                        ColorStateList.valueOf((pal.primary and 0x00FFFFFF) or 0x1F000000),
-                        GradientDrawable().apply { setColor(android.graphics.Color.TRANSPARENT) }, null)
+                row.setTag(R.id.m3_selectable_row, true)
+                row.background = M3Ui.roundedPressRipple(this, pal, M3Ui.RADIUS_CARD, M3Ui.RADIUS_CARD)
                 row.setOnClickListener { fixPermission(item) }
             }
         } else if (!item.ok && item.action != PermissionChecker.ACTION_NONE) {
@@ -257,10 +256,8 @@ class PermissionActivity : BaseActivity() {
             val clp = LinearLayout.LayoutParams(dp(16), dp(16))
             clp.marginStart = dp(10)
             row.addView(ch, clp)
-            val bg = GradientDrawable()
-            bg.setColor(android.graphics.Color.TRANSPARENT)
-            row.background = RippleDrawable(
-                    ColorStateList.valueOf((pal.primary and 0x00FFFFFF) or 0x1F000000), bg, null)
+            row.setTag(R.id.m3_selectable_row, true)
+            row.background = M3Ui.roundedPressRipple(this, pal, M3Ui.RADIUS_CARD, M3Ui.RADIUS_CARD)
             row.setOnClickListener { fixPermission(item) }
         }
         return row

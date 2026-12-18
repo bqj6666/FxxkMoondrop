@@ -353,7 +353,7 @@ class AboutFragment : Fragment() {
 
         val root = LinearLayout(requireContext())
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(pal.surface)
+        root.setBackgroundColor(M3Ui.pageBackgroundColor(requireContext(), pal))
         // alpha2.53: M3 LargeTopAppBar —— 大标题随滚动收缩（对齐官方）
         val page = M3Ui.largeHeaderPage(act, pal, Lang.t("关于", "About"))
 

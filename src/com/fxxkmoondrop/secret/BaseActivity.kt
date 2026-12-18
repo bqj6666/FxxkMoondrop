@@ -65,8 +65,12 @@ object NightMode {
  */
 private fun Activity.recreateWithSurfaceBg() {
     runCatching {
-        val p = ThemeUtil.Palette(this)
-        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(p.surface))
+        if (AppBackground.usesLiveWallpaperWindow(this)) {
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+        } else {
+            val p = ThemeUtil.Palette(this)
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(p.surface))
+        }
     }
     recreate()
 }
@@ -84,12 +88,14 @@ abstract class ThemeAware : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppBackground.prepareActivityTheme(this)
         super.onCreate(savedInstanceState)
         appliedThemeSig = ThemeUtil.themeSignature(this)
     }
 
     override fun onPostCreate(savedInstanceState: Bundle?) {
         super.onPostCreate(savedInstanceState)
+        AppBackground.attachToActivity(this, ThemeUtil.Palette(this))
         // 所有页面统一的入场动效（标题/卡片依次淡入 + 上移）
         M3Ui.staggerInContent(findViewById(android.R.id.content))
     }
@@ -100,6 +106,12 @@ abstract class ThemeAware : Activity() {
         if (appliedThemeSig != null && now != appliedThemeSig) {
             appliedThemeSig = now
             recreateSmooth()
+            return
+        }
+        if (AppBackground.mode(this) == AppBackground.MODE_WALLPAPER) {
+            AppBackground.refreshSystemWallpaperAsync(this, allowRootProbe = false) {
+                if (!isFinishing && !isDestroyed) recreateSmooth()
+            }
         }
     }
 }
@@ -117,12 +129,14 @@ abstract class ThemeAwareFragmentActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppBackground.prepareActivityTheme(this)
         super.onCreate(savedInstanceState)
         appliedThemeSig = ThemeUtil.themeSignature(this)
     }
 
     override fun onPostCreate(savedInstanceState: Bundle?) {
         super.onPostCreate(savedInstanceState)
+        AppBackground.attachToActivity(this, ThemeUtil.Palette(this))
         M3Ui.staggerInContent(findViewById(android.R.id.content))
     }
 
@@ -132,6 +146,12 @@ abstract class ThemeAwareFragmentActivity : FragmentActivity() {
         if (appliedThemeSig != null && now != appliedThemeSig) {
             appliedThemeSig = now
             recreateSmooth()
+            return
+        }
+        if (AppBackground.mode(this) == AppBackground.MODE_WALLPAPER) {
+            AppBackground.refreshSystemWallpaperAsync(this, allowRootProbe = false) {
+                if (!isFinishing && !isDestroyed) recreateSmooth()
+            }
         }
     }
 }

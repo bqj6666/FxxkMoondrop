@@ -48,7 +48,7 @@ class ConnectLogActivity : BaseActivity() {
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(pal.surface)
+        root.setBackgroundColor(M3Ui.pageBackgroundColor(this, pal))
         M3Ui.applyEdgeToEdgePadding(root, dp(12), dp(8), dp(12), dp(16))
 
         // 顶栏：返回按钮单独占 48dp，标题左对齐留 8dp 间距（上一版贴在一起看着怪）

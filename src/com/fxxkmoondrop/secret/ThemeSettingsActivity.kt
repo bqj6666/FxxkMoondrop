@@ -1,25 +1,35 @@
 package com.fxxkmoondrop.secret
 
 import android.app.Activity
+import android.content.Intent
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 
 /**
  * 主题设置（二级页）。
  *
- * 对齐 LSPosed「主题设置」的信息层级：主题 / 强调色 / 调色规范 / 调色板风格 / 界面缩放
+ * 对齐 LSPosed「主题设置」的信息层级：主题 / 强调色 / 调色规范 / 调色板风格 / 背景与模糊 / 界面缩放
  * 全部收在这一页，设置页只留一个入口 —— 避免外观分组被七八行下拉撑爆。
  */
+@Suppress("DEPRECATION")
 class ThemeSettingsActivity : BaseActivity() {
+
+    companion object {
+        private const val REQ_PICK_BG = 4101
+    }
 
     private lateinit var pal: ThemeUtil.Palette
     private lateinit var body: LinearLayout
+    private var pendingBgPick = false
 
-    /** 首次构建走分层入场，之后的 rebirth 只做整体淡入。 */
+    private val recreateRunnable = Runnable {
+        if (!isFinishing && !isDestroyed) recreateSmooth()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,9 +47,58 @@ class ThemeSettingsActivity : BaseActivity() {
         M3Ui.fitSystemBars(this, pal)
     }
 
+    override fun onDestroy() {
+        if (::body.isInitialized) {
+            body.removeCallbacks(recreateRunnable)
+        }
+        super.onDestroy()
+    }
+
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     private fun sp() = getSharedPreferences("cfg", MODE_PRIVATE)
+
+    private fun scheduleRecreate(delayMs: Long = 260L) {
+        body.removeCallbacks(recreateRunnable)
+        body.postDelayed(recreateRunnable, delayMs)
+    }
+
+    private fun pickBackgroundImage() {
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "image/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        runCatching { startActivityForResult(intent, REQ_PICK_BG) }.onFailure {
+            pendingBgPick = false
+            Toast.makeText(this, Lang.t("无法打开图片选择器", "Could not open image picker"), Toast.LENGTH_SHORT).show()
+            rebuild()
+        }
+    }
+
+    @Deprecated("BaseActivity extends android.app.Activity without ComponentActivity registry")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_PICK_BG) return
+        val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+        val wasPending = pendingBgPick
+        pendingBgPick = false
+        if (uri == null) {
+            if (wasPending) rebuild()
+            return
+        }
+        Thread {
+            val ok = AppBackground.importCustomImage(this, uri)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (ok) {
+                    recreateSmooth()
+                } else {
+                    if (wasPending) rebuild()
+                    Toast.makeText(this, Lang.t("无法读取所选图片", "Could not read selected image"), Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
 
     private fun rebuild() {
         body.removeAllViews()
@@ -73,10 +132,18 @@ class ThemeSettingsActivity : BaseActivity() {
                     // 立刻播强调色行的显隐动画；palette 重建延后到开关动画结束
                     M3Ui.reveal(seedRow, !on)
                 })
+        val amoledSw = com.google.android.material.materialswitch.MaterialSwitch(this)
+        amoledSw.isChecked = sp().getBoolean("amoled", false)
+        amoledSw.contentDescription = "AMOLED"
+        M3Ui.standardSwitch(amoledSw, pal)
+        amoledSw.setOnCheckedChangeListener { _, checked ->
+            AppBackground.setAmoled(this, checked)
+            scheduleRecreate()
+        }
         val amoledRow = M3Ui.switchRow(this, pal,
                 Lang.t("AMOLED 纯黑", "AMOLED pure black"),
-                "",
-                themeSwitch("amoled", false, "AMOLED"))
+                if (AppBackground.isActive(this)) Lang.t("开启将关闭自定义背景", "Turns off custom background") else "",
+                amoledSw)
         // 色彩规范：只换 M3 语义角色的 tone 表（颜色），不影响形状与动效。
         val stdRow = M3Ui.dropdownRow(this, pal,
                 Lang.t("色彩规范", "Color spec"),
@@ -97,6 +164,101 @@ class ThemeSettingsActivity : BaseActivity() {
         body.addView(M3Ui.groupCard(this, pal, dynRow, amoledRow, stdRow, variantRow),
                 LinearLayout.LayoutParams(-1, -2))
 
+        // ── 背景与模糊 ────────────────────────────────────────
+        body.addView(M3Ui.sectionTitle(this, pal, Lang.t("背景与模糊", "Background & blur")))
+        val curBgMode = AppBackground.effectiveMode(this)
+        val bgModeRow = M3Ui.dropdownRow(this, pal,
+                Lang.t("应用背景", "App background"),
+                null,
+                arrayOf(
+                        Lang.t("默认", "Default"),
+                        Lang.t("自定义图片", "Custom image"),
+                        Lang.t("跟随系统壁纸", "System wallpaper")
+                ),
+                curBgMode) { pick ->
+            when (pick) {
+                AppBackground.MODE_DEFAULT -> {
+                    AppBackground.setMode(this, AppBackground.MODE_DEFAULT)
+                    recreateSmooth()
+                }
+                AppBackground.MODE_CUSTOM -> {
+                    if (AppBackground.hasCustomImage(this)) {
+                        AppBackground.setMode(this, AppBackground.MODE_CUSTOM)
+                        recreateSmooth()
+                    } else {
+                        pendingBgPick = true
+                        pickBackgroundImage()
+                    }
+                }
+                AppBackground.MODE_WALLPAPER -> {
+                    AppBackground.setMode(this, AppBackground.MODE_WALLPAPER)
+                    AppBackground.refreshSystemWallpaperAsync(this, allowRootProbe = true)
+                    recreateSmooth()
+                }
+            }
+        }
+        val changeBgRow = M3Ui.navRow(this, pal, 0,
+                Lang.t("更换背景图片", "Change background"),
+                null,
+                Runnable {
+                    pendingBgPick = false
+                    pickBackgroundImage()
+                })
+        changeBgRow.visibility = if (curBgMode == AppBackground.MODE_CUSTOM) View.VISIBLE else View.GONE
+
+        val blurOn = M3Blur.isEnabled(this)
+        val curAlpha = M3Blur.transparencyPercent(this)
+        val (blurAlphaWrap, alphaValTv, alphaSlider) = buildSliderRow(
+                Lang.t("模糊透明度", "Blur transparency"),
+                "$curAlpha%",
+                M3Blur.MIN_TRANSPARENCY.toFloat(),
+                M3Blur.MAX_TRANSPARENCY.toFloat(),
+                5f,
+                curAlpha.toFloat()) { v -> "${v.toInt()}%" }
+        blurAlphaWrap.visibility = if (blurOn) View.VISIBLE else View.GONE
+        alphaSlider.addOnChangeListener { _, v, fromUser ->
+            if (!fromUser) return@addOnChangeListener
+            val p = v.toInt()
+            M3Blur.setTransparencyPercent(this, p)
+            alphaValTv.text = "$p%"
+            AppBackground.refreshLiveBlur(this, pal)
+        }
+
+        val curRadius = M3Blur.blurRadiusDp(this)
+        val (blurRadiusWrap, radiusValTv, radiusSlider) = buildSliderRow(
+                Lang.t("模糊强度", "Blur strength"),
+                "${curRadius}dp",
+                M3Blur.MIN_RADIUS_DP.toFloat(),
+                M3Blur.MAX_RADIUS_DP.toFloat(),
+                2f,
+                curRadius.toFloat()) { v -> "${v.toInt()}dp" }
+        blurRadiusWrap.visibility = if (blurOn) View.VISIBLE else View.GONE
+        radiusSlider.addOnChangeListener { _, v, fromUser ->
+            if (!fromUser) return@addOnChangeListener
+            val r = v.toInt()
+            M3Blur.setBlurRadiusDp(this, r)
+            radiusValTv.text = "${r}dp"
+            AppBackground.refreshLiveBlur(this, pal)
+        }
+
+        val blurSw = com.google.android.material.materialswitch.MaterialSwitch(this)
+        blurSw.isChecked = blurOn
+        blurSw.contentDescription = Lang.t("高斯模糊", "Gaussian blur")
+        M3Ui.standardSwitch(blurSw, pal)
+        blurSw.setOnCheckedChangeListener { _, checked ->
+            M3Blur.setEnabled(this, checked)
+            M3Ui.reveal(blurAlphaWrap, checked)
+            M3Ui.reveal(blurRadiusWrap, checked)
+            AppBackground.refreshLiveBlur(this, pal)
+            scheduleRecreate()
+        }
+        val blurRow = M3Ui.switchRow(this, pal,
+                Lang.t("高斯模糊", "Gaussian blur"),
+                "",
+                blurSw)
+        body.addView(M3Ui.groupCard(this, pal, bgModeRow, changeBgRow, blurRow, blurAlphaWrap, blurRadiusWrap),
+                LinearLayout.LayoutParams(-1, -2))
+
         // ── 界面：导航方式 + 界面缩放 ─────────────────────────
         body.addView(M3Ui.sectionTitle(this, pal, Lang.t("界面", "Interface")))
         val navRow = M3Ui.dropdownRow(this, pal,
@@ -108,47 +270,56 @@ class ThemeSettingsActivity : BaseActivity() {
             sp().edit().putInt("nav_mode", if (mi == 0) 1 else 0).commit()
             // 只写偏好：主页在 onResume 检测到变化后自己重建，不把用户弹回去
         }
-        val blurRow = M3Ui.switchRow(this, pal,
-                Lang.t("高斯模糊", "Gaussian blur"),
-                "",
-                themeSwitch(M3Blur.PREF_KEY, true, Lang.t("高斯模糊", "Gaussian blur")))
         val scale = ThemeUtil.clampUiScale(sp().getFloat("ui_scale", 1f))
-        // 标题行：左侧说明这是哪一项，右侧显示当前百分比（此前只有一句「当前 100%」，没有项名）
+        val (scaleWrap, scaleTxt, scaleSlider) = buildSliderRow(
+                Lang.t("界面缩放", "UI scale"),
+                "${(scale * 100).toInt()}%",
+                0.8f, 1.2f, 0.05f, scale) { v -> "${(v * 100).toInt()}%" }
+        scaleSlider.addOnChangeListener { _, v, fromUser ->
+            if (!fromUser) return@addOnChangeListener
+            sp().edit().putFloat("ui_scale", v).commit()
+            scaleTxt.text = "${(v * 100).toInt()}%"
+        }
+        body.addView(M3Ui.groupCard(this, pal, navRow, scaleWrap), LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun buildSliderRow(
+        title: String,
+        initialLabel: String,
+        valueFrom: Float,
+        valueTo: Float,
+        stepSize: Float,
+        initialValue: Float,
+        labelFormatter: (Float) -> String
+    ): Triple<LinearLayout, TextView, com.google.android.material.slider.Slider> {
         val titleRow = LinearLayout(this)
         titleRow.orientation = LinearLayout.HORIZONTAL
         titleRow.gravity = Gravity.CENTER_VERTICAL
         titleRow.setPadding(dp(16), dp(12), dp(16), dp(4))
         val lbl = TextView(this)
-        lbl.text = Lang.t("界面缩放", "UI scale")
+        lbl.text = title
         lbl.textSize = 16f
         lbl.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         lbl.setTextColor(pal.onSurface)
         titleRow.addView(lbl, LinearLayout.LayoutParams(0, -2, 1f))
         val txt = TextView(this)
-        txt.text = (scale * 100).toInt().toString() + "%"
+        txt.text = initialLabel
         txt.textSize = 14f
         txt.setTextColor(pal.onVariant)
         titleRow.addView(txt, LinearLayout.LayoutParams(-2, -2))
         val slider = com.google.android.material.slider.Slider(this)
-        slider.valueFrom = 0.8f
-        slider.valueTo = 1.2f
-        slider.stepSize = 0.05f
-        slider.value = scale
-        slider.setLabelFormatter { v -> (v * 100).toInt().toString() + "%" }
-        slider.addOnChangeListener { _, v, fromUser ->
-            if (!fromUser) return@addOnChangeListener
-            sp().edit().putFloat("ui_scale", v).commit()
-            txt.text = (v * 100).toInt().toString() + "%"
-        }
+        slider.valueFrom = valueFrom
+        slider.valueTo = valueTo
+        slider.stepSize = stepSize
+        slider.value = initialValue.coerceIn(valueFrom, valueTo)
+        slider.setLabelFormatter(labelFormatter)
         val wrap = LinearLayout(this)
         wrap.orientation = LinearLayout.VERTICAL
         wrap.addView(titleRow, LinearLayout.LayoutParams(-1, -2))
         wrap.addView(slider, LinearLayout.LayoutParams(-1, -2).also {
             it.leftMargin = dp(12); it.rightMargin = dp(12); it.bottomMargin = dp(8)
         })
-        body.addView(M3Ui.groupCard(this, pal, navRow, blurRow, wrap), LinearLayout.LayoutParams(-1, -2))
-
-
+        return Triple(wrap, txt, slider)
     }
 
     /** 强调色：五个官方种子色点，选一个即关闭动态取色（与 Material 轨行为一致）。 */
@@ -209,9 +380,8 @@ class ThemeSettingsActivity : BaseActivity() {
         sw.setOnCheckedChangeListener { _, c ->
             sp().edit().putBoolean(key, c).commit()
             afterChange?.invoke(c)
-            body.postDelayed({ if (!isFinishing) recreateSmooth() }, 260)
+            scheduleRecreate()
         }
         return sw
     }
-
 }

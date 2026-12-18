@@ -14,7 +14,9 @@ import android.graphics.drawable.InsetDrawable
 import android.os.Build
 import android.os.SystemClock
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.appcompat.app.AlertDialog
@@ -27,13 +29,25 @@ import java.util.function.Consumer
 /**
  * Material 3 Expressive 高斯模糊支持：
  *  - 实时窗口内背景模糊容器 [BackdropBlurFrameLayout]（GPU RenderNode + RenderEffect，零额外依赖）
+ *  - 共享全局背景缓存模糊模式（选项卡片在自定义背景 / 静态壁纸上零额外功耗实时毛玻璃）
  *  - 跨窗口模糊与透明调节 [applyDialogBlur] / [applyAlertDialogBlur]
- *  - 纯色与透明度规范计算（纯 JVM 可测，含 AMOLED / 高对比度 / 关闭回退）
+ *  - 纯色与透明度规范计算（纯 JVM 可测，含可调透明度 / 模糊强度 / AMOLED / 高对比度回退）
  */
 object M3Blur {
     const val PREF_KEY = "ui_blur"
+    const val PREF_TRANSPARENCY = "ui_blur_transparency"
+    const val PREF_RADIUS_DP = "ui_blur_radius"
+
+    const val MIN_TRANSPARENCY = 15
+    const val DEFAULT_TRANSPARENCY = 50
+    const val MAX_TRANSPARENCY = 80
+
+    const val MIN_RADIUS_DP = 8
+    const val DEFAULT_RADIUS_DP = 22
+    const val MAX_RADIUS_DP = 36
 
     enum class SurfaceRole {
+        CARD,
         TOP_BAR,
         FLOATING_NAV,
         MENU,
@@ -42,6 +56,7 @@ object M3Blur {
     }
 
     const val MAX_BLUR_RADIUS_PX = 150f
+    const val CARD_BLUR_DP = 22f
     const val TOP_BAR_BLUR_DP = 18f
     const val FLOATING_NAV_BLUR_DP = 22f
     const val MENU_BLUR_DP = 18f
@@ -57,11 +72,72 @@ object M3Blur {
     fun setEnabled(c: Context, enabled: Boolean) {
         runCatching {
             c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
-                    .edit()
-                    .putBoolean(PREF_KEY, enabled)
-                    .commit()
+                .edit()
+                .putBoolean(PREF_KEY, enabled)
+                .commit()
         }
     }
+
+    @JvmStatic
+    fun clampTransparency(percent: Int): Int =
+        percent.coerceIn(MIN_TRANSPARENCY, MAX_TRANSPARENCY)
+
+    @JvmStatic
+    fun transparencyPercent(c: Context): Int = runCatching {
+        clampTransparency(
+            c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+                .getInt(PREF_TRANSPARENCY, DEFAULT_TRANSPARENCY)
+        )
+    }.getOrDefault(DEFAULT_TRANSPARENCY)
+
+    @JvmStatic
+    fun setTransparencyPercent(c: Context, percent: Int) {
+        runCatching {
+            c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+                .edit()
+                .putInt(PREF_TRANSPARENCY, clampTransparency(percent))
+                .commit()
+        }
+    }
+
+    @JvmStatic
+    fun clampBlurRadiusDp(dp: Int): Int = dp.coerceIn(MIN_RADIUS_DP, MAX_RADIUS_DP)
+
+    @JvmStatic
+    fun blurRadiusDp(c: Context): Int = runCatching {
+        clampBlurRadiusDp(
+            c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+                .getInt(PREF_RADIUS_DP, DEFAULT_RADIUS_DP)
+        )
+    }.getOrDefault(DEFAULT_RADIUS_DP)
+
+    @JvmStatic
+    fun setBlurRadiusDp(c: Context, dp: Int) {
+        runCatching {
+            c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+                .edit()
+                .putInt(PREF_RADIUS_DP, clampBlurRadiusDp(dp))
+                .commit()
+        }
+    }
+
+    @JvmStatic
+    fun roleBlurRadiusDp(baseRadiusDp: Int, role: SurfaceRole): Float {
+        val base = clampBlurRadiusDp(baseRadiusDp).toFloat()
+        val factor = when (role) {
+            SurfaceRole.CARD -> 1.0f
+            SurfaceRole.FLOATING_NAV -> 1.0f
+            SurfaceRole.TOP_BAR -> 0.85f
+            SurfaceRole.MENU -> 0.85f
+            SurfaceRole.DRAWER -> 1.1f
+            SurfaceRole.DIALOG -> 0.95f
+        }
+        return base * factor
+    }
+
+    @JvmStatic
+    fun roleBlurRadiusDp(c: Context, role: SurfaceRole): Float =
+        roleBlurRadiusDp(blurRadiusDp(c), role)
 
     @JvmStatic
     fun clampBlurRadiusPx(radiusPx: Float): Float {
@@ -70,55 +146,89 @@ object M3Blur {
     }
 
     @JvmStatic
-    fun frostedAlpha(role: SurfaceRole, dark: Boolean, amoledOn: Boolean, contrastLevel: Double): Int {
-        val base = when (role) {
-            SurfaceRole.TOP_BAR -> when {
-                amoledOn -> 218
-                dark -> 200
-                else -> 198
-            }
-            SurfaceRole.FLOATING_NAV -> when {
-                amoledOn -> 214
-                dark -> 192
-                else -> 190
-            }
-            SurfaceRole.MENU -> when {
-                amoledOn -> 226
-                dark -> 212
-                else -> 210
-            }
-            SurfaceRole.DRAWER -> when {
-                amoledOn -> 232
-                dark -> 222
-                else -> 220
-            }
-            SurfaceRole.DIALOG -> when {
-                amoledOn -> 236
-                dark -> 226
-                else -> 224
-            }
+    @JvmOverloads
+    fun frostedAlpha(
+        role: SurfaceRole,
+        dark: Boolean,
+        amoledOn: Boolean,
+        contrastLevel: Double,
+        transparencyPercent: Int = DEFAULT_TRANSPARENCY
+    ): Int {
+        val t = clampTransparency(transparencyPercent)
+        val baseOpaque = (100 - t) / 100f
+        val roleOffset = when (role) {
+            SurfaceRole.CARD -> if (dark) 4 else 0
+            SurfaceRole.FLOATING_NAV -> if (dark) 8 else 6
+            SurfaceRole.TOP_BAR -> if (dark) 14 else 12
+            SurfaceRole.MENU -> if (dark) 30 else 28
+            SurfaceRole.DRAWER -> if (dark) 36 else 34
+            SurfaceRole.DIALOG -> if (dark) 44 else 42
         }
-        val boost = when {
+        val amoledBoost = if (amoledOn) 18 else 0
+        val contrastBoost = when {
             !contrastLevel.isFinite() -> 0
             contrastLevel >= 0.5 -> 22
             contrastLevel >= 0.25 -> 12
             else -> 0
         }
-        return (base + boost).coerceIn(0, 245)
+        return Math.round(baseOpaque * 255f + roleOffset + amoledBoost + contrastBoost)
+            .coerceIn(45, 245)
     }
 
     @JvmStatic
+    fun frostedAlpha(c: Context, role: SurfaceRole, pal: ThemeUtil.Palette): Int =
+        frostedAlpha(
+            role = role,
+            dark = pal.dark,
+            amoledOn = pal.amoledOn,
+            contrastLevel = ThemeUtil.contrastLevel(c),
+            transparencyPercent = transparencyPercent(c)
+        )
+
+    /** 自定义背景模式下但高斯模糊关闭时的卡片半透明兜底 alpha，避免纯实色挡死整张背景。 */
+    @JvmStatic
+    fun cardFallbackAlpha(dark: Boolean, contrastLevel: Double): Int {
+        val base = if (dark) 220 else 216
+        val boost = when {
+            !contrastLevel.isFinite() -> 0
+            contrastLevel >= 0.5 -> 18
+            contrastLevel >= 0.25 -> 10
+            else -> 0
+        }
+        return (base + boost).coerceIn(180, 245)
+    }
+
+    @JvmStatic
+    @JvmOverloads
     fun resolveTintColor(
         baseColor: Int,
         role: SurfaceRole,
         dark: Boolean,
         amoledOn: Boolean,
         contrastLevel: Double,
-        blurred: Boolean
+        blurred: Boolean,
+        transparencyPercent: Int = DEFAULT_TRANSPARENCY
     ): Int {
-        val a = if (!blurred) 255 else frostedAlpha(role, dark, amoledOn, contrastLevel)
+        val a = if (!blurred) 255 else frostedAlpha(role, dark, amoledOn, contrastLevel, transparencyPercent)
         return (baseColor and 0x00FFFFFF) or (a shl 24)
     }
+
+    @JvmStatic
+    fun resolveTintColor(
+        c: Context,
+        baseColor: Int,
+        role: SurfaceRole,
+        pal: ThemeUtil.Palette,
+        blurred: Boolean
+    ): Int = resolveTintColor(
+        baseColor = baseColor,
+        role = role,
+        dark = pal.dark,
+        amoledOn = pal.amoledOn,
+        contrastLevel = ThemeUtil.contrastLevel(c),
+        blurred = blurred,
+        transparencyPercent = transparencyPercent(c)
+    )
 
     @JvmStatic
     fun headerBlurFraction(scrollT: Float): Float {
@@ -127,15 +237,21 @@ object M3Blur {
     }
 
     @JvmStatic
+    @JvmOverloads
     fun blendHeaderFill(
         surfaceColor: Int,
         scrolledColor: Int,
         scrollT: Float,
         blurred: Boolean,
-        frostedAlpha: Int
+        frostedAlpha: Int,
+        transparentAtTop: Boolean = false
     ): Int {
         if (!scrollT.isFinite() || scrollT <= 0f) {
-            return (surfaceColor and 0x00FFFFFF) or (0xFF shl 24)
+            return if (transparentAtTop) {
+                surfaceColor and 0x00FFFFFF
+            } else {
+                (surfaceColor and 0x00FFFFFF) or (0xFF shl 24)
+            }
         }
         val t = scrollT.coerceIn(0f, 1f)
         val r0 = (surfaceColor ushr 16) and 0xFF
@@ -147,10 +263,13 @@ object M3Blur {
         val r = Math.round(r0 + (r1 - r0) * t).coerceIn(0, 255)
         val g = Math.round(g0 + (g1 - g0) * t).coerceIn(0, 255)
         val b = Math.round(b0 + (b1 - b0) * t).coerceIn(0, 255)
-        val a = if (!blurred) {
+        val frac = headerBlurFraction(t)
+        val a = if (transparentAtTop) {
+            val targetAlpha = if (blurred) frostedAlpha.coerceIn(0, 255) else 235
+            Math.round(targetAlpha * frac).coerceIn(0, 255)
+        } else if (!blurred) {
             255
         } else {
-            val frac = headerBlurFraction(t)
             val targetAlpha = frostedAlpha.coerceIn(0, 255)
             Math.round(255f + (targetAlpha - 255f) * frac).coerceIn(0, 255)
         }
@@ -197,7 +316,8 @@ object M3Blur {
             if (active) {
                 win.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                lp.blurBehindRadius = Math.round(DIALOG_BLUR_BEHIND_DP * ctx.resources.displayMetrics.density)
+                val radiusDp = roleBlurRadiusDp(ctx, SurfaceRole.DIALOG)
+                lp.blurBehindRadius = Math.round(clampBlurRadiusPx(radiusDp * ctx.resources.displayMetrics.density))
                 win.attributes = lp
                 win.setDimAmount(dialogDimAmount(true, pal.dark))
                 val contrast = ThemeUtil.contrastLevel(ctx)
@@ -208,7 +328,8 @@ object M3Blur {
                         pal.dark,
                         pal.amoledOn,
                         contrast,
-                        blurred = true
+                        blurred = true,
+                        transparencyPercent = transparencyPercent(ctx)
                     )
                 )
                 card?.setStrokeColor(borderColor(pal, blurred = true))
@@ -258,7 +379,8 @@ object M3Blur {
             if (active) {
                 win.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                lp.blurBehindRadius = Math.round(DIALOG_BLUR_BEHIND_DP * ctx.resources.displayMetrics.density)
+                val radiusDp = roleBlurRadiusDp(ctx, SurfaceRole.DIALOG)
+                lp.blurBehindRadius = Math.round(clampBlurRadiusPx(radiusDp * ctx.resources.displayMetrics.density))
                 win.attributes = lp
                 win.setDimAmount(dialogDimAmount(true, pal.dark))
             } else {
@@ -276,7 +398,8 @@ object M3Blur {
                             SurfaceRole.DIALOG,
                             pal.dark,
                             pal.amoledOn,
-                            ThemeUtil.contrastLevel(ctx)
+                            ThemeUtil.contrastLevel(ctx),
+                            transparencyPercent(ctx)
                         )
                     } else {
                         255
@@ -330,6 +453,9 @@ object M3Blur {
 
 /**
  * 实时硬件加速高斯模糊背景容器（Android 12+ RenderNode + RenderEffect.createBlurEffect）。
+ * 支持两种模糊模式：
+ *  1. 局部采样源模式（用于顶栏 / 悬浮导航 / 抽屉 / 弹出菜单，实时模糊下方内容）。
+ *  2. 共享背景缓冲模式 [useSharedBackgroundBlur]（用于选项卡片，O(1) 复用全局壁纸/背景模糊节点，并严格按不对称圆角裁剪子视图按压涟漪）。
  */
 class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
 
@@ -372,6 +498,19 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
             }
         }
 
+    var useSharedBackgroundBlur: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                if (value) registerScrollObserver() else unregisterScrollObserver()
+                invalidateBackdrop()
+            }
+        }
+
+    var frostedRole: M3Blur.SurfaceRole? = null
+    var frostedBaseColor: Int = 0
+    var onLiveBlurRefresh: ((ThemeUtil.Palette) -> Unit)? = null
+
     var fallbackSurfaceColor: Int = 0
     var tintColor: Int = 0
     var opaqueColor: Int = 0
@@ -400,6 +539,9 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
 
     private val myLoc = IntArray(2)
     private val srcLoc = IntArray(2)
+    private var lastWindowX: Int = Int.MIN_VALUE
+    private var lastWindowY: Int = Int.MIN_VALUE
+    private var scrollObserverRegistered: Boolean = false
     private val boundsRect = RectF()
     private val strokeRect = RectF()
 
@@ -411,6 +553,14 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
     }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
+    }
+
+    private val scrollChangedListener = ViewTreeObserver.OnScrollChangedListener {
+        if (!useSharedBackgroundBlur || !isShown || !blurEnabled || blurStrength <= 0.005f) return@OnScrollChangedListener
+        getLocationInWindow(myLoc)
+        if (myLoc[0] != lastWindowX || myLoc[1] != lastWindowY) {
+            invalidate()
+        }
     }
 
     private var pulseUntilMs: Long = 0L
@@ -506,9 +656,75 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
         }
     }
 
+    fun refreshFrostedLook(pal: ThemeUtil.Palette) {
+        val custom = onLiveBlurRefresh
+        if (custom != null) {
+            custom(pal)
+            return
+        }
+        val role = frostedRole ?: return
+        val bgActive = AppBackground.isActive(context)
+        val blurOn = M3Blur.isEnabled(context)
+        val contrast = ThemeUtil.contrastLevel(context)
+        blurRadiusDp = M3Blur.roleBlurRadiusDp(context, role)
+        if (role == M3Blur.SurfaceRole.CARD) {
+            useSharedBackgroundBlur = bgActive
+            blurEnabled = bgActive && blurOn
+            val base = if (frostedBaseColor != 0) frostedBaseColor else pal.card
+            tintColor = M3Blur.resolveTintColor(context, base, role, pal, blurred = true)
+            opaqueColor = if (bgActive) {
+                (base and 0x00FFFFFF) or (M3Blur.cardFallbackAlpha(pal.dark, contrast) shl 24)
+            } else {
+                base
+            }
+            strokeColor = when {
+                bgActive && blurOn -> M3Blur.borderColor(pal, blurred = true)
+                bgActive -> (pal.cardStroke and 0x00FFFFFF) or 0x59000000
+                pal.amoledOn -> pal.cardStroke
+                else -> 0
+            }
+            strokeWidthPx = if (bgActive || pal.amoledOn) M3Ui.hairline(context).toFloat() else 0f
+        } else {
+            blurEnabled = blurOn
+            fallbackSurfaceColor = if (AppBackground.usesLiveWallpaperWindow(context)) 0 else pal.surface
+            val base = if (frostedBaseColor != 0) frostedBaseColor else pal.surface
+            tintColor = M3Blur.resolveTintColor(context, base, role, pal, blurred = true)
+            opaqueColor = base
+            if (role == M3Blur.SurfaceRole.FLOATING_NAV) {
+                strokeColor = M3Blur.borderColor(pal, blurOn)
+            } else if (role == M3Blur.SurfaceRole.MENU) {
+                strokeColor = if (blurOn) M3Blur.borderColor(pal, true) else if (pal.amoledOn) pal.cardStroke else 0
+                strokeWidthPx = if (blurOn || pal.amoledOn) M3Ui.hairline(context).toFloat() else 0f
+            } else if (role == M3Blur.SurfaceRole.DRAWER) {
+                rightDividerColor = if (blurOn) M3Blur.dividerColor(pal, 1f) else 0
+                rightDividerPx = if (blurOn) M3Ui.hairline(context).toFloat() else 0f
+            }
+        }
+        invalidateBackdrop()
+    }
+
+    private fun registerScrollObserver() {
+        if (!scrollObserverRegistered && isAttachedToWindow && useSharedBackgroundBlur) {
+            runCatching {
+                viewTreeObserver.addOnScrollChangedListener(scrollChangedListener)
+                scrollObserverRegistered = true
+            }
+        }
+    }
+
+    private fun unregisterScrollObserver() {
+        if (scrollObserverRegistered) {
+            runCatching {
+                viewTreeObserver.removeOnScrollChangedListener(scrollChangedListener)
+            }
+            scrollObserverRegistered = false
+        }
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         backdropDirty = true
+        registerScrollObserver()
         if (SystemClock.uptimeMillis() < pulseUntilMs && !pulseScheduled) {
             pulseScheduled = true
             postOnAnimation(pulseRunnable)
@@ -516,6 +732,7 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
     }
 
     override fun onDetachedFromWindow() {
+        unregisterScrollObserver()
         pulseScheduled = false
         removeCallbacks(pulseRunnable)
         super.onDetachedFromWindow()
@@ -563,6 +780,17 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
         }
     }
 
+    private fun isAncestorOf(parent: View, child: View): Boolean {
+        if (parent === child) return true
+        if (parent !is ViewGroup) return false
+        var p = child.parent
+        while (p is View) {
+            if (p === parent) return true
+            p = p.parent
+        }
+        return false
+    }
+
     private fun captureBackdrop(w: Int, h: Int) {
         val source = sourceRef?.get() ?: run {
             hasCapturedNode = false
@@ -599,10 +827,29 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
             blurNode.setPosition(0, 0, nodeW, nodeH)
             val rec = blurNode.beginRecording(nodeW, nodeH)
             try {
-                if (fallbackSurfaceColor != 0) {
+                rec.scale(1f / scale, 1f / scale)
+                val bgHost = rootView?.findViewById<AppBackgroundView>(R.id.m3_app_bg_host)
+                if (bgHost != null && bgHost.hasBitmap() && !isAncestorOf(source, bgHost)) {
+                    val bgX: Float
+                    val bgY: Float
+                    if (useManualOffset) {
+                        source.getLocationInWindow(myLoc)
+                        bgHost.getLocationInWindow(srcLoc)
+                        bgX = ox + (myLoc[0] - srcLoc[0]).toFloat()
+                        bgY = oy + (myLoc[1] - srcLoc[1]).toFloat()
+                    } else {
+                        getLocationInWindow(myLoc)
+                        bgHost.getLocationInWindow(srcLoc)
+                        bgX = (myLoc[0] - srcLoc[0]).toFloat()
+                        bgY = (myLoc[1] - srcLoc[1]).toFloat()
+                    }
+                    val bgSave = rec.save()
+                    rec.translate(-bgX, -bgY)
+                    bgHost.draw(rec)
+                    rec.restoreToCount(bgSave)
+                } else if (fallbackSurfaceColor != 0) {
                     rec.drawColor(fallbackSurfaceColor)
                 }
-                rec.scale(1f / scale, 1f / scale)
                 rec.translate(-ox - source.scrollX.toFloat(), -oy - source.scrollY.toFloat())
                 source.draw(rec)
             } finally {
@@ -620,21 +867,60 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
     override fun dispatchDraw(canvas: Canvas) {
         val w = width
         val h = height
-        if (w > 0 && h > 0) {
+        if (w <= 0 || h <= 0) {
+            super.dispatchDraw(canvas)
+            return
+        }
+        val saveCount = canvas.save()
+        if (hasClipPath) {
+            canvas.clipPath(clipPath)
+        }
+        if (useSharedBackgroundBlur) {
+            val bgHost = rootView?.findViewById<AppBackgroundView>(R.id.m3_app_bg_host)
+            if (blurEnabled &&
+                blurStrength > 0.005f &&
+                bgHost != null &&
+                bgHost.hasBitmap() &&
+                canvas.isHardwareAccelerated &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            ) {
+                getLocationInWindow(myLoc)
+                bgHost.getLocationInWindow(srcLoc)
+                lastWindowX = myLoc[0]
+                lastWindowY = myLoc[1]
+                val ox = (myLoc[0] - srcLoc[0]).toFloat()
+                val oy = (myLoc[1] - srcLoc[1]).toFloat()
+                val bgSave = canvas.save()
+                canvas.translate(-ox, -oy)
+                bgHost.drawBlurredTo(canvas)
+                canvas.restoreToCount(bgSave)
+                if ((tintColor ushr 24) != 0) {
+                    fillPaint.color = tintColor
+                    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), fillPaint)
+                }
+                if (Math.abs(translationX) > 0.5f || Math.abs(translationY) > 0.5f) {
+                    postInvalidateOnAnimation()
+                }
+            } else if (blurEnabled && blurStrength > 0.005f && AppBackground.usesLiveWallpaperWindow(context)) {
+                if ((tintColor ushr 24) != 0) {
+                    fillPaint.color = tintColor
+                    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), fillPaint)
+                }
+            } else if ((opaqueColor ushr 24) != 0) {
+                fillPaint.color = opaqueColor
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), fillPaint)
+            }
+        } else {
             val wantBlur = blurEnabled &&
-                    blurStrength > 0.005f &&
-                    canvas.isHardwareAccelerated &&
-                    captureDepth == 0 &&
-                    sourceRef?.get() != null &&
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                blurStrength > 0.005f &&
+                canvas.isHardwareAccelerated &&
+                captureDepth == 0 &&
+                sourceRef?.get() != null &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
             if (wantBlur && backdropDirty) {
                 captureBackdrop(w, h)
             }
             val drawBlur = wantBlur && hasCapturedNode
-            val saveCount = canvas.save()
-            if (hasClipPath) {
-                canvas.clipPath(clipPath)
-            }
             if (drawBlur) {
                 val scale = downscale.coerceAtLeast(1f)
                 val nodeSave = canvas.save()
@@ -649,28 +935,30 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
                 fillPaint.color = opaqueColor
                 canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), fillPaint)
             }
-            canvas.restoreToCount(saveCount)
+        }
 
-            if (strokeWidthPx > 0f && (strokeColor ushr 24) != 0) {
-                strokePaint.color = strokeColor
-                strokePaint.strokeWidth = strokeWidthPx
-                if (hasClipPath) {
-                    canvas.drawPath(strokePath, strokePaint)
-                } else {
-                    val half = strokeWidthPx * 0.5f
-                    canvas.drawRect(half, half, (w - half).coerceAtLeast(half), (h - half).coerceAtLeast(half), strokePaint)
-                }
-            }
-            if (bottomDividerPx > 0f && (bottomDividerColor ushr 24) != 0) {
-                dividerPaint.color = bottomDividerColor
-                canvas.drawRect(0f, h - bottomDividerPx, w.toFloat(), h.toFloat(), dividerPaint)
-            }
-            if (rightDividerPx > 0f && (rightDividerColor ushr 24) != 0) {
-                dividerPaint.color = rightDividerColor
-                canvas.drawRect(w - rightDividerPx, 0f, w.toFloat(), h.toFloat(), dividerPaint)
+        // 在同一 clipPath 作用域内绘制子视图，确保非对称圆角内所有按压水波纹不越界
+        super.dispatchDraw(canvas)
+        canvas.restoreToCount(saveCount)
+
+        if (strokeWidthPx > 0f && (strokeColor ushr 24) != 0) {
+            strokePaint.color = strokeColor
+            strokePaint.strokeWidth = strokeWidthPx
+            if (hasClipPath) {
+                canvas.drawPath(strokePath, strokePaint)
+            } else {
+                val half = strokeWidthPx * 0.5f
+                canvas.drawRect(half, half, (w - half).coerceAtLeast(half), (h - half).coerceAtLeast(half), strokePaint)
             }
         }
-        super.dispatchDraw(canvas)
+        if (bottomDividerPx > 0f && (bottomDividerColor ushr 24) != 0) {
+            dividerPaint.color = bottomDividerColor
+            canvas.drawRect(0f, h - bottomDividerPx, w.toFloat(), h.toFloat(), dividerPaint)
+        }
+        if (rightDividerPx > 0f && (rightDividerColor ushr 24) != 0) {
+            dividerPaint.color = rightDividerColor
+            canvas.drawRect(w - rightDividerPx, 0f, w.toFloat(), h.toFloat(), dividerPaint)
+        }
     }
 
     companion object {

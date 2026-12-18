@@ -25,7 +25,7 @@ class EqSppActivity : BaseActivity() {
         pal = ThemeUtil.Palette(this)
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(pal.surface)
+        root.setBackgroundColor(M3Ui.pageBackgroundColor(this, pal))
         M3Ui.applyEdgeToEdgePadding(root, dp(12), dp(8), dp(12), dp(16))
 
         val header = LinearLayout(this)

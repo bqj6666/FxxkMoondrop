@@ -88,7 +88,7 @@ class MainActivity : BaseFragmentActivity() {
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(pal.surface)
+        root.setBackgroundColor(M3Ui.pageBackgroundColor(this, pal))
         mainRootRef = root
         val content = FrameLayout(this)
         content.id = containerId
@@ -584,17 +584,18 @@ class MainActivity : BaseFragmentActivity() {
         val d = resources.displayMetrics.density
         fun p2(v: Int) = (v * d).toInt()
         val blurOn = M3Blur.isEnabled(this)
-        val contrast = ThemeUtil.contrastLevel(this)
         val baseColor = if (pal.amoledOn) pal.card else pal.surfaceContainerHigh
 
         val pill = BackdropBlurFrameLayout(this)
         pill.setCornerRadiusPx(p2(32).toFloat())
         pill.blurEnabled = blurOn
-        pill.blurRadiusDp = M3Blur.FLOATING_NAV_BLUR_DP
-        pill.fallbackSurfaceColor = pal.surface
+        pill.blurRadiusDp = M3Blur.roleBlurRadiusDp(this, M3Blur.SurfaceRole.FLOATING_NAV)
+        pill.frostedRole = M3Blur.SurfaceRole.FLOATING_NAV
+        pill.frostedBaseColor = baseColor
+        pill.fallbackSurfaceColor = if (AppBackground.usesLiveWallpaperWindow(this)) android.graphics.Color.TRANSPARENT else pal.surface
         pill.opaqueColor = baseColor
         pill.tintColor = M3Blur.resolveTintColor(
-                baseColor, M3Blur.SurfaceRole.FLOATING_NAV, pal.dark, pal.amoledOn, contrast, blurred = true)
+                this, baseColor, M3Blur.SurfaceRole.FLOATING_NAV, pal, blurred = true)
         pill.strokeColor = M3Blur.borderColor(pal, blurOn)
         pill.strokeWidthPx = M3Ui.hairline(this).toFloat()
         pill.elevation = p2(6).toFloat()
@@ -955,16 +956,17 @@ class MainActivity : BaseFragmentActivity() {
 
         drawerRows.clear()
         val blurOn = M3Blur.isEnabled(this)
-        val contrast = ThemeUtil.contrastLevel(this)
         val cr = px(16).toFloat()
         val drawerWrap = BackdropBlurFrameLayout(this)
         drawerWrap.setCornerRadiiPx(floatArrayOf(0f, 0f, cr, cr, cr, cr, 0f, 0f))
         drawerWrap.blurEnabled = blurOn
-        drawerWrap.blurRadiusDp = M3Blur.DRAWER_BLUR_DP
-        drawerWrap.fallbackSurfaceColor = pal.surface
+        drawerWrap.blurRadiusDp = M3Blur.roleBlurRadiusDp(this, M3Blur.SurfaceRole.DRAWER)
+        drawerWrap.frostedRole = M3Blur.SurfaceRole.DRAWER
+        drawerWrap.frostedBaseColor = pal.surface
+        drawerWrap.fallbackSurfaceColor = if (AppBackground.usesLiveWallpaperWindow(this)) android.graphics.Color.TRANSPARENT else pal.surface
         drawerWrap.opaqueColor = pal.surface
         drawerWrap.tintColor = M3Blur.resolveTintColor(
-                pal.surface, M3Blur.SurfaceRole.DRAWER, pal.dark, pal.amoledOn, contrast, blurred = true)
+                this, pal.surface, M3Blur.SurfaceRole.DRAWER, pal, blurred = true)
         drawerWrap.rightDividerColor = if (blurOn) M3Blur.dividerColor(pal, 1f) else 0
         drawerWrap.rightDividerPx = if (blurOn) M3Ui.hairline(this).toFloat() else 0f
         mainRootRef?.let { drawerWrap.attachBackdrop(it) }

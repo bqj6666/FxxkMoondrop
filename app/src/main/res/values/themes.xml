@@ -47,6 +47,12 @@
         <item name="android:windowLayoutInDisplayCutoutMode">always</item>
     </style>
 
+    <style name="Theme.FxxkMoondrop.Wallpaper" parent="Theme.FxxkMoondrop">
+        <item name="android:windowShowWallpaper">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+    </style>
+
     <!-- M3 Expressive 按钮尺寸档：Medium（视觉 56dp / 左右 24dp / 图标 24dp / 16sp）。 -->
     <style name="Widget.FxxkMoondrop.Button.Medium" parent="Widget.Material3Expressive.Button">
         <item name="materialSizeOverlay">@style/SizeOverlay.Material3Expressive.Button.Medium</item>

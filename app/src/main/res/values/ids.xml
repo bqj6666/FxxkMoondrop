@@ -8,4 +8,7 @@
      自动认领，重建后停在原处。 -->
 <resources>
     <item name="m3_page_scroll" type="id" />
+    <item name="m3_selectable_row" type="id" />
+    <item name="m3_card_pal" type="id" />
+    <item name="m3_app_bg_host" type="id" />
 </resources>

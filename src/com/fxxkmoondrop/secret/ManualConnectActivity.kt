@@ -31,9 +31,10 @@ class ManualConnectActivity : BaseActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pal = ThemeUtil.Palette(this)
+        val pageBg = M3Ui.pageBackgroundColor(this, pal)
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(pal.surface)
+        root.setBackgroundColor(pageBg)
         root.setPadding(dp(16), dp(8), dp(16), dp(24))
 
         // 顶栏：返回 + 标题（M3：48dp 触摸区 + 22sp 标题）
@@ -86,7 +87,7 @@ class ManualConnectActivity : BaseActivity() {
                 LinearLayout.LayoutParams(-1, -2))
 
         val sv = android.widget.ScrollView(this)
-        sv.setBackgroundColor(pal.surface)
+        sv.setBackgroundColor(pageBg)
         sv.addView(root)
         M3Ui.applyEdgeToEdgePadding(sv, 0, 0, 0, 0)
         setContentView(sv)

@@ -88,7 +88,7 @@ class SettingsFragment : Fragment() {
 
         val root = LinearLayout(requireContext())
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(pal.surface)
+        root.setBackgroundColor(M3Ui.pageBackgroundColor(requireContext(), pal))
 
         // alpha2.53: M3 LargeTopAppBar —— 大标题居上不动，内容从下方穿过，下翻时标题收缩（对齐官方）
         val page = M3Ui.largeHeaderPage(requireActivity(), pal, Lang.t("设置", "Settings"))

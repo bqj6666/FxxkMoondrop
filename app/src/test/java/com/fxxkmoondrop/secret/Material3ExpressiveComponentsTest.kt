@@ -123,4 +123,16 @@ class Material3ExpressiveComponentsTest {
         assertEquals(1.0f, ThemeUtil.clampUiScale(Float.POSITIVE_INFINITY), 0.001f)
         assertEquals(1.0f, ThemeUtil.clampUiScale(Float.NEGATIVE_INFINITY), 0.001f)
     }
+
+    @Test
+    fun cornerRadiiPxBuildsAsymmetricEightElementMaskArray() {
+        val topSeg = M3Ui.cornerRadiiPx(2.0f, 28, 4)
+        assertEquals(8, topSeg.size)
+        for (i in 0..3) assertEquals(56f, topSeg[i], 0.001f)
+        for (i in 4..7) assertEquals(8f, topSeg[i], 0.001f)
+
+        val fallback = M3Ui.cornerRadiiPx(Float.NaN, -3, 28)
+        assertEquals(0f, fallback[0], 0.001f)
+        assertEquals(28f, fallback[7], 0.001f)
+    }
 }

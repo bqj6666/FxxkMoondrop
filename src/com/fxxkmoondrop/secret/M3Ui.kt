@@ -10,9 +10,11 @@ import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsetsController
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -117,6 +119,13 @@ class M3Ui {
             private var lastT = -1f
             private var topInsetPx: Int = initialTopInsetPx
 
+            init {
+                blurBar?.onLiveBlurRefresh = {
+                    val cur = if (lastT < 0f) 0f else lastT
+                    apply(cur, force = true)
+                }
+            }
+
             val expandedHeightPx: Int
                 get() = baseExpandedPx + topInsetPx
 
@@ -145,19 +154,26 @@ class M3Ui {
                     view.layoutParams = lp
                 }
                 if (blurBar != null && pal != null) {
-                    val blurOn = M3Blur.isEnabled(view.context)
-                    val contrast = ThemeUtil.contrastLevel(view.context)
-                    val frostedAlpha = M3Blur.frostedAlpha(
-                            M3Blur.SurfaceRole.TOP_BAR, pal.dark, pal.amoledOn, contrast)
+                    val ctx = view.context
+                    val blurOn = M3Blur.isEnabled(ctx)
+                    val bgActive = AppBackground.isActive(ctx)
+                    val liveWp = AppBackground.usesLiveWallpaperWindow(ctx)
+                    val frostedAlpha = M3Blur.frostedAlpha(ctx, M3Blur.SurfaceRole.TOP_BAR, pal)
                     val blurFrac = if (blurOn) M3Blur.headerBlurFraction(t) else 0f
                     blurBar.blurEnabled = blurOn
+                    blurBar.blurRadiusDp = M3Blur.roleBlurRadiusDp(ctx, M3Blur.SurfaceRole.TOP_BAR)
+                    blurBar.fallbackSurfaceColor = if (liveWp) android.graphics.Color.TRANSPARENT else pal.surface
+                    blurBar.frostedRole = M3Blur.SurfaceRole.TOP_BAR
+                    blurBar.frostedBaseColor = scrolledColor
                     blurBar.blurStrength = blurFrac
                     blurBar.tintColor = M3Blur.blendHeaderFill(
-                            surfaceColor, scrolledColor, t, blurred = true, frostedAlpha = frostedAlpha)
+                            surfaceColor, scrolledColor, t, blurred = true,
+                            frostedAlpha = frostedAlpha, transparentAtTop = bgActive)
                     blurBar.opaqueColor = M3Blur.blendHeaderFill(
-                            surfaceColor, scrolledColor, t, blurred = false, frostedAlpha = 255)
+                            surfaceColor, scrolledColor, t, blurred = false,
+                            frostedAlpha = 255, transparentAtTop = bgActive)
                     blurBar.bottomDividerColor = if (blurOn) M3Blur.dividerColor(pal, blurFrac) else 0
-                    blurBar.bottomDividerPx = if (blurOn && blurFrac > 0.01f) hairline(view.context).toFloat() else 0f
+                    blurBar.bottomDividerPx = if (blurOn && blurFrac > 0.01f) hairline(ctx).toFloat() else 0f
                     blurBar.invalidateBackdrop()
                 } else if (surfaceColor != scrolledColor) {
                     view.setBackgroundColor(
@@ -257,10 +273,13 @@ class M3Ui {
             val scrolledBg = if (pal.amoledOn) pal.card else pal.surfaceContainerHigh
 
             val bar = BackdropBlurFrameLayout(act)
-            bar.blurRadiusDp = M3Blur.TOP_BAR_BLUR_DP
-            bar.fallbackSurfaceColor = pal.surface
-            bar.opaqueColor = pal.surface
-            bar.tintColor = pal.surface
+            bar.blurRadiusDp = M3Blur.roleBlurRadiusDp(act, M3Blur.SurfaceRole.TOP_BAR)
+            val initBgColor = pageBackgroundColor(act, pal)
+            bar.fallbackSurfaceColor = if (AppBackground.usesLiveWallpaperWindow(act)) android.graphics.Color.TRANSPARENT else pal.surface
+            bar.opaqueColor = initBgColor
+            bar.tintColor = initBgColor
+            bar.frostedRole = M3Blur.SurfaceRole.TOP_BAR
+            bar.frostedBaseColor = scrolledBg
             bar.blurStrength = 0f
             bar.setPadding(0, sbh, 0, 0)
 
@@ -306,9 +325,10 @@ class M3Ui {
                     initialTopInsetPx = sbh, surfaceColor = pal.surface, scrolledColor = scrolledBg,
                     pal = pal, blurBar = bar)
 
+            val pageBg = pageBackgroundColor(act, pal)
             val sv = android.widget.ScrollView(act)
             sv.id = R.id.m3_page_scroll
-            sv.setBackgroundColor(pal.surface)
+            sv.setBackgroundColor(pageBg)
             sv.setPadding(0, header.expandedHeightPx, 0, 0)
             sv.clipToPadding = false
             bar.attachBackdrop(sv)
@@ -317,7 +337,7 @@ class M3Ui {
             }
 
             val container = android.widget.FrameLayout(act)
-            container.setBackgroundColor(pal.surface)
+            container.setBackgroundColor(pageBg)
             container.addView(sv, android.widget.FrameLayout.LayoutParams(-1, -1))
             container.addView(bar, android.widget.FrameLayout.LayoutParams(-1, header.expandedHeightPx).also {
                 it.gravity = Gravity.TOP
@@ -359,10 +379,11 @@ class M3Ui {
             }
             val extraBottomPx = dp(act, resolvedBottomDp)
             val header = collapsingHeader(act, pal, title, baseExpanded, sbh)
+            val pageBg = pageBackgroundColor(act, pal)
 
             val sv = android.widget.ScrollView(act)
             sv.id = R.id.m3_page_scroll
-            sv.setBackgroundColor(pal.surface)
+            sv.setBackgroundColor(pageBg)
             sv.setPadding(0, header.expandedHeightPx, 0, extraBottomPx)
             sv.clipToPadding = false
             (header.view as? BackdropBlurFrameLayout)?.let { bar ->
@@ -373,7 +394,7 @@ class M3Ui {
             }
 
             val container = android.widget.FrameLayout(act)
-            container.setBackgroundColor(pal.surface)
+            container.setBackgroundColor(pageBg)
             container.addView(sv, android.widget.FrameLayout.LayoutParams(-1, -1))
             val hlp = android.widget.FrameLayout.LayoutParams(-1, header.expandedHeightPx)
             hlp.gravity = Gravity.TOP
@@ -403,11 +424,15 @@ class M3Ui {
         @JvmOverloads
         fun collapsingHeader(act: Activity, pal: ThemeUtil.Palette, title: String,
                              heightPx: Int, topInsetPx: Int = 0): CollapseHeader {
+            val scrolledBg = if (pal.amoledOn) pal.card else pal.surfaceContainerHigh
+            val initBg = pageBackgroundColor(act, pal)
             val bar = BackdropBlurFrameLayout(act)
-            bar.blurRadiusDp = M3Blur.TOP_BAR_BLUR_DP
-            bar.fallbackSurfaceColor = pal.surface
-            bar.opaqueColor = pal.surface
-            bar.tintColor = pal.surface
+            bar.blurRadiusDp = M3Blur.roleBlurRadiusDp(act, M3Blur.SurfaceRole.TOP_BAR)
+            bar.fallbackSurfaceColor = if (AppBackground.usesLiveWallpaperWindow(act)) android.graphics.Color.TRANSPARENT else pal.surface
+            bar.opaqueColor = initBg
+            bar.tintColor = initBg
+            bar.frostedRole = M3Blur.SurfaceRole.TOP_BAR
+            bar.frostedBaseColor = scrolledBg
             bar.blurStrength = 0f
             bar.setPadding(0, topInsetPx, 0, 0)
             // 抽屉模式左 68dp（给 48dp 菜单键让位）；悬浮导航栏模式没有菜单键，标题左对齐 16dp
@@ -446,7 +471,6 @@ class M3Ui {
 
             val lp = LinearLayout.LayoutParams(-1, heightPx + topInsetPx)
             bar.layoutParams = lp
-            val scrolledBg = if (pal.amoledOn) pal.card else pal.surfaceContainerHigh
             return CollapseHeader(bar, big, mini,
                     heightPx, dp(act, HEADER_COLLAPSED_DP),
                     dp(act, 16), padL,
@@ -459,6 +483,42 @@ class M3Ui {
 
         @JvmStatic
         fun dp(c: Context, v: Int): Int = Math.round(v * c.resources.displayMetrics.density)
+
+        /** 自定义背景 / 壁纸同步开启时页面根容器与滚动视图改透，保证统一呈现全局背景。 */
+        @JvmStatic
+        fun pageBackgroundColor(c: Context, pal: ThemeUtil.Palette): Int =
+            if (AppBackground.isActive(c)) android.graphics.Color.TRANSPARENT else pal.surface
+
+        /** 按顶部/底部圆角 dp 生成 8 元素圆角像素数组（左上×2、右上×2、右下×2、左下×2）。 */
+        @JvmStatic
+        fun cornerRadiiPx(density: Float, topDp: Int, bottomDp: Int): FloatArray {
+            val d = if (density.isFinite() && density > 0f) density else 1f
+            val topPx = topDp.coerceAtLeast(0) * d
+            val bottomPx = bottomDp.coerceAtLeast(0) * d
+            return floatArrayOf(topPx, topPx, topPx, topPx, bottomPx, bottomPx, bottomPx, bottomPx)
+        }
+
+        /** 与所在卡片（包括非对称分段圆角 28dp/4dp）完全吻合的按压涟漪，避免圆角处露方影。 */
+        @JvmStatic
+        fun roundedPressRipple(c: Context, pal: ThemeUtil.Palette, topDp: Int, bottomDp: Int): RippleDrawable {
+            val mask = GradientDrawable()
+            mask.cornerRadii = cornerRadiiPx(c.resources.displayMetrics.density, topDp, bottomDp)
+            mask.setColor(android.graphics.Color.WHITE)
+            val color = ColorStateList.valueOf((pal.onSurface and 0x00FFFFFF) or 0x1F000000)
+            return RippleDrawable(color, null, mask)
+        }
+
+        private fun applySegmentChildRipple(seg: ViewGroup, pal: ThemeUtil.Palette?, topDp: Int, bottomDp: Int) {
+            val resolvedPal = pal ?: (seg.getTag(R.id.m3_card_pal) as? ThemeUtil.Palette) ?: return
+            val child = seg.getChildAt(0) ?: return
+            val tagged = child.getTag(R.id.m3_selectable_row) == true
+            val curBg = child.background
+            val plainRipple = curBg is RippleDrawable && curBg.numberOfLayers == 0
+            if (tagged || plainRipple) {
+                child.setTag(R.id.m3_selectable_row, true)
+                child.background = roundedPressRipple(seg.context, resolvedPal, topDp, bottomDp)
+            }
+        }
 
         /**
          * 官方可点击背景：直接取主题的 `?attr/selectableItemBackground`，
@@ -494,7 +554,7 @@ class M3Ui {
         @JvmStatic
         fun fitSystemBars(act: Activity, pal: ThemeUtil.Palette) {
             androidx.core.view.WindowCompat.setDecorFitsSystemWindows(act.window, false)
-            act.window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(pal.surface))
+            AppBackground.applyWindowBackground(act, pal)
             act.window.statusBarColor = android.graphics.Color.TRANSPARENT
             act.window.navigationBarColor = android.graphics.Color.TRANSPARENT
             act.window.isNavigationBarContrastEnforced = false
@@ -507,12 +567,13 @@ class M3Ui {
         /** M3 Top App Bar：并行一级页标题栏（无返回箭头，与主页平行，官方样式） */
         @JvmStatic
         fun topBarTitle(act: Activity, pal: ThemeUtil.Palette, title: String): LinearLayout {
+            val pageBg = pageBackgroundColor(act, pal)
             val bar = LinearLayout(act)
             bar.orientation = LinearLayout.HORIZONTAL
-            bar.setBackgroundColor(pal.surface)
+            bar.setBackgroundColor(pageBg)
             val tb = MaterialToolbar(act)
             tb.minimumHeight = dp(act, 64)
-            tb.setBackgroundColor(pal.surface)
+            tb.setBackgroundColor(pageBg)
             tb.title = title
             tb.setTitleTextColor(pal.onSurface)
             bar.addView(tb, LinearLayout.LayoutParams(-1, -2))
@@ -523,12 +584,13 @@ class M3Ui {
         @JvmStatic
         fun topBar(act: Activity, pal: ThemeUtil.Palette, title: String,
                    onBack: Runnable?): LinearLayout {
+            val pageBg = pageBackgroundColor(act, pal)
             val bar = LinearLayout(act)
             bar.orientation = LinearLayout.HORIZONTAL
-            bar.setBackgroundColor(pal.surface)
+            bar.setBackgroundColor(pageBg)
             val tb = MaterialToolbar(act)
             tb.minimumHeight = dp(act, 64)
-            tb.setBackgroundColor(pal.surface)
+            tb.setBackgroundColor(pageBg)
             tb.title = title
             tb.setTitleTextColor(pal.onSurface)
             tb.setNavigationIcon(com.fxxkmoondrop.secret.R.drawable.abc_ic_ab_back_material)
@@ -644,16 +706,46 @@ class M3Ui {
             }
         }
 
+        private fun buildCardContainer(c: Context, pal: ThemeUtil.Palette,
+                                       topDp: Int, bottomDp: Int): BackdropBlurFrameLayout {
+            val card = BackdropBlurFrameLayout(c)
+            card.setTag(R.id.m3_card_pal, pal)
+            card.setCornerRadiiPx(cornerRadiiPx(c.resources.displayMetrics.density, topDp, bottomDp))
+            val bgActive = AppBackground.isActive(c)
+            val blurOn = M3Blur.isEnabled(c)
+            val contrast = ThemeUtil.contrastLevel(c)
+            card.useSharedBackgroundBlur = bgActive
+            card.frostedRole = M3Blur.SurfaceRole.CARD
+            card.frostedBaseColor = pal.card
+            card.blurEnabled = bgActive && blurOn
+            card.blurRadiusDp = M3Blur.roleBlurRadiusDp(c, M3Blur.SurfaceRole.CARD)
+            card.tintColor = M3Blur.resolveTintColor(
+                    c, pal.card, M3Blur.SurfaceRole.CARD, pal, blurred = true)
+            card.opaqueColor = if (bgActive) {
+                (pal.card and 0x00FFFFFF) or (M3Blur.cardFallbackAlpha(pal.dark, contrast) shl 24)
+            } else {
+                pal.card
+            }
+            card.strokeColor = when {
+                bgActive && blurOn -> M3Blur.borderColor(pal, blurred = true)
+                bgActive -> (pal.cardStroke and 0x00FFFFFF) or 0x59000000
+                pal.amoledOn -> pal.cardStroke
+                else -> 0
+            }
+            card.strokeWidthPx = if (bgActive || pal.amoledOn) hairline(c).toFloat() else 0f
+            return card
+        }
+
         /**
          * 把已有内容包进 M3 卡片容器：内容自带的 padding 原样保留，
-         * 卡片提供 shapeAppearance / 描边 / 状态层，替代手绘 GradientDrawable 背景。
+         * 卡片提供统一圆角裁剪 / 毛玻璃背景 / 发丝描边。
          */
         @JvmStatic
         fun wrapInCard(c: Context, pal: ThemeUtil.Palette, content: View,
-                       radiusDp: Int = RADIUS_CARD): MaterialCardView {
-            val card = MaterialCardView(c)
-            applyCardLook(card, c, pal, radiusDp)
+                       radiusDp: Int = RADIUS_CARD): BackdropBlurFrameLayout {
+            val card = buildCardContainer(c, pal, radiusDp, radiusDp)
             card.addView(content, android.view.ViewGroup.LayoutParams(-1, -2))
+            applySegmentChildRipple(card, pal, radiusDp, radiusDp)
             return card
         }
 
@@ -722,7 +814,8 @@ class M3Ui {
                    iconRes: Int, title: String, sub: String?,
                    onClick: Runnable?): LinearLayout {
             val row = LinearLayout(act)
-            row.background = selectableBackground(act)
+            row.setTag(R.id.m3_selectable_row, true)
+            row.background = roundedPressRipple(act, pal, RADIUS_CARD, RADIUS_CARD)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
             val hasSubNav = !sub.isNullOrEmpty()
@@ -777,7 +870,8 @@ class M3Ui {
         fun switchRow(act: Activity, pal: ThemeUtil.Palette, title: String, sub: String,
                       sw: com.google.android.material.materialswitch.MaterialSwitch): LinearLayout {
             val row = LinearLayout(act)
-            row.background = selectableBackground(act)
+            row.setTag(R.id.m3_selectable_row, true)
+            row.background = roundedPressRipple(act, pal, RADIUS_CARD, RADIUS_CARD)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
             val hasSub = !sub.isNullOrEmpty()
@@ -932,7 +1026,8 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
             value.setTextColor(pal.onVariant)
             value.isSingleLine = true
             val row = listRow(act, pal, 0, title, sub, value, null)
-            row.background = selectableBackground(act)
+            row.setTag(R.id.m3_selectable_row, true)
+            row.background = roundedPressRipple(act, pal, RADIUS_CARD, RADIUS_CARD)
             // 无说明的下拉行（只有标题 + 当前值）按 56dp 单行节奏排，
             // 与「语言 / Language」那类条目一致；强行撑到 72dp 会显得中间空一块。
             if (sub.isNullOrEmpty()) row.minimumHeight = dp(act, 56)
@@ -986,7 +1081,8 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
                       iconRes: Int, title: String, sub: String?,
                       trailing: View?, onClick: Runnable?): LinearLayout {
             val row = LinearLayout(act)
-            row.background = selectableBackground(act)
+            row.setTag(R.id.m3_selectable_row, true)
+            row.background = roundedPressRipple(act, pal, 14, 14)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
             // 与 listRow / switchRow 同一套行高分级：单行 56dp、双行 72dp。
@@ -1082,15 +1178,16 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
             val selBg = pal.tertiaryContainer
             val selFg = pal.onTertiaryContainer
             val blurOn = M3Blur.isEnabled(c)
-            val contrast = ThemeUtil.contrastLevel(c)
             val menuContainer = BackdropBlurFrameLayout(c)
             menuContainer.setCornerRadiusPx(dp(c, 16).toFloat())
             menuContainer.blurEnabled = blurOn
-            menuContainer.blurRadiusDp = M3Blur.MENU_BLUR_DP
-            menuContainer.fallbackSurfaceColor = pal.surface
+            menuContainer.blurRadiusDp = M3Blur.roleBlurRadiusDp(c, M3Blur.SurfaceRole.MENU)
+            menuContainer.frostedRole = M3Blur.SurfaceRole.MENU
+            menuContainer.frostedBaseColor = menuColor
+            menuContainer.fallbackSurfaceColor = if (AppBackground.usesLiveWallpaperWindow(c)) android.graphics.Color.TRANSPARENT else pal.surface
             menuContainer.opaqueColor = menuColor
             menuContainer.tintColor = M3Blur.resolveTintColor(
-                    menuColor, M3Blur.SurfaceRole.MENU, pal.dark, pal.amoledOn, contrast, blurred = true)
+                    c, menuColor, M3Blur.SurfaceRole.MENU, pal, blurred = true)
             menuContainer.strokeColor = if (blurOn) M3Blur.borderColor(pal, true) else if (pal.amoledOn) pal.cardStroke else 0
             menuContainer.strokeWidthPx = if (blurOn || pal.amoledOn) hairline(c).toFloat() else 0f
             menuContainer.elevation = dp(c, 3).toFloat()
@@ -1196,7 +1293,8 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
         @JvmStatic
         fun loadingRow(c: Context, pal: ThemeUtil.Palette, text: String): LinearLayout {
             val row = LinearLayout(c)
-            row.background = selectableBackground(c)
+            row.setTag(R.id.m3_selectable_row, true)
+            row.background = roundedPressRipple(c, pal, RADIUS_CARD, RADIUS_CARD)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER
             val ind = com.google.android.material.loadingindicator.LoadingIndicator(c)
@@ -1420,7 +1518,7 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
         fun navBar(act: Activity, pal: ThemeUtil.Palette, selectedTab: Int,
                    onTab: OnNavTab): BottomNavigationView {
             val nav = BottomNavigationView(act)
-            nav.setBackgroundColor(pal.surface)
+            nav.setBackgroundColor(pageBackgroundColor(act, pal))
             Lang.refresh(act)
             val nm = nav.menu
             nm.add(0, 1, 0, Lang.t("概览", "Overview")).setIcon(R.drawable.ic_home)
@@ -1489,30 +1587,25 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
 
         private fun segmentContainerOf(v: View): View? {
             val p = v.parent as? View ?: return null
-            return if (p is MaterialCardView && p.tag == TAG_SEGMENT_ITEM) p else null
+            return if (p is BackdropBlurFrameLayout && p.tag == TAG_SEGMENT_ITEM) p else null
         }
 
         @JvmStatic
         fun refreshSegmentedGroup(group: LinearLayout?) {
             if (group == null || group.tag != TAG_SEGMENTED_GROUP) return
             val c = group.context
-            val visible = ArrayList<MaterialCardView>()
+            val density = c.resources.displayMetrics.density
+            val visible = ArrayList<BackdropBlurFrameLayout>()
             for (i in 0 until group.childCount) {
-                val seg = group.getChildAt(i) as? MaterialCardView ?: continue
+                val seg = group.getChildAt(i) as? BackdropBlurFrameLayout ?: continue
                 if (seg.visibility != View.GONE) visible.add(seg)
             }
             val n = visible.size
             for (i in 0 until n) {
                 val seg = visible[i]
                 val (topDp, bottomDp) = segmentedCornerRadiiDp(i, n)
-                val topPx = dp(c, topDp).toFloat()
-                val bottomPx = dp(c, bottomDp).toFloat()
-                seg.shapeAppearanceModel = seg.shapeAppearanceModel.toBuilder()
-                        .setTopLeftCornerSize(topPx)
-                        .setTopRightCornerSize(topPx)
-                        .setBottomLeftCornerSize(bottomPx)
-                        .setBottomRightCornerSize(bottomPx)
-                        .build()
+                seg.setCornerRadiiPx(cornerRadiiPx(density, topDp, bottomDp))
+                applySegmentChildRipple(seg, null, topDp, bottomDp)
                 val lp = seg.layoutParams as? LinearLayout.LayoutParams
                 if (lp != null) {
                     val wantTop = if (i == 0) 0 else dp(c, SEGMENT_GAP_DP)
@@ -1587,10 +1680,10 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
         @JvmStatic
         fun groupCard(act: Activity, pal: ThemeUtil.Palette, vararg rows: View): View {
             if (rows.size <= 1) {
-                val card = MaterialCardView(act)
-                applyCardLook(card, act, pal, RADIUS_CARD)
+                val card = buildCardContainer(act, pal, RADIUS_CARD, RADIUS_CARD)
                 if (rows.size == 1) {
                     card.addView(rows[0], android.view.ViewGroup.LayoutParams(-1, -2))
+                    applySegmentChildRipple(card, pal, RADIUS_CARD, RADIUS_CARD)
                 }
                 return card
             }
@@ -1598,9 +1691,8 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
             group.orientation = LinearLayout.VERTICAL
             group.tag = TAG_SEGMENTED_GROUP
             for (r in rows) {
-                val seg = MaterialCardView(act)
+                val seg = buildCardContainer(act, pal, RADIUS_CARD, RADIUS_CARD)
                 seg.tag = TAG_SEGMENT_ITEM
-                applyCardLook(seg, act, pal, RADIUS_CARD)
                 if (r.visibility == View.GONE) {
                     seg.visibility = View.GONE
                     r.visibility = View.VISIBLE
@@ -1619,7 +1711,10 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
                     trailing: View?, onClick: Runnable?): LinearLayout {
             val row = LinearLayout(act)
             val interactive = onClick != null || trailing is android.widget.CompoundButton
-            if (interactive) row.background = selectableBackground(act)
+            if (interactive) {
+                row.setTag(R.id.m3_selectable_row, true)
+                row.background = roundedPressRipple(act, pal, RADIUS_CARD, RADIUS_CARD)
+            }
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
             val hasSub = !sub.isNullOrEmpty()
@@ -1675,7 +1770,16 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
         @JvmStatic
         fun staggerInContent(content: android.view.ViewGroup?) {
             if (content == null) return
-            val host = content.getChildAt(0) as? android.view.ViewGroup ?: return
+            var host: android.view.ViewGroup? = null
+            for (i in 0 until content.childCount) {
+                val child = content.getChildAt(i) ?: continue
+                if (child.id == R.id.m3_app_bg_host) continue
+                if (child is android.view.ViewGroup) {
+                    host = child
+                    break
+                }
+            }
+            if (host == null) return
             val container = findScrollBody(host) ?: host
             val ctx = container.context
             if (!Motion.animationsEnabled(ctx)) {

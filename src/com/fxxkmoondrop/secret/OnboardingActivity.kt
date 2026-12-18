@@ -70,7 +70,7 @@ class OnboardingActivity : BaseActivity() {
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(pal.surface)
+        root.setBackgroundColor(M3Ui.pageBackgroundColor(this, pal))
 
         // 顶部只有「跳过」：第一次启动时它是唯一的提前退出入口，不放返回箭头。
         root.addView(buildTopRow(), LinearLayout.LayoutParams(-1, -2))
