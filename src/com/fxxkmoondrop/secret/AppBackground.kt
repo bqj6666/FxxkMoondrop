@@ -27,6 +27,8 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import java.io.File
 import java.io.FileOutputStream
+import java.util.WeakHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Consumer
 
@@ -56,12 +58,13 @@ object AppBackground {
     private const val FILE_WP_CACHE = "sys_wallpaper_cache"
     private const val FILE_WP_TMP = "sys_wallpaper_tmp"
     private const val FILE_WP_NEW = "sys_wallpaper_new"
-    private const val KEY_LISTENER_TAG = R.id.m3_app_bg_host
 
     @Volatile private var cachedKey: String? = null
     @Volatile private var cachedBitmap: Bitmap? = null
     private val bitmapLock = Any()
     private val wpRefreshing = AtomicBoolean(false)
+    private val blurListenerAttached = WeakHashMap<View, Boolean>()
+    private val pendingWpCallbacks = CopyOnWriteArrayList<() -> Unit>()
     private val uiHandler = Handler(Looper.getMainLooper())
 
     @JvmStatic
@@ -306,6 +309,9 @@ object AppBackground {
         onUpdated: (() -> Unit)? = null
     ) {
         val appCtx = c.applicationContext ?: c
+        if (onUpdated != null) {
+            pendingWpCallbacks.add(onUpdated)
+        }
         if (!wpRefreshing.compareAndSet(false, true)) return
         Thread {
             var changed = false
@@ -381,9 +387,11 @@ object AppBackground {
             } catch (_: Throwable) {
                 // 动态壁纸或受限设备静默退回 FLAG_SHOW_WALLPAPER 实时显示
             } finally {
+                val cbs = ArrayList(pendingWpCallbacks)
+                pendingWpCallbacks.clear()
                 wpRefreshing.set(false)
-                if (changed && onUpdated != null) {
-                    uiHandler.post { onUpdated() }
+                if (changed && cbs.isNotEmpty()) {
+                    uiHandler.post { cbs.forEach { it() } }
                 }
             }
         }.apply {
@@ -420,29 +428,33 @@ object AppBackground {
 
     @JvmStatic
     fun prepareActivityTheme(act: Activity) {
-        if (usesLiveWallpaperWindow(act)) {
-            act.setTheme(R.style.Theme_FxxkMoondrop_Wallpaper)
+        runCatching {
+            if (usesLiveWallpaperWindow(act)) {
+                act.setTheme(R.style.Theme_FxxkMoondrop_Wallpaper)
+            }
         }
     }
 
     @JvmStatic
     fun applyWindowBackground(act: Activity, pal: ThemeUtil.Palette) {
-        val win = act.window ?: return
-        if (usesLiveWallpaperWindow(act)) {
-            win.setFormat(PixelFormat.TRANSLUCENT)
-            win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            win.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-            applyWindowBlurBehind(act, M3Blur.isEnabled(act))
-            ensureCrossWindowBlurListener(act)
-        } else {
-            win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-            win.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            val lp = win.attributes
-            if (lp.blurBehindRadius != 0) {
-                lp.blurBehindRadius = 0
-                win.attributes = lp
+        runCatching {
+            val win = act.window ?: return
+            if (usesLiveWallpaperWindow(act)) {
+                win.setFormat(PixelFormat.TRANSLUCENT)
+                win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                win.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+                applyWindowBlurBehind(act, M3Blur.isEnabled(act))
+                ensureCrossWindowBlurListener(act)
+            } else {
+                win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+                win.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                val lp = win.attributes
+                if (lp.blurBehindRadius != 0) {
+                    lp.blurBehindRadius = 0
+                    win.attributes = lp
+                }
+                win.setBackgroundDrawable(ColorDrawable(pal.surface))
             }
-            win.setBackgroundDrawable(ColorDrawable(pal.surface))
         }
     }
 
@@ -470,29 +482,35 @@ object AppBackground {
 
     private fun ensureCrossWindowBlurListener(act: Activity) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val decor = act.window?.decorView ?: return
-        if (decor.getTag(KEY_LISTENER_TAG) == true) return
-        val wm = runCatching { act.getSystemService(WindowManager::class.java) }.getOrNull() ?: return
-        decor.setTag(KEY_LISTENER_TAG, true)
-        val listener = Consumer<Boolean> { enabled ->
-            applyWindowBlurBehind(act, M3Blur.isEnabled(act) && enabled)
-        }
-        decor.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) {
-                runCatching {
-                    wm.addCrossWindowBlurEnabledListener(act.mainExecutor, listener)
-                    applyWindowBlurBehind(act, M3Blur.isEnabled(act) && wm.isCrossWindowBlurEnabled)
+        runCatching {
+            val decor = act.window?.decorView ?: return
+            synchronized(blurListenerAttached) {
+                if (blurListenerAttached[decor] == true) return
+                blurListenerAttached[decor] = true
+            }
+            val wm = act.getSystemService(WindowManager::class.java)
+            if (wm == null) {
+                synchronized(blurListenerAttached) { blurListenerAttached.remove(decor) }
+                return
+            }
+            val listener = Consumer<Boolean> { enabled ->
+                applyWindowBlurBehind(act, M3Blur.isEnabled(act) && enabled)
+            }
+            decor.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    runCatching {
+                        wm.addCrossWindowBlurEnabledListener(act.mainExecutor, listener)
+                        applyWindowBlurBehind(act, M3Blur.isEnabled(act) && wm.isCrossWindowBlurEnabled)
+                    }
                 }
-            }
 
-            override fun onViewDetachedFromWindow(v: View) {
-                runCatching { wm.removeCrossWindowBlurEnabledListener(listener) }
-                v.setTag(KEY_LISTENER_TAG, null)
-                v.removeOnAttachStateChangeListener(this)
-            }
-        })
-        if (decor.isAttachedToWindow) {
-            runCatching {
+                override fun onViewDetachedFromWindow(v: View) {
+                    runCatching { wm.removeCrossWindowBlurEnabledListener(listener) }
+                    synchronized(blurListenerAttached) { blurListenerAttached.remove(v) }
+                    v.removeOnAttachStateChangeListener(this)
+                }
+            })
+            if (decor.isAttachedToWindow) {
                 wm.addCrossWindowBlurEnabledListener(act.mainExecutor, listener)
                 applyWindowBlurBehind(act, M3Blur.isEnabled(act) && wm.isCrossWindowBlurEnabled)
             }
@@ -621,10 +639,12 @@ class AppBackgroundView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val bmp = bitmap ?: return
-        if (bmp.isRecycled || width <= 0 || height <= 0) return
-        updateMatrixIfNeeded(width, height, bmp)
-        canvas.drawBitmap(bmp, drawMatrix, bitmapPaint)
+        if (width <= 0 || height <= 0) return
+        val bmp = bitmap
+        if (bmp != null && !bmp.isRecycled) {
+            updateMatrixIfNeeded(width, height, bmp)
+            canvas.drawBitmap(bmp, drawMatrix, bitmapPaint)
+        }
         if ((scrimColor ushr 24) != 0) {
             scrimPaint.color = scrimColor
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)

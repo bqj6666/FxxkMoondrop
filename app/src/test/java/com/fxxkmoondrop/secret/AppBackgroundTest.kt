@@ -119,6 +119,29 @@ class AppBackgroundTest {
         }
     }
 
+    @Test
+    fun `source code has no const val aliasing R resource ids`() {
+        val srcDir = sequenceOf(
+            File("src/com/fxxkmoondrop/secret"),
+            File("../src/com/fxxkmoondrop/secret")
+        ).first { it.isDirectory }
+        val badPattern = Regex("""\bconst\s+val\b[^\n]*\bR\.""")
+        val offending = mutableListOf<String>()
+        srcDir.walkTopDown()
+            .filter { it.isFile && (it.extension == "kt" || it.extension == "java") }
+            .forEach { file ->
+                file.readLines().forEachIndexed { idx, line ->
+                    if (badPattern.containsMatchIn(line)) {
+                        offending += "${file.name}:${idx + 1}: ${line.trim()}"
+                    }
+                }
+            }
+        assertTrue(
+            "AGP 9 compiles R.* stubs as 0; const val aliases fold 0 into bytecode: $offending",
+            offending.isEmpty()
+        )
+    }
+
     private class BgTestContext(private val dir: File) : ContextWrapper(null) {
         private val flags = mutableMapOf<String, Boolean>()
         private val ints = mutableMapOf<String, Int>()
