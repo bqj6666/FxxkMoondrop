@@ -103,13 +103,18 @@ object DeviceNotif {
             // 电量：只要左右耳（充电盒按需求不显示）
             var batt: String? = null
             if (showBatt) {
-                val left = BatteryStore.getGaiaLeft(addr)
-                val right = BatteryStore.getGaiaRight(addr)
+                val snap = BatteryStore.resolve(addr, HeadsetGate.getConnectedMac(c))
                 batt = when {
-                    left >= 0 && right >= 0 ->
-                        Lang.t(c, "左耳 %d%% · 右耳 %d%%", "Left %d%% · Right %d%%").format(left, right)
-                    left >= 0 -> Lang.t(c, "左耳 %d%%", "Left %d%%").format(left)
-                    right >= 0 -> Lang.t(c, "右耳 %d%%", "Right %d%%").format(right)
+                    snap.hasGaia && (snap.left > 0 || snap.right > 0) -> when {
+                        snap.left > 0 && snap.right > 0 ->
+                            Lang.t(c, "左耳 %d%% · 右耳 %d%%", "Left %d%% · Right %d%%").format(snap.left, snap.right)
+                        snap.left > 0 ->
+                            Lang.t(c, "左耳 %d%% · 右耳 未连接", "Left %d%% · Right Not connected").format(snap.left)
+                        else ->
+                            Lang.t(c, "左耳 未连接 · 右耳 %d%%", "Left Not connected · Right %d%%").format(snap.right)
+                    }
+                    snap.system > 0 ->
+                        Lang.t(c, "耳机电量 %d%%", "Battery %d%%").format(snap.system)
                     else -> null
                 }
             }

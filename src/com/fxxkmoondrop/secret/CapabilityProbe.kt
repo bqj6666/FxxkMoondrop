@@ -62,6 +62,10 @@ class CapabilityProbe(
     @Volatile var features: Set<Int> = emptySet()
         private set
 
+    /** 是否已拿到完整的 GET_SUPPORTED_FEATURES 清单（区别于局部响应触发的 onFeatureResponseSeen）。 */
+    @Volatile var featureListComplete: Boolean = false
+        private set
+
     /** alpha2.41.4: 节流基准（上次全量 startProbes 的墙钟时间） */
     @Volatile private var lastFullStartAt = 0L
 
@@ -81,6 +85,7 @@ class CapabilityProbe(
         probeTruncated = false
         acProbeActive = false
         features = emptySet()
+        featureListComplete = false
         basicAlive = false
         lastFullStartAt = 0L  // alpha2.41.4: 节流基准一并清零（设备切换后允许全量探测）
     }
@@ -97,6 +102,9 @@ class CapabilityProbe(
 
     /** 能力表是否已经拿到（区分「没这个 feature」和「还没探测完」）。 */
     fun hasFeatures(): Boolean = features.isNotEmpty()
+
+    /** 是否已收到完整权威的 GET_SUPPORTED_FEATURES 列表。 */
+    fun hasAuthoritativeFeatureList(): Boolean = featureListComplete
 
     /**
      * alpha2.41.4: 响应驱动能力标记 —— 设备对某 feature 的任何成功响应
@@ -202,7 +210,10 @@ class CapabilityProbe(
         val next = command == GaiaCommands.C_BASIC_GET_SUPPORTED_FEATURES_NEXT
         if (next && (featurePageTimeout == null || !pairList)) return
         if (!next && featurePageTimeout != null) return // Duplicate first page during pagination.
-        if (!next) featurePages = 0
+        if (!next) {
+            featurePages = 0
+            featureListComplete = false
+        }
         val feats = GaiaCommands.parseSupportedFeatures(payload)
         if (feats.any { it !in 0..127 }) return
         onBasicAlive()
@@ -234,6 +245,7 @@ class CapabilityProbe(
         featurePageTimeout?.let { handler.removeCallbacks(it) }
         featurePageTimeout = null
         probeTruncated = incomplete
+        featureListComplete = !incomplete && featurePages > 0
         probeDone = true
         try { AncBridge.sendAncStatus(status()) } catch (_: Exception) { }
         AppLog.d(TAG, "probe: pages=$featurePages truncated=$incomplete ancPath=$ancPath features=${features.sorted()}")

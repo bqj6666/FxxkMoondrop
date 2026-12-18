@@ -88,6 +88,11 @@ class HeadsetReceiver : BroadcastReceiver() {
                     bi.setPackage(com.fxxkmoondrop.secret.hook.FastPairHookEntry.PKG_GMS)
                     c.sendBroadcast(bi)
                 } catch (_: Throwable) { }
+                try {
+                    val ui = Intent("com.fxxkmoondrop.secret.STATE_UPDATED")
+                    ui.setPackage(HookIpc.APP)
+                    c.sendBroadcast(ui)
+                } catch (_: Throwable) { }
             }
             return
         }

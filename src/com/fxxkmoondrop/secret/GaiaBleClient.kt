@@ -1225,16 +1225,40 @@ class GaiaBleClient private constructor(
         // 先把系统值放进缓存，界面就有东西可显示；GAIA 回包到了会覆盖它。
         runCatching {
             val addr = deviceAddress
-            if (addr != null) {
-                val dev = BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(addr)
-                val level = dev?.let {
-                    runCatching { it.javaClass.getMethod("getBatteryLevel").invoke(it) as Int }
-                            .getOrNull() ?: -1
-                } ?: -1
-                if (level >= 0) BatteryStore.set(addr, level)
+            val adapter = BluetoothAdapter.getDefaultAdapter()
+            if (addr != null && adapter != null) {
+                val dev = adapter.getRemoteDevice(addr)
+                val direct = readSystemBattery(dev)
+                if (direct in 0..100) {
+                    BatteryStore.set(addr, direct)
+                } else {
+                    val pName = profileName()
+                    val bonded = adapter.bondedDevices
+                    if (bonded != null) {
+                        for (b in bonded) {
+                            val ba = b.address ?: continue
+                            val samePrefix = addr.length >= 12 && ba.length >= 12 &&
+                                    addr.substring(0, 12).equals(ba.substring(0, 12), ignoreCase = true)
+                            val sameName = !pName.isNullOrEmpty() && pName.equals(b.name, ignoreCase = true)
+                            if (samePrefix || sameName) {
+                                val siblingLevel = readSystemBattery(b)
+                                if (siblingLevel in 0..100) {
+                                    BatteryStore.set(addr, siblingLevel)
+                                    BatteryStore.set(ba, siblingLevel)
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
+
+    private fun readSystemBattery(dev: BluetoothDevice?): Int = dev?.let {
+        runCatching { it.javaClass.getMethod("getBatteryLevel").invoke(it) as Int }
+                .getOrNull() ?: -1
+    } ?: -1
 
     private fun failSession(message: String) {
         val address = deviceAddress ?: ""
@@ -1330,7 +1354,7 @@ class GaiaBleClient private constructor(
                 try { DeviceControlBridge.fetchAll() } catch (_: Exception) { }
             }
         }, 1200)
-        postSessionDelayed({ if (connected) DeviceControlBridge.fetchAll() }, 4000)
+        postSessionDelayed({ if (connected) { fetchBatteryLevels(); DeviceControlBridge.fetchAll() } }, 4000)
     }
 
     private fun postSessionDelayed(action: () -> Unit, delay: Long) {
@@ -1342,9 +1366,9 @@ class GaiaBleClient private constructor(
 
     fun fetchBatteryLevels() {
         if (simConnected) return
-        // 能力表已经明确没有 BAITERY feature 的设备（如太空漫游一代），查询永远没有回包，
-        // 只会每轮刷一条 TX 日志。电量改由系统 Battery Service（0x180F）提供。
-        if (probe.hasFeatures() && !probe.hasFeature(GaiaConstants.FEATURE_BATTERY)) return
+        // 仅在已拿到完整权威的 GET_SUPPORTED_FEATURES 清单且确定不含 BATTERY 时才跳过；
+        // 局部 onFeatureResponseSeen（例如 BLE GATT 下仅收到 ANC/AudioCuration 回包）不能阻止查询电量。
+        if (probe.hasAuthoritativeFeatureList() && !probe.hasFeature(GaiaConstants.FEATURE_BATTERY)) return
         val payload = byteArrayOf(GaiaConstants.BATTERY_LEFT.toByte(), GaiaConstants.BATTERY_RIGHT.toByte())
         writeCommand(GaiaConstants.FEATURE_BATTERY, GaiaConstants.CMD_GET_BATTERY_LEVELS, payload)
     }

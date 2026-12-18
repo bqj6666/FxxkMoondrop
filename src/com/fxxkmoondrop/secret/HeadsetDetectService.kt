@@ -560,10 +560,16 @@ class HeadsetDetectService : Service() {
                     if (isOurLink) {
                         gaiaNow.disconnect()
                         AppLog.i(TAG, "gaia disconnected (its device left): " + addr)
+                        BatteryStore.clearGaia(addr)
+                        if (cur != null && !cur.equals(addr, ignoreCase = true)) {
+                            BatteryStore.clearGaia(cur)
+                        }
                     } else {
                         AppLog.i(TAG, "skip gaia disconnect (link is " + cur + ", left is " + addr + ")")
+                        if (!gaiaNow.isConnected() || cur == null || !curStillThere || !addr.equals(cur, ignoreCase = true)) {
+                            BatteryStore.clearGaia(addr)
+                        }
                     }
-                    BatteryStore.clearGaia(addr)
                 }
             }
 

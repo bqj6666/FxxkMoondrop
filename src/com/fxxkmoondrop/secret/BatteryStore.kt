@@ -14,28 +14,31 @@ class BatteryStore {
         private val gaiaRight = ConcurrentHashMap<String, Int>()
         private val gaiaCase = ConcurrentHashMap<String, Int>()
 
+        private fun norm(address: String?): String? =
+            address?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+
         /** 系统广播电量 */
         @JvmStatic
         fun set(address: String?, level: Int) {
-            if (address == null) return
-            if (level in 0..100) levels[address] = level else levels.remove(address)
+            val k = norm(address) ?: return
+            if (level in 0..100) levels[k] = level else levels.remove(k)
         }
 
         /** 系统广播电量读取 */
         @JvmStatic
         fun get(address: String?): Int {
-            if (address == null) return -1
-            return levels[address] ?: -1
+            val k = norm(address) ?: return -1
+            return levels[k] ?: -1
         }
 
         /** GAIA 左右耳电量写入；batteryId: 1=左耳 2=右耳 3=充电盒 */
         @JvmStatic
         fun setGaiaLevel(address: String?, batteryId: Int, level: Int) {
-            if (address == null || level > 100) return
+            val k = norm(address) ?: return
             when (batteryId) {
-                1 -> if (level >= 0) gaiaLeft[address] = level else gaiaLeft.remove(address)
-                2 -> if (level >= 0) gaiaRight[address] = level else gaiaRight.remove(address)
-                3 -> if (level >= 0) gaiaCase[address] = level else gaiaCase.remove(address) // alpha2.31: 充电盒独立缓存
+                1 -> if (level in 0..100) gaiaLeft[k] = level else gaiaLeft.remove(k)
+                2 -> if (level in 0..100) gaiaRight[k] = level else gaiaRight.remove(k)
+                3 -> if (level in 0..100) gaiaCase[k] = level else gaiaCase.remove(k) // alpha2.31: 充电盒独立缓存
             }
         }
 
@@ -56,44 +59,67 @@ class BatteryStore {
         /** GAIA 左耳电量（纯 GAIA 表，不回退系统值；用于弹窗左右耳优先显示） */
         @JvmStatic
         fun getGaiaLeft(address: String?): Int {
-            if (address == null) return -1
-            return gaiaLeft[address] ?: -1
+            val k = norm(address) ?: return -1
+            return gaiaLeft[k] ?: -1
         }
 
         /** GAIA 右耳电量（纯 GAIA 表，不回退系统值） */
         @JvmStatic
         fun getGaiaRight(address: String?): Int {
-            if (address == null) return -1
-            return gaiaRight[address] ?: -1
+            val k = norm(address) ?: return -1
+            return gaiaRight[k] ?: -1
         }
 
         /** GAIA 充电盒电量 */
         @JvmStatic
         fun getGaiaCase(address: String?): Int {
-            if (address == null) return -1
-            return gaiaCase[address] ?: -1
+            val k = norm(address) ?: return -1
+            return gaiaCase[k] ?: -1
         }
 
         /** GAIA 左耳电量，无则回退系统值 */
         @JvmStatic
         fun getLeft(address: String?): Int {
-            if (address == null) return -1
-            return gaiaLeft[address] ?: get(address)
+            val k = norm(address) ?: return -1
+            return gaiaLeft[k] ?: get(k)
         }
 
         /** GAIA 右耳电量，无则回退系统值 */
         @JvmStatic
         fun getRight(address: String?): Int {
-            if (address == null) return -1
-            return gaiaRight[address] ?: get(address)
+            val k = norm(address) ?: return -1
+            return gaiaRight[k] ?: get(k)
+        }
+
+        data class ResolvedBattery(
+            val left: Int,
+            val right: Int,
+            val system: Int,
+            val hasGaia: Boolean
+        )
+
+        /** 按主地址（通常为 GAIA LE/RFCOMM 地址）与备选地址（BR/EDR 地址）解析当前可用电量。 */
+        @JvmStatic
+        fun resolve(primaryAddr: String?, secondaryAddr: String? = null): ResolvedBattery {
+            var gL = getGaiaLeft(primaryAddr)
+            var gR = getGaiaRight(primaryAddr)
+            if (gL < 0 && gR < 0 && secondaryAddr != null && !secondaryAddr.equals(primaryAddr, ignoreCase = true)) {
+                gL = getGaiaLeft(secondaryAddr)
+                gR = getGaiaRight(secondaryAddr)
+            }
+            var sys = get(primaryAddr)
+            if (sys < 0 && secondaryAddr != null) {
+                sys = get(secondaryAddr)
+            }
+            return ResolvedBattery(gL, gR, sys, gL >= 0 || gR >= 0)
         }
 
         @JvmStatic
         fun clearGaia(address: String?) {
-            if (address == null) return
-            gaiaLeft.remove(address)
-            gaiaRight.remove(address)
-            gaiaCase.remove(address)
+            val k = norm(address) ?: return
+            gaiaLeft.remove(k)
+            gaiaRight.remove(k)
+            gaiaCase.remove(k)
         }
     }
 }

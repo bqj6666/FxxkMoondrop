@@ -227,19 +227,21 @@ class GaiaPacketHandler(
 
     private fun parseBatteryLevels(payload: ByteArray) {
         if (payload.size < 2 || payload.size % 2 != 0) return
+        probe.onFeatureResponseSeen(GaiaConstants.FEATURE_BATTERY)
         var leftLevel = -1
         var rightLevel = -1
         var i = 0
         while (i + 1 < payload.size) {
             val id = payload[i].toInt() and 0xFF
             val level = payload[i + 1].toInt() and 0xFF
+            val validLevel = if (level in 0..100) level else -1
             Log.d(TAG, "battery id=" + id + " level=" + level)
             when (id) {
-                1 -> leftLevel = level
-                2 -> rightLevel = level
+                1 -> leftLevel = validLevel
+                2 -> rightLevel = validLevel
             }
             callbackProvider()?.let { cb ->
-                handler.post { cb.onBatteryLevel(id, level) }
+                handler.post { cb.onBatteryLevel(id, validLevel) }
             }
             i += 2
         }

@@ -135,8 +135,8 @@ class OverviewFragment : Fragment() {
 
     private val autoRefreshRunnable = object : Runnable {
         override fun run() {
-            // alpha2.28: autoRefresh only fetches ANC mode; battery is polled by HeadsetDetectService every 30s
-            refreshAnc(false, skipBattery = true)
+            // alpha2.28: autoRefresh only fetches ANC mode; battery is polled by HeadsetDetectService every 30s when running
+            refreshAnc(false, skipBattery = HeadsetDetectService.RUNNING)
             autoRefreshHandler.postDelayed(this, AUTO_REFRESH_MS)
         }
     }
@@ -294,7 +294,7 @@ class OverviewFragment : Fragment() {
 
         // ── alpha2.52: 设备信息卡（设备名称 / 设备地址 / 型号档案）——
         // 三个值均取自既有数据源（GAIA 连接名 / HeadsetGate / 型号档案库），未连接时隐藏
-        buildDeviceInfoCard(root)
+        buildDeviceInfoCard(root, includeDeviceName = !floatingNav)
 
         // ── 降噪控制（GAIA 直连）──
         ancTitle = TextView(requireContext())
@@ -327,7 +327,7 @@ class OverviewFragment : Fragment() {
             val fm = modeId
             val col = LinearLayout(requireContext())
             col.orientation = LinearLayout.VERTICAL
-            col.gravity = Gravity.CENTER
+            col.gravity = Gravity.CENTER_VERTICAL
             // 官方 MaterialButton 只负责**形状 / 状态层 / 按压形变**，图标用一张居中的 ImageView 叠上去。
             // 之前把自绘 drawable 塞进 MaterialButton.icon，走的是「文字前图标」布局：
             // 没有文字时图标会被 paddingStart 顶到左边（也就是这次看到的“偏左、不在正中”）。
@@ -386,10 +386,10 @@ class OverviewFragment : Fragment() {
             if (fm == 4) ancAdaptCol = col // 3.0.5: 记录自适应列用于按能力隐藏
             ancCols!![fm] = col         // 3.2.20: 统一显隐用
             // 胶囊档位：撑满所在列（高 56dp，圆角由按钮自身形状给足），触摸区 ≥ 48dp
-            val clp2 = LinearLayout.LayoutParams(-1, dp(56))
+            col.addView(holder, LinearLayout.LayoutParams(-1, dp(56)))
+            val clp2 = LinearLayout.LayoutParams(0, -2, 1f)
             clp2.leftMargin = dp(3); clp2.rightMargin = dp(3)
-            col.addView(holder, clp2)
-            ancRow.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+            ancRow.addView(col, clp2)
         }
         ancBtnRow = ancRow
         root.addView(ancBtnRow, lp(false))
@@ -1641,14 +1641,14 @@ class OverviewFragment : Fragment() {
                 if (col.visibility == View.VISIBLE) visibleCols.add(col)
             }
             for (vi in visibleCols.indices) {
-                val holder = visibleCols[vi].getChildAt(0) ?: continue
-                val clp = holder.layoutParams as? LinearLayout.LayoutParams ?: continue
+                val col = visibleCols[vi]
+                val clp = col.layoutParams as? LinearLayout.LayoutParams ?: continue
                 val wantL = if (vi == 0) 0 else dp(3)
                 val wantR = if (vi == visibleCols.lastIndex) 0 else dp(3)
                 if (clp.leftMargin != wantL || clp.rightMargin != wantR) {
                     clp.leftMargin = wantL
                     clp.rightMargin = wantR
-                    holder.layoutParams = clp
+                    col.layoutParams = clp
                 }
             }
         }
@@ -1701,30 +1701,33 @@ class OverviewFragment : Fragment() {
             sim: Boolean = GaiaBleClient.isSimConnected()) {
         val bVal = battVal ?: return
         val gaia = GaiaBleClient.getInstance()
-        var mac: String? = if (connectedMac != null) (gaia.deviceAddress ?: connectedMac) else null
-        if (mac == null && sim) mac = SIM_MAC
+        val gaiaConn = try { gaia.isConnected() } catch (_: Exception) { false }
+        val active = connectedMac != null || gaiaConn || sim
         val text: String
-        if (mac != null) {
-            val l = BatteryStore.getLeft(mac)
-            val r = BatteryStore.getRight(mac)
-            // 0% 视为「该侧未连接（还在舱里）」，不再显示成 0%，避免误判为电量耗尽
-            val lOk = BatteryStore.isSideConnected(mac, 1)
-            val rOk = BatteryStore.isSideConnected(mac, 2)
-            val lTxt = if (lOk) l.toString() + "%" else Lang.t("未连接", "Not connected")
-            val rTxt = if (rOk) r.toString() + "%" else Lang.t("未连接", "Not connected")
-            text = if (lOk || rOk)
-                Lang.t("左耳 ", "L ") + lTxt + "  ·  " + Lang.t("右耳 ", "R ") + rTxt
-            else "--%"
+        if (active) {
+            val primary = if (sim && connectedMac == null && !gaiaConn) SIM_MAC
+                else (gaia.deviceAddress ?: connectedMac)
+            val secondary = if (connectedMac != null && !connectedMac.equals(primary, ignoreCase = true))
+                connectedMac else null
+            val snap = BatteryStore.resolve(primary, secondary)
+            text = when {
+                snap.hasGaia && (snap.left > 0 || snap.right > 0) -> {
+                    val lTxt = if (snap.left > 0) "${snap.left}%" else Lang.t("未连接", "Not connected")
+                    val rTxt = if (snap.right > 0) "${snap.right}%" else Lang.t("未连接", "Not connected")
+                    Lang.t("左耳 ", "L ") + lTxt + "  ·  " + Lang.t("右耳 ", "R ") + rTxt
+                }
+                snap.system > 0 -> "${snap.system}%"
+                else -> "--%"
+            }
         } else {
             text = "--%"
         }
         bVal.text = text
         // alpha2.8: 左右耳电量行出现/消失动画（Material fade+slide）
         battRow?.let { row ->
-            val show = mac != null
-            if (show != battRowShown || !row.isLaidOut) {
-                battRowShown = show
-                M3Ui.setRowVisible(row, show, animate = row.isLaidOut)
+            if (active != battRowShown || !row.isLaidOut) {
+                battRowShown = active
+                M3Ui.setRowVisible(row, active, animate = row.isLaidOut)
             }
         }
     }
@@ -1797,15 +1800,17 @@ class OverviewFragment : Fragment() {
      * alpha2.52: 设备信息卡（设备名称 / 设备地址 / 型号档案）。
      * 行结构与状态卡一致（M3 单行列表规范），数据全部来自既有来源，未连接时隐藏。
      */
-    private fun buildDeviceInfoCard(root: LinearLayout) {
+    private fun buildDeviceInfoCard(root: LinearLayout, includeDeviceName: Boolean = true) {
         val pal = ThemeUtil.Palette(requireContext())
-        val card = M3Ui.groupCard(
-            requireActivity(),
-            pal,
-            makeStatusRow(R.drawable.ic_devices, Lang.t("设备名称", "Device name"), 3),
-            makeStatusRow(R.drawable.ic_settings_ethernet, Lang.t("设备地址", "Device address"), 4),
-            makeStatusRow(R.drawable.ic_tune, Lang.t("型号档案", "Model profile"), 5)
-        )
+        val rows = ArrayList<View>(3)
+        if (includeDeviceName) {
+            rows.add(makeStatusRow(R.drawable.ic_devices, Lang.t("设备名称", "Device name"), 3))
+        } else {
+            devNameVal = null
+        }
+        rows.add(makeStatusRow(R.drawable.ic_settings_ethernet, Lang.t("设备地址", "Device address"), 4))
+        rows.add(makeStatusRow(R.drawable.ic_tune, Lang.t("型号档案", "Model profile"), 5))
+        val card = M3Ui.groupCard(requireActivity(), pal, *rows.toTypedArray())
         card.visibility = View.GONE
         devInfoCard = card
         root.addView(card, lp(false))

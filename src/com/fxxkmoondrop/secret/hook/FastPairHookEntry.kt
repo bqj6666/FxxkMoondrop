@@ -599,14 +599,14 @@ class FastPairHookEntry {
             var l = sBatteryLeft
             var r = sBatteryRight
             var sys = sBatterySysLevel
-            if (l < 0 && mac != null) l = BatteryStore.getGaiaLeft(mac).let { if (it >= 0) it else BatteryStore.get(mac) }
-            if (r < 0 && mac != null) r = BatteryStore.getGaiaRight(mac).let { if (it >= 0) it else BatteryStore.get(mac) }
+            if (l < 0 && mac != null) l = BatteryStore.getGaiaLeft(mac)
+            if (r < 0 && mac != null) r = BatteryStore.getGaiaRight(mac)
             if (sys < 0 && mac != null) sys = BatteryStore.get(mac)
             val text: String = when {
-                l >= 0 && r >= 0 -> if (zh) "左耳 " + l + "%  ·  右耳 " + r + "%" else "L " + l + "%  ·  R " + r + "%"
-                l >= 0 -> if (zh) "左耳 " + l + "%" else "L " + l + "%"
-                r >= 0 -> if (zh) "右耳 " + r + "%" else "R " + r + "%"
-                sys >= 0 -> if (zh) "耳机电量 " + sys + "%" else "Battery " + sys + "%"
+                l > 0 && r > 0 -> if (zh) "左耳 " + l + "%  ·  右耳 " + r + "%" else "L " + l + "%  ·  R " + r + "%"
+                l > 0 -> if (zh) "左耳 " + l + "%  ·  右耳 未连接" else "L " + l + "%  ·  R Not connected"
+                r > 0 -> if (zh) "左耳 未连接  ·  右耳 " + r + "%" else "L Not connected  ·  R " + r + "%"
+                sys > 0 -> if (zh) "耳机电量 " + sys + "%" else "Battery " + sys + "%"
                 else -> if (zh) "耳机电量 --%" else "Battery --%"
             }
             val decor = act.window.decorView
