@@ -84,6 +84,7 @@ class GaiaBleClient private constructor(
         fun onTouch4KnockResult(state: Int) {}
         fun onTouch4DefaultActionsResult(actions10: IntArray) {}
         fun onTouch4CurrentActionsResult(actions10: IntArray) {}
+        fun onVoiceConfResult(conf: GaiaCommands.VoiceConf) {}
         fun onDeviceControlError(message: String) {}
     }
 
@@ -151,7 +152,7 @@ class GaiaBleClient private constructor(
     private var pendingDeadline: Runnable? = null
 
     // alpha2.27: 能力探测委托给独立状态机
-    private val probe = CapabilityProbe(
+    private val probe: CapabilityProbe = CapabilityProbe(
         handler = handler,
         isConnected = { connected },
         isGattReady = { gatt != null || useRfcomm },
@@ -174,6 +175,12 @@ class GaiaBleClient private constructor(
                     } else {
                         registerDualDeviceNotifications()
                     }
+                }
+                if (isGaiaReady() &&
+                    (DeviceFeatures.supports(GaiaCommands.F_VOICE) || hasFeature(GaiaCommands.F_VOICE)) &&
+                    !ExtendedFeaturesState.isVoiceKnown()
+                ) {
+                    fetchVoiceConf()
                 }
             }
         },
@@ -1825,10 +1832,55 @@ class GaiaBleClient private constructor(
         writeCommand(GaiaConstants.FEATURE_TOUCHV4, GaiaConstants.CMD_TOUCH4_SET_CURRENT_ACTION, encoded)
     }
 
+    // ── 提示音（feature 14 / 0x0E，官方 V3VoicePlugin：一次写入完整配置，禁止丢音量/索引）──
+
+    @Synchronized
+    fun fetchVoiceConf() {
+        if (simConnected) {
+            val cur = ExtendedFeaturesState.getVoiceConf()
+                ?: GaiaCommands.VoiceConf(enabled = true, volume = 50, index = 1, format = 3)
+            ExtendedFeaturesState.onVoiceConf(cur)
+            dcBridge?.onVoiceConfResult(cur)
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_VOICE, GaiaConstants.CMD_VOICE_GET_CONF, ByteArray(0))
+    }
+
+    @Synchronized
+    fun setVoiceEnabled(enabled: Boolean) {
+        val current = ExtendedFeaturesState.getVoiceConf() ?: return
+        val next = current.copy(enabled = enabled)
+        if (simConnected) {
+            ExtendedFeaturesState.onVoiceConf(next)
+            dcBridge?.onVoiceConfResult(next)
+            return
+        }
+        if (!isGaiaReady()) return
+        sendGaia(GaiaCommands.voiceSetConf(next))
+    }
+
+    @Synchronized
+    fun setVoiceVolume(volume: Int) {
+        val current = ExtendedFeaturesState.getVoiceConf() ?: return
+        if (!current.hasVolume) return
+        val clamped = volume.coerceIn(0, GaiaCommands.VOICE_VOLUME_MAX)
+        val next = current.copy(volume = clamped)
+        if (simConnected) {
+            ExtendedFeaturesState.onVoiceConf(next)
+            dcBridge?.onVoiceConfResult(next)
+            return
+        }
+        if (!isGaiaReady()) return
+        sendGaia(GaiaCommands.voiceSetConf(next))
+    }
+
     @Synchronized
     private fun onExtraFeatureSetAck(feature: Int, command: Int) {
         if (!isGaiaReady()) return
         when {
+            feature == GaiaConstants.FEATURE_VOICE && command == GaiaConstants.CMD_VOICE_SET_CONF ->
+                fetchVoiceConf()
             feature == GaiaConstants.FEATURE_DUAL_MIC_ENC && command == GaiaConstants.CMD_DMIC_SET_STATE ->
                 fetchDualMicEnc()
             feature == GaiaConstants.FEATURE_ANC_V3 && command == GaiaConstants.CMD_ANC3_SET_ANTI_WIND ->

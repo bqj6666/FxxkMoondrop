@@ -87,6 +87,11 @@ object GaiaConstants {
     const val CMD_OBT_GET_CURRENT_DEVICE_NEXT = 0x06
     const val CMD_OBT_DISCONNECT_DEVICE = 0x07
 
+    // VOICE (14 / 0x0E) — official V3VoicePlugin prompt tone config
+    const val FEATURE_VOICE = 0x0E             // 14
+    const val CMD_VOICE_GET_CONF = 0x01
+    const val CMD_VOICE_SET_CONF = 0x02
+
     // TOUCHV4 (31 / 0x1F), ANC_V3 (33 / 0x21), FIND_EARBUD (34 / 0x22), DUAL_MIC_ENC (35 / 0x23)
     const val FEATURE_TOUCHV4 = 0x1F           // 31
     const val FEATURE_ANC_V3 = 0x21            // 33

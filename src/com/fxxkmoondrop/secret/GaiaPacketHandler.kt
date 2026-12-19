@@ -392,6 +392,27 @@ class GaiaPacketHandler(
                         }
                     }
                 }
+            } else if (feature == GaiaConstants.FEATURE_VOICE) {
+                when (command) {
+                    GaiaConstants.CMD_VOICE_GET_CONF,
+                    GaiaConstants.CMD_VOICE_SET_CONF -> {
+                        val conf = GaiaCommands.parseVoiceConf(payload)
+                        if (conf != null) {
+                            Log.d(TAG, "VOICE conf RX cmd=$command enabled=${conf.enabled} vol=${conf.volume} idx=${conf.index} fmt=${conf.format}")
+                            AppLog.d(TAG, "voiceConf enabled=${conf.enabled} vol=${conf.volume} idx=${conf.index}")
+                            ExtendedFeaturesState.onVoiceConf(conf)
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_VOICE)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onVoiceConfResult(conf) }
+                            }
+                        } else if (command == GaiaConstants.CMD_VOICE_SET_CONF &&
+                            type == GaiaConstants.TYPE_RESPONSE && payload.isEmpty()
+                        ) {
+                            Log.d(TAG, "VOICE SET ACK (empty) -> readback")
+                            onExtraFeatureSetAck(feature, command)
+                        }
+                    }
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "handlePacket error", e)

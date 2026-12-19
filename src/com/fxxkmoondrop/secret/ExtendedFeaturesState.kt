@@ -14,6 +14,15 @@ object ExtendedFeaturesState {
     @Volatile private var touch4KnockState: Int = -1
     @Volatile private var touch4DefaultActions: IntArray? = null
     @Volatile private var touch4CurrentActions: IntArray? = null
+    @Volatile private var voiceConf: GaiaCommands.VoiceConf? = null
+
+    @JvmStatic
+    @Synchronized
+    fun onVoiceConf(conf: GaiaCommands.VoiceConf?): Boolean {
+        if (conf == null || conf.volume !in 0..GaiaCommands.VOICE_VOLUME_MAX || conf.index !in 0..0xFF) return false
+        voiceConf = conf
+        return true
+    }
 
     @JvmStatic
     @Synchronized
@@ -80,6 +89,12 @@ object ExtendedFeaturesState {
     @JvmStatic @Synchronized fun getTouch4DefaultActions(): IntArray? = touch4DefaultActions?.copyOf()
     @JvmStatic @Synchronized fun getTouch4CurrentActions(): IntArray? = touch4CurrentActions?.copyOf()
 
+    @JvmStatic @Synchronized fun getVoiceConf(): GaiaCommands.VoiceConf? = voiceConf
+    @JvmStatic @Synchronized fun isVoiceKnown(): Boolean = voiceConf != null
+    @JvmStatic @Synchronized fun isVoiceEnabled(): Boolean = voiceConf?.enabled == true
+    @JvmStatic @Synchronized fun hasVoiceVolume(): Boolean = voiceConf?.hasVolume == true
+    @JvmStatic @Synchronized fun getVoiceVolume(): Int = voiceConf?.let { if (it.hasVolume) it.volume else -1 } ?: -1
+
     @JvmStatic
     @Synchronized
     fun clear() {
@@ -89,5 +104,6 @@ object ExtendedFeaturesState {
         touch4KnockState = -1
         touch4DefaultActions = null
         touch4CurrentActions = null
+        voiceConf = null
     }
 }

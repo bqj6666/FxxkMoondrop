@@ -242,6 +242,88 @@ class ExtendedFeaturesProtocolTest {
         assertFalse(ExtendedFeaturesState.isTouch4KnockKnown())
         assertNull(ExtendedFeaturesState.getTouch4DefaultActions())
         assertNull(ExtendedFeaturesState.getTouch4CurrentActions())
+        assertNull(ExtendedFeaturesState.getVoiceConf())
         assertNotNull(DeviceControlBridge)
+    }
+
+    @Test
+    fun voiceProtocol_matchesOfficialV3VoicePluginLogcatAndPreservesFields() {
+        // feature 14 (0x0E) << 9 = 0x1C00
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x1C, 0x01), GaiaCommands.voiceGetConf())
+        assertArrayEquals(
+            byteArrayOf(0x00, 0x1D, 0x1C, 0x02, 0x01, 0x14, 0x01),
+            GaiaCommands.voiceSetConf(enabled = true, volume = 20, index = 1)
+        )
+        assertArrayEquals(
+            byteArrayOf(0x00, 0x1D, 0x1C, 0x02, 0x00, 0x52, 0x01),
+            GaiaCommands.voiceSetConf(enabled = false, volume = 82, index = 1)
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            GaiaCommands.voiceSetConf(true, 101, 1)
+        }
+
+        // Parse V2 (3B) and short formats (2B, 1B); reject invalid payloads
+        val v2 = GaiaCommands.parseVoiceConf(byteArrayOf(1, 20, 1))!!
+        assertTrue(v2.enabled)
+        assertEquals(20, v2.volume)
+        assertEquals(1, v2.index)
+        assertEquals(3, v2.format)
+        assertTrue(v2.hasVolume && v2.hasIndex)
+
+        val v2b = GaiaCommands.parseVoiceConf(byteArrayOf(0, 82))!!
+        assertFalse(v2b.enabled)
+        assertEquals(82, v2b.volume)
+        assertEquals(2, v2b.format)
+        assertTrue(v2b.hasVolume && !v2b.hasIndex)
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x1C, 0x02, 0x00, 0x52), GaiaCommands.voiceSetConf(v2b))
+
+        val v1 = GaiaCommands.parseVoiceConf(byteArrayOf(1))!!
+        assertTrue(v1.enabled)
+        assertFalse(v1.hasVolume)
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x1C, 0x02, 0x01), GaiaCommands.voiceSetConf(v1))
+
+        assertNull(GaiaCommands.parseVoiceConf(null))
+        assertNull(GaiaCommands.parseVoiceConf(byteArrayOf()))
+        assertNull(GaiaCommands.parseVoiceConf(byteArrayOf(2, 50, 1)))
+        assertNull(GaiaCommands.parseVoiceConf(byteArrayOf(1, 101, 1)))
+
+        // Packet handler: GET response, SET payload response, and empty SET ACK readback
+        val probe = CapabilityProbe(Handler(), { true }, { true }) { _, _, _ -> }
+        val acks = mutableListOf<Pair<Int, Int>>()
+        val handler = GaiaPacketHandler(
+            Handler(), { null }, { null }, probe,
+            { AncProfileLib.DEFAULT_MAP }, { null }, { _, _ -> }, { null },
+            onExtraFeatureSetAck = { feature, cmd -> acks.add(feature to cmd) }
+        )
+        handler.handlePacket(
+            GaiaCommands.v3PacketVendor(GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_VOICE, GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_VOICE_GET_CONF, byteArrayOf(1, 20, 1))
+        )
+        assertTrue(probe.hasFeature(GaiaConstants.FEATURE_VOICE))
+        assertEquals(v2, ExtendedFeaturesState.getVoiceConf())
+
+        handler.handlePacket(
+            GaiaCommands.v3PacketVendor(GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_VOICE, GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_VOICE_SET_CONF, byteArrayOf(0, 82, 1))
+        )
+        assertEquals(GaiaCommands.VoiceConf(false, 82, 1, 3), ExtendedFeaturesState.getVoiceConf())
+
+        handler.handlePacket(
+            GaiaCommands.v3PacketVendor(GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_VOICE, GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_VOICE_SET_CONF, byteArrayOf())
+        )
+        assertEquals(listOf(GaiaConstants.FEATURE_VOICE to GaiaConstants.CMD_VOICE_SET_CONF), acks)
+
+        // Unknown conf refuses writes so volume/index cannot be wiped
+        ExtendedFeaturesState.clear()
+        client.setVoiceEnabled(true)
+        client.setVoiceVolume(70)
+        assertTrue(sentPackets().isEmpty())
+
+        // Known conf preserves untouched fields on both switch toggle and volume change
+        ExtendedFeaturesState.onVoiceConf(GaiaCommands.VoiceConf(enabled = true, volume = 20, index = 1, format = 3))
+        client.setVoiceEnabled(false)
+        client.setVoiceVolume(150) // clamped to 100
+        val pkts = sentPackets()
+        assertEquals(2, pkts.size)
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x1C, 0x02, 0x00, 0x14, 0x01), pkts[0])
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x1C, 0x02, 0x01, 0x64, 0x01), pkts[1])
     }
 }

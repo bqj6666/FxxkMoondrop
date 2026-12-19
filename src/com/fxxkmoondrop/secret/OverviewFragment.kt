@@ -99,6 +99,14 @@ class OverviewFragment : Fragment() {
     private var localBtName: String? = null
     private var localBtQuerying = false
     private var localBtQueried = false
+    private var voiceCardWrapper: View? = null
+    private var voiceCardSpacer: View? = null
+    private var voiceSwitch: com.google.android.material.materialswitch.MaterialSwitch? = null
+    private var voiceStateSub: TextView? = null
+    private var voiceVolumeRow: View? = null
+    private var voiceVolumeSlider: com.google.android.material.slider.Slider? = null
+    private var voiceVolumeVal: TextView? = null
+    private var voiceSliderDragging = false
     private var extraCardWrapper: View? = null
     private var extraCardSpacer: View? = null
     private var extraDualMicRow: View? = null
@@ -668,6 +676,9 @@ class OverviewFragment : Fragment() {
         // 双设备连接（ONEBRINGTWO = 20）：仅在 DeviceFeatures.supports(20) 为 true 时显示
         buildDualDeviceCard(root, pal0)
 
+        // 提示音（VOICE = 14）：开关 + 音量滑条（仅在设备支持或有真实回包时显示）
+        buildVoiceCard(root, pal0)
+
         // 扩展 GAIA 特性（35/33/31/34）：仅在对应 Feature 被设备上报支持时显示
         buildExtraFeaturesCard(root, pal0)
 
@@ -908,6 +919,7 @@ class OverviewFragment : Fragment() {
         dcControlCardWrapper?.visibility = dcVis
         dcControlSpacer?.visibility = dcVis
         refreshDualDeviceCard(connected, gaiaReady)
+        refreshVoiceCard(connected, gaiaReady)
         refreshExtraFeaturesCard(connected, gaiaReady)
 
         val spSwitch = card.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("dc_spatial_switch")
@@ -1430,6 +1442,14 @@ class OverviewFragment : Fragment() {
         lastDualPeersSnapshot = null
         lastDualTimeoutShown = Int.MIN_VALUE
         localBtQuerying = false
+        voiceCardWrapper = null
+        voiceCardSpacer = null
+        voiceSwitch = null
+        voiceStateSub = null
+        voiceVolumeRow = null
+        voiceVolumeSlider = null
+        voiceVolumeVal = null
+        voiceSliderDragging = false
         extraCardWrapper = null
         extraCardSpacer = null
         extraDualMicRow = null
@@ -2465,6 +2485,164 @@ class OverviewFragment : Fragment() {
         }
         M3Blur.applyAlertDialogBlur(dialog, ThemeUtil.Palette(ctx))
         dialog.show()
+    }
+
+    private fun buildVoiceCard(root: LinearLayout, pal: ThemeUtil.Palette) {
+        val ctx = requireContext()
+        val box = LinearLayout(ctx)
+        box.orientation = LinearLayout.VERTICAL
+        box.tag = "voice_prompt_card"
+        box.setPadding(dp(16), dp(16), dp(16), dp(12))
+
+        val header = LinearLayout(ctx)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+
+        val titleCol = LinearLayout(ctx)
+        titleCol.orientation = LinearLayout.VERTICAL
+        val title = TextView(ctx)
+        title.text = Lang.t("提示音", "提示音", "Prompt tone")
+        title.textSize = 14f
+        title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        title.setTextColor(pal.primary)
+        titleCol.addView(title, LinearLayout.LayoutParams(-2, -2))
+
+        val sub = TextView(ctx)
+        sub.text = Lang.t("正在读取提示音状态…", "正在讀取提示音狀態…", "Reading prompt tone…")
+        sub.textSize = 12f
+        sub.setTextColor(pal.onVariant)
+        sub.setPadding(0, dp(2), 0, 0)
+        voiceStateSub = sub
+        titleCol.addView(sub, LinearLayout.LayoutParams(-2, -2))
+        header.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
+
+        val sw = com.google.android.material.materialswitch.MaterialSwitch(ctx)
+        sw.tag = "voice_prompt_switch"
+        sw.contentDescription = Lang.t("提示音开关", "提示音開關", "Prompt tone switch")
+        M3Ui.standardSwitch(sw, pal)
+        sw.setOnCheckedChangeListener { _, isChecked ->
+            if (!dcSwitchSyncing) {
+                DeviceControlBridge.setVoiceEnabled(isChecked)
+            }
+        }
+        voiceSwitch = sw
+        header.addView(sw, LinearLayout.LayoutParams(-2, -2))
+        box.addView(header, lp(false))
+
+        val volWrap = LinearLayout(ctx)
+        volWrap.orientation = LinearLayout.VERTICAL
+        volWrap.tag = "voice_volume_row"
+        volWrap.visibility = View.GONE
+
+        val volDivider = View(ctx)
+        volDivider.setBackgroundColor(pal.cardStroke)
+        val vdLp = LinearLayout.LayoutParams(-1, M3Ui.hairline(ctx))
+        vdLp.topMargin = dp(12)
+        vdLp.bottomMargin = dp(8)
+        volWrap.addView(volDivider, vdLp)
+
+        val volHeader = LinearLayout(ctx)
+        volHeader.orientation = LinearLayout.HORIZONTAL
+        volHeader.gravity = Gravity.CENTER_VERTICAL
+        val volTitle = TextView(ctx)
+        volTitle.text = Lang.t("提示音音量", "提示音音量", "Prompt volume")
+        volTitle.textSize = 13f
+        volTitle.setTextColor(pal.onSurface)
+        volHeader.addView(volTitle, LinearLayout.LayoutParams(0, -2, 1f))
+
+        val volVal = TextView(ctx)
+        volVal.text = "—"
+        volVal.textSize = 13f
+        volVal.setTextColor(pal.onVariant)
+        voiceVolumeVal = volVal
+        volHeader.addView(volVal, LinearLayout.LayoutParams(-2, -2))
+        volWrap.addView(volHeader, lp(false))
+
+        val slider = com.google.android.material.slider.Slider(ctx)
+        slider.tag = "voice_volume_slider"
+        slider.valueFrom = 0f
+        slider.valueTo = GaiaCommands.VOICE_VOLUME_MAX.toFloat()
+        slider.stepSize = 1f
+        slider.value = 50f
+        slider.contentDescription = Lang.t("提示音音量", "提示音音量", "Prompt volume")
+        slider.setLabelFormatter { v -> "${v.toInt()}%" }
+        slider.addOnChangeListener { _, v, fromUser ->
+            if (fromUser) {
+                voiceVolumeVal?.text = "${v.toInt()}%"
+            }
+        }
+        slider.addOnSliderTouchListener(object : com.google.android.material.slider.Slider.OnSliderTouchListener {
+            override fun onStartTrackingTouch(s: com.google.android.material.slider.Slider) {
+                voiceSliderDragging = true
+            }
+
+            override fun onStopTrackingTouch(s: com.google.android.material.slider.Slider) {
+                voiceSliderDragging = false
+                DeviceControlBridge.setVoiceVolume(s.value.toInt())
+            }
+        })
+        voiceVolumeSlider = slider
+        volWrap.addView(slider, LinearLayout.LayoutParams(-1, -2))
+
+        voiceVolumeRow = volWrap
+        box.addView(volWrap, lp(false))
+
+        val wrap = M3Ui.wrapInCard(ctx, pal, box)
+        wrap.visibility = View.GONE
+        voiceCardWrapper = wrap
+        root.addView(wrap, lp(false))
+
+        val sp = spacer(dp(8))
+        sp.visibility = View.GONE
+        voiceCardSpacer = sp
+        root.addView(sp)
+    }
+
+    private fun refreshVoiceCard(connected: Boolean, gaiaReady: Boolean) {
+        val wrap = voiceCardWrapper ?: return
+        val gaia = GaiaBleClient.getInstance()
+        val conf = DeviceControlBridge.getVoiceConf()
+        val supported = connected && (
+            conf != null ||
+                DeviceFeatures.supports(GaiaCommands.F_VOICE) ||
+                gaia.hasFeature(GaiaCommands.F_VOICE)
+        )
+        val vis = if (supported) View.VISIBLE else View.GONE
+        wrap.visibility = vis
+        voiceCardSpacer?.visibility = vis
+        if (!supported) {
+            voiceSliderDragging = false
+            return
+        }
+
+        val known = conf != null
+        val enabled = conf?.enabled == true
+        voiceStateSub?.text = when {
+            !known -> Lang.t("正在读取提示音状态…", "正在讀取提示音狀態…", "Reading prompt tone…")
+            enabled && conf.hasVolume -> Lang.t("已开启 · 音量 ${conf.volume}%", "已開啟 · 音量 ${conf.volume}%", "Enabled · ${conf.volume}%")
+            enabled -> Lang.t("已开启", "已開啟", "Enabled")
+            else -> Lang.t("已关闭", "已關閉", "Disabled")
+        }
+        voiceSwitch?.let { sw ->
+            sw.isEnabled = gaiaReady && known
+            if (sw.isChecked != enabled) {
+                dcSwitchSyncing = true
+                try { sw.isChecked = enabled } finally { dcSwitchSyncing = false }
+            }
+        }
+
+        val showVol = conf?.hasVolume == true
+        voiceVolumeRow?.visibility = if (showVol) View.VISIBLE else View.GONE
+        if (showVol && conf != null && !voiceSliderDragging) {
+            val vol = conf.volume.coerceIn(0, GaiaCommands.VOICE_VOLUME_MAX)
+            voiceVolumeSlider?.let { sl ->
+                sl.isEnabled = gaiaReady
+                if (sl.value.toInt() != vol) {
+                    sl.value = vol.toFloat()
+                }
+            }
+            voiceVolumeVal?.text = "$vol%"
+        }
     }
 
     private fun buildExtraFeaturesCard(root: LinearLayout, pal: ThemeUtil.Palette) {

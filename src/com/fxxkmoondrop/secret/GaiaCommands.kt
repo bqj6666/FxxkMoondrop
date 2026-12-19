@@ -205,6 +205,11 @@ object GaiaCommands {
     const val C_BT_ADDR_GET = 1
     const val C_BT_ADDR_SET = 2
 
+    // VOICE(14)（官方 V3VoicePlugin：提示音开关 + 音量 0..100 + 索引）
+    const val C_VOICE_GET_CONF = 1
+    const val C_VOICE_SET_CONF = 2
+    const val VOICE_VOLUME_MAX = 100
+
     // DUAL_MIC_ENC(35)（官方 Laf5;）
     const val C_DMIC_GET_STATE = 1
     const val C_DMIC_SET_STATE = 2
@@ -704,6 +709,71 @@ object GaiaCommands {
         if (p.size != 1) return -1
         val state = p[0].toInt() and 0xFF
         return if (state in 0..1) state else -1
+    }
+
+    /**
+     * VOICE(14 / 0x0E) 提示音配置（官方 V3VoicePlugin 实机确认）。
+     * - format=3 (V2): `[enabled(0/1)][volume(0..100)][index(0..255)]`
+     * - format=2: `[enabled(0/1)][volume(0..100)]`
+     * - format=1: `[enabled(0/1)]`
+     */
+    data class VoiceConf(
+        val enabled: Boolean,
+        val volume: Int = 0,
+        val index: Int = 0,
+        val format: Int = 3
+    ) {
+        val hasVolume: Boolean get() = format >= 2
+        val hasIndex: Boolean get() = format >= 3
+    }
+
+    @JvmStatic fun voiceGetConf(): ByteArray = v3Packet(F_VOICE, C_VOICE_GET_CONF, null)
+
+    @JvmStatic
+    fun voiceSetConf(enabled: Boolean, volume: Int, index: Int): ByteArray {
+        require(volume in 0..VOICE_VOLUME_MAX) { "VOICE volume out of range: $volume" }
+        require(index in 0..0xFF) { "VOICE index out of range: $index" }
+        return v3Packet(
+            F_VOICE,
+            C_VOICE_SET_CONF,
+            byteArrayOf(if (enabled) 1 else 0, volume.toByte(), index.toByte())
+        )
+    }
+
+    @JvmStatic
+    fun voiceSetConf(conf: VoiceConf): ByteArray {
+        val en = if (conf.enabled) 1.toByte() else 0.toByte()
+        return when {
+            conf.format >= 3 -> voiceSetConf(conf.enabled, conf.volume, conf.index)
+            conf.format == 2 -> {
+                require(conf.volume in 0..VOICE_VOLUME_MAX) { "VOICE volume out of range: ${conf.volume}" }
+                v3Packet(F_VOICE, C_VOICE_SET_CONF, byteArrayOf(en, conf.volume.toByte()))
+            }
+            else -> v3Packet(F_VOICE, C_VOICE_SET_CONF, byteArrayOf(en))
+        }
+    }
+
+    /** 解析 VOICE(14) GET/SET 响应：兼容 3B V2 与 1B/2B 短格式，非法返回 null。 */
+    @JvmStatic
+    fun parseVoiceConf(payload: ByteArray?): VoiceConf? {
+        val p = payload ?: return null
+        if (p.isEmpty()) return null
+        val enRaw = p[0].toInt() and 0xFF
+        if (enRaw !in 0..1) return null
+        val enabled = enRaw == 1
+        return when {
+            p.size >= 3 -> {
+                val vol = p[1].toInt() and 0xFF
+                if (vol !in 0..VOICE_VOLUME_MAX) return null
+                VoiceConf(enabled, vol, p[2].toInt() and 0xFF, format = 3)
+            }
+            p.size == 2 -> {
+                val vol = p[1].toInt() and 0xFF
+                if (vol !in 0..VOICE_VOLUME_MAX) return null
+                VoiceConf(enabled, vol, 0, format = 2)
+            }
+            else -> VoiceConf(enabled, 0, 0, format = 1)
+        }
     }
 
     /** 双麦降噪（DUAL_MIC_ENC = 35，官方 Laf5;） */

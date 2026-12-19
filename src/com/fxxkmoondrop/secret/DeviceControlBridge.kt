@@ -133,6 +133,13 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     fun getTouch4DefaultActions(): IntArray? = ExtendedFeaturesState.getTouch4DefaultActions()
     fun getTouch4CurrentActions(): IntArray? = ExtendedFeaturesState.getTouch4CurrentActions()
 
+    // 提示音（VOICE = 14 / 0x0E）
+    fun getVoiceConf(): GaiaCommands.VoiceConf? = ExtendedFeaturesState.getVoiceConf()
+    fun isVoiceKnown(): Boolean = ExtendedFeaturesState.isVoiceKnown()
+    fun isVoiceEnabled(): Boolean = ExtendedFeaturesState.isVoiceEnabled()
+    fun hasVoiceVolume(): Boolean = ExtendedFeaturesState.hasVoiceVolume()
+    fun getVoiceVolume(): Int = ExtendedFeaturesState.getVoiceVolume()
+
     override fun onSpatialResult(state: Int) {
         spatialState = state
         if (state == 1) {
@@ -211,6 +218,10 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
 
     override fun onTouch4CurrentActionsResult(actions10: IntArray) {
         if (ExtendedFeaturesState.onTouch4CurrentActions(actions10)) notifyStateChanged()
+    }
+
+    override fun onVoiceConfResult(conf: GaiaCommands.VoiceConf) {
+        if (ExtendedFeaturesState.onVoiceConf(conf)) notifyStateChanged()
     }
 
     override fun onDeviceControlError(message: String) {
@@ -395,6 +406,18 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     }
 
     @JvmStatic
+    fun setVoiceEnabled(enabled: Boolean) {
+        Log.d(TAG, "setVoiceEnabled=" + enabled)
+        GaiaBleClient.getInstance().setVoiceEnabled(enabled)
+    }
+
+    @JvmStatic
+    fun setVoiceVolume(volume: Int) {
+        Log.d(TAG, "setVoiceVolume=" + volume)
+        GaiaBleClient.getInstance().setVoiceVolume(volume)
+    }
+
+    @JvmStatic
     fun notifyFeaturesUpdated() {
         notifyStateChanged()
     }
@@ -409,6 +432,9 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
             c.fetchLed()
             c.fetchHeadTracking()
             for (codec in CodecState.ALL) c.fetchCodec(codec)
+            if (c.shouldQueryFeature(GaiaCommands.F_VOICE)) {
+                c.fetchVoiceConf()
+            }
             if (c.shouldQueryFeature(GaiaCommands.F_ONEBRINGTWO)) {
                 c.fetchDualDeviceAll()
             }
