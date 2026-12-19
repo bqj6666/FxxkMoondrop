@@ -75,6 +75,45 @@ object GaiaConstants {
     const val CMD_LED_GET_STATE = 0x01
     const val CMD_LED_SET_STATE = 0x02
 
+    // Dual-device connection (ONEBRINGTWO = 20 / 0x14, BT_ADDRESS = 21 / 0x15, HANDSET_SERVICE = 7)
+    const val FEATURE_HANDSET_SERVICE = 0x07   // 7
+    const val FEATURE_ONEBRINGTWO = 0x14       // 20
+    const val FEATURE_BT_ADDRESS = 0x15        // 21
+    const val CMD_OBT_GET_STATE = 0x01
+    const val CMD_OBT_SET_STATE = 0x02
+    const val CMD_OBT_GET_TIMEOUT = 0x03
+    const val CMD_OBT_SET_TIMEOUT = 0x04
+    const val CMD_OBT_GET_CURRENT_DEVICE = 0x05
+    const val CMD_OBT_GET_CURRENT_DEVICE_NEXT = 0x06
+    const val CMD_OBT_DISCONNECT_DEVICE = 0x07
+
+    // TOUCHV4 (31 / 0x1F), ANC_V3 (33 / 0x21), FIND_EARBUD (34 / 0x22), DUAL_MIC_ENC (35 / 0x23)
+    const val FEATURE_TOUCHV4 = 0x1F           // 31
+    const val FEATURE_ANC_V3 = 0x21            // 33
+    const val FEATURE_FIND_EARBUD = 0x22       // 34
+    const val FEATURE_DUAL_MIC_ENC = 0x23      // 35
+
+    const val CMD_DMIC_GET_STATE = 0x01
+    const val CMD_DMIC_SET_STATE = 0x02
+
+    const val CMD_FIND_RING = 0x01
+    const val CMD_FIND_STOP = 0x02
+
+    const val CMD_ANC3_NOTIFY_ANTI_WIND = 0x01
+    const val CMD_ANC3_NOTIFY_SWITCH_CONF = 0x02
+    const val CMD_ANC3_GET_CURRENT_MODE = 0x03
+    const val CMD_ANC3_SET_CURRENT_MODE = 0x04
+    const val CMD_ANC3_GET_ANTI_WIND = 0x05
+    const val CMD_ANC3_SET_ANTI_WIND = 0x06
+    const val CMD_ANC3_GET_SWITCH_CONF = 0x29
+    const val CMD_ANC3_SET_SWITCH_CONF = 0x2A
+
+    const val CMD_TOUCH4_GET_KNOCK_STATE = 0x01
+    const val CMD_TOUCH4_SET_KNOCK_STATE = 0x02
+    const val CMD_TOUCH4_DEFAULT_ACTION = 0x03
+    const val CMD_TOUCH4_GET_CURRENT_ACTION = 0x04
+    const val CMD_TOUCH4_SET_CURRENT_ACTION = 0x05
+
     // Battery IDs
     const val BATTERY_LEFT = 1
     const val BATTERY_RIGHT = 2

@@ -11,41 +11,55 @@ package com.fxxkmoondrop.secret
  */
 object DeviceFeatures {
 
-    /** feature id → 显示名（中/英）。 */
-    private val NAMES: Map<Int, Pair<String, String>> = mapOf(
-            0 to ("基础" to "Basic"),
-            1 to ("耳机" to "Earbud"),
-            2 to ("降噪" to "ANC"),
-            3 to ("语音助手" to "Voice UI"),
-            5 to ("音乐处理" to "Music processing"),
-            8 to ("音频定制" to "Audio curation"),
-            9 to ("佩戴检测" to "Earbud fit"),
-            10 to ("语音处理" to "Voice processing"),
-            11 to ("手势设置" to "Gestures"),
-            13 to ("电量" to "Battery"),
-            15 to ("增益" to "Gain"),
-            16 to ("编解码器" to "Codec"),
-            17 to ("光感" to "Light sensor"),
-            18 to ("空间音频" to "Spatial audio"),
-            19 to ("指示灯" to "LED"),
-            24 to ("电源控制" to "Power control"),
-            25 to ("超时关机" to "Power timeout"),
-            27 to ("动圈增强" to "Dyn bass"),
-            30 to ("左右声道" to "L/R channel"),
-            32 to ("降噪 V2" to "ANC V2"),
-            33 to ("降噪 V3" to "ANC V3"),
-            34 to ("查找耳机" to "Find earbud"),
-            35 to ("双麦降噪" to "Dual-mic ENC"))
+    /** feature id → 显示名（简中 / 繁中 / 英，完整对照官方 r14 枚举，共 35 项，跳过 28）。 */
+    private val NAMES: Map<Int, Triple<String, String, String>> = mapOf(
+            0 to Triple("基础", "基礎", "Basic"),
+            1 to Triple("耳机", "耳機", "Earbud"),
+            2 to Triple("降噪", "降噪", "ANC"),
+            3 to Triple("语音助手", "語音助理", "Voice UI"),
+            4 to Triple("调试", "除錯", "Debug"),
+            5 to Triple("音乐处理", "音樂處理", "Music processing"),
+            6 to Triple("固件升级", "韌體升級", "Upgrade"),
+            7 to Triple("多点连接", "多點連線", "Handset service"),
+            8 to Triple("音频定制", "音訊客製", "Audio curation"),
+            9 to Triple("佩戴检测", "配戴偵測", "Earbud fit"),
+            10 to Triple("语音处理", "語音處理", "Voice processing"),
+            11 to Triple("手势设置", "手勢設定", "Gestures"),
+            12 to Triple("统计", "統計", "Statistics"),
+            13 to Triple("电量", "電量", "Battery"),
+            14 to Triple("语音", "語音", "Voice"),
+            15 to Triple("增益", "增益", "Gain"),
+            16 to Triple("编解码器", "編解碼器", "Codec"),
+            17 to Triple("光感", "光感", "Light sensor"),
+            18 to Triple("空间音频", "空間音訊", "Spatial audio"),
+            19 to Triple("指示灯", "指示燈", "LED"),
+            20 to Triple("双设备连接", "雙裝置連線", "Dual device"),
+            21 to Triple("蓝牙地址", "藍牙位址", "BT address"),
+            22 to Triple("触控 V2", "觸控 V2", "Touch V2"),
+            23 to Triple("音频资源", "音訊資源", "Audio resource"),
+            24 to Triple("电源控制", "電源控制", "Power control"),
+            25 to Triple("超时关机", "逾時關機", "Power timeout"),
+            26 to Triple("触控 V3", "觸控 V3", "Touch V3"),
+            27 to Triple("动圈增强", "動圈增強", "Dyn bass"),
+            29 to Triple("音频存储", "音訊儲存", "Audio storage"),
+            30 to Triple("左右声道", "左右聲道", "L/R channel"),
+            31 to Triple("触控 V4", "觸控 V4", "Touch V4"),
+            32 to Triple("降噪 V2", "降噪 V2", "ANC V2"),
+            33 to Triple("降噪 V3", "降噪 V3", "ANC V3"),
+            34 to Triple("查找耳机", "尋找耳機", "Find earbud"),
+            35 to Triple("双麦降噪", "雙麥降噪", "Dual-mic ENC"))
 
     /** 展示顺序：先音频控制，再设备设置。未列出的 id 排在最后。 */
     private val ORDER = intArrayOf(
-            32, 33, 2,            // 降噪
-            15, 27,               // 增益 / 动圈增强
-            18, 8,                // 空间音频 / 音频定制
-            5, 10, 35,            // 音乐处理 / 语音处理 / 双麦
-            11, 9, 17,            // 手势 / 佩戴检测 / 光感
-            16, 19, 25, 24, 13,   // 编解码器 / 指示灯 / 超时 / 电源 / 电量
-            34, 30, 1, 0)
+            32, 33, 2,                // 降噪
+            15, 27,                   // 增益 / 动圈增强
+            18, 8,                    // 空间音频 / 音频定制
+            5, 10, 35,                // 音乐处理 / 语音处理 / 双麦
+            20, 7,                    // 双设备连接 / 多点连接
+            11, 31, 26, 22, 9, 17,    // 手势 / 触控 / 佩戴检测 / 光感
+            16, 19, 25, 24, 13,       // 编解码器 / 指示灯 / 超时 / 电源 / 电量
+            34, 30, 21, 23, 29, 14,   // 查找 / 声道 / 地址 / 资源 / 存储 / 语音
+            3, 6, 12, 4, 1, 0)
 
     private val supported = LinkedHashSet<Int>()
 
@@ -68,7 +82,7 @@ object DeviceFeatures {
     @JvmStatic
     fun name(feature: Int): String {
         val n = NAMES[feature] ?: return "0x" + Integer.toHexString(feature)
-        return Lang.t(n.first, n.second)
+        return Lang.t(n.first, n.second, n.third)
     }
 
     /** 已支持的功能，按产品展示顺序排列。 */

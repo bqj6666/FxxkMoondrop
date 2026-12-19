@@ -42,7 +42,11 @@ object GaiaCommands {
     const val F_DYBASS = 27          // 动态低音
     const val F_AUDIO_FILE_STORAGE = 29
     const val F_LR_CHANNEL = 30      // 左右声道反转
+    const val F_TOUCHV4 = 31         // 触控 V4
     const val F_ANC_V2 = 32          // ANC V2
+    const val F_ANC_V3 = 33          // ANC V3
+    const val F_FIND_EARBUD = 34     // 查找耳机
+    const val F_DUAL_MIC_ENC = 35    // 双麦降噪
 
     // ============================================================
     // 2. BASIC(0)
@@ -185,6 +189,46 @@ object GaiaCommands {
     const val C_LR_GET_IF_LR_CHANNEL_REVERSED = 1
     const val C_LR_SET_IF_LR_CHANNEL_REVERSED = 2
     const val C_POWER_SET_PWR_OFF = 1
+
+    // ============================================================
+    // 10b. ONEBRINGTWO(20)：水月雨私有双设备连接（官方 ul3 / sl3 / rl3 / ja1）
+    // ============================================================
+    const val C_OBT_GET_STATE = 1
+    const val C_OBT_SET_STATE = 2
+    const val C_OBT_GET_TIMEOUT = 3
+    const val C_OBT_SET_TIMEOUT = 4
+    const val C_OBT_GET_CURRENT_DEVICE = 5
+    const val C_OBT_GET_CURRENT_DEVICE_NEXT = 6
+    const val C_OBT_DISCONNECT_DEVICE = 7
+
+    // BT_ADDRESS(21)（官方 we5）
+    const val C_BT_ADDR_GET = 1
+    const val C_BT_ADDR_SET = 2
+
+    // DUAL_MIC_ENC(35)（官方 Laf5;）
+    const val C_DMIC_GET_STATE = 1
+    const val C_DMIC_SET_STATE = 2
+
+    // FIND_EARBUD(34)（官方 Lff5;）
+    const val C_FIND_RING = 1
+    const val C_FIND_STOP = 2
+
+    // ANC_V3(33)（官方 Loe5;）
+    const val C_ANC3_NOTIFY_ANTI_WIND = 1
+    const val C_ANC3_NOTIFY_SWITCH_CONF = 2
+    const val C_ANC3_GET_CURRENT_MODE = 3
+    const val C_ANC3_SET_CURRENT_MODE = 4
+    const val C_ANC3_GET_ANTI_WIND = 5
+    const val C_ANC3_SET_ANTI_WIND = 6
+    const val C_ANC3_GET_SWITCH_CONF = 41
+    const val C_ANC3_SET_SWITCH_CONF = 42
+
+    // TOUCHV4(31)（官方 Leg5; + Lr15;）
+    const val C_TOUCH4_GET_KNOCK_STATE = 1
+    const val C_TOUCH4_SET_KNOCK_STATE = 2
+    const val C_TOUCH4_DEFAULT_ACTION = 3
+    const val C_TOUCH4_GET_CURRENT_ACTION = 4
+    const val C_TOUCH4_SET_CURRENT_ACTION = 5
 
     // ============================================================
     // 11. ANC V2(32)（Moondrop AncV2Handler 使用的版本）
@@ -552,6 +596,205 @@ object GaiaCommands {
     @JvmStatic fun basicGetEarbudSnL(): ByteArray = v3Packet(F_BASIC, C_BASIC_GET_EARBUD_SN_L, null)
     @JvmStatic fun basicGetEarbudSnR(): ByteArray = v3Packet(F_BASIC, C_BASIC_GET_EARBUD_SN_R, null)
     @JvmStatic fun basicGetTwsStatus(): ByteArray = v3Packet(F_BASIC, C_BASIC_GET_TWS_CONNECTION_STATUS, null)
+    @JvmStatic fun basicRegisterNotification(feature: Int): ByteArray =
+            v3Packet(F_BASIC, C_BASIC_REGISTER_NOTIFICATION, byteArrayOf((feature and 0x7F).toByte()))
+
+    /**
+     * ONEBRINGTWO(20) 已连接设备信息（对照官方 `Lja1;` 帧结构）。
+     * Payload: `[deviceNum: 1B][btAddr: 6B][name: UTF-8...]`
+     */
+    data class ConnectedPeer(
+        val deviceNum: Int,
+        val address: ByteArray,
+        val name: String
+    ) {
+        init {
+            require(address.size == 6) { "Bluetooth address must be 6 bytes, got ${address.size}" }
+        }
+
+        val isZeroAddress: Boolean
+            get() = address.all { it == 0.toByte() }
+
+        val isEmptySlot: Boolean
+            get() = isZeroAddress && name.isBlank()
+
+        fun macString(): String =
+            address.joinToString(":") { "%02X".format(it.toInt() and 0xFF) }
+
+        fun addressCopy(): ByteArray = address.copyOf()
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is ConnectedPeer) return false
+            return deviceNum == other.deviceNum &&
+                    address.contentEquals(other.address) &&
+                    name == other.name
+        }
+
+        override fun hashCode(): Int {
+            var result = deviceNum
+            result = 31 * result + address.contentHashCode()
+            result = 31 * result + name.hashCode()
+            return result
+        }
+    }
+
+    /** 双设备连接（ONEBRINGTWO = 20）构包与解析 */
+    @JvmStatic fun onebringtwoGetState(): ByteArray = v3Packet(F_ONEBRINGTWO, C_OBT_GET_STATE, null)
+    @JvmStatic fun onebringtwoSetState(state: Int): ByteArray =
+            v3Packet(F_ONEBRINGTWO, C_OBT_SET_STATE, byteArrayOf(if (state != 0) 1 else 0))
+    @JvmStatic fun onebringtwoSetState(enabled: Boolean): ByteArray =
+            onebringtwoSetState(if (enabled) 1 else 0)
+    @JvmStatic fun onebringtwoGetTimeout(): ByteArray = v3Packet(F_ONEBRINGTWO, C_OBT_GET_TIMEOUT, null)
+    @JvmStatic fun onebringtwoSetTimeout(timeout: Int): ByteArray {
+        require(timeout in 0..0xFF) { "ONEBRINGTWO timeout out of range: $timeout" }
+        return v3Packet(F_ONEBRINGTWO, C_OBT_SET_TIMEOUT, byteArrayOf(timeout.toByte()))
+    }
+    @JvmStatic fun onebringtwoGetCurrentDevice(): ByteArray =
+            v3Packet(F_ONEBRINGTWO, C_OBT_GET_CURRENT_DEVICE, null)
+    @JvmStatic fun onebringtwoGetCurrentDeviceNext(): ByteArray =
+            v3Packet(F_ONEBRINGTWO, C_OBT_GET_CURRENT_DEVICE_NEXT, null)
+    @JvmStatic fun onebringtwoDisconnectDevice(btAddr: ByteArray): ByteArray {
+        require(btAddr.size == 6) { "btAddr must be 6 bytes, got ${btAddr.size}" }
+        return v3Packet(F_ONEBRINGTWO, C_OBT_DISCONNECT_DEVICE, btAddr.copyOf())
+    }
+
+    /** 蓝牙地址（BT_ADDRESS = 21） */
+    @JvmStatic fun btAddressGet(): ByteArray = v3Packet(F_BT_ADDRESS, C_BT_ADDR_GET, null)
+    @JvmStatic fun btAddressSet(address: ByteArray): ByteArray =
+            v3Packet(F_BT_ADDRESS, C_BT_ADDR_SET, address.copyOf())
+
+    /** 解析 ONEBRINGTWO 开关状态响应/通知：仅接受单字节 0/1，否则返回 -1。 */
+    @JvmStatic
+    fun parseOnebringtwoState(payload: ByteArray?): Int {
+        val p = payload ?: return -1
+        if (p.size != 1) return -1
+        val state = p[0].toInt() and 0xFF
+        return if (state in 0..1) state else -1
+    }
+
+    /** 解析 ONEBRINGTWO 断连超时响应/通知：仅接受单字节 0..255，否则返回 -1。 */
+    @JvmStatic
+    fun parseOnebringtwoTimeout(payload: ByteArray?): Int {
+        val p = payload ?: return -1
+        if (p.size != 1) return -1
+        return p[0].toInt() and 0xFF
+    }
+
+    /**
+     * 解析 ONEBRINGTWO 当前/另一台设备响应/通知（官方 `Lja1;`）。
+     * Payload: `[deviceNum: 1B][btAddr: 6B][name: UTF-8...]`，不足 7 字节视为无效并返回 null。
+     */
+    @JvmStatic
+    fun parseOnebringtwoPeer(payload: ByteArray?): ConnectedPeer? {
+        val p = payload ?: return null
+        if (p.size < 7) return null
+        val deviceNum = p[0].toInt() and 0xFF
+        val addr = p.copyOfRange(1, 7)
+        val name = if (p.size > 7) {
+            String(p.copyOfRange(7, p.size), Charsets.UTF_8).trim { it == '\u0000' || it <= ' ' }
+        } else ""
+        return ConnectedPeer(deviceNum, addr, name)
+    }
+
+    /** 通用单字节 0/1 状态解析，非法返回 -1。 */
+    @JvmStatic
+    fun parseBinaryState(payload: ByteArray?): Int {
+        val p = payload ?: return -1
+        if (p.size != 1) return -1
+        val state = p[0].toInt() and 0xFF
+        return if (state in 0..1) state else -1
+    }
+
+    /** 双麦降噪（DUAL_MIC_ENC = 35，官方 Laf5;） */
+    @JvmStatic fun dualMicEncGetState(): ByteArray = v3Packet(F_DUAL_MIC_ENC, C_DMIC_GET_STATE, null)
+    @JvmStatic fun dualMicEncSetState(state: Int): ByteArray =
+            v3Packet(F_DUAL_MIC_ENC, C_DMIC_SET_STATE, byteArrayOf(if (state != 0) 1 else 0))
+    @JvmStatic fun dualMicEncSetState(enabled: Boolean): ByteArray =
+            dualMicEncSetState(if (enabled) 1 else 0)
+    @JvmStatic fun parseDualMicEncState(payload: ByteArray?): Int = parseBinaryState(payload)
+
+    /** 查找耳机（FIND_EARBUD = 34，官方 Lff5;） */
+    @JvmStatic fun findEarbudRing(arg: Int): ByteArray {
+        require(arg in 0..0xFF) { "FIND_EARBUD ring arg out of range: $arg" }
+        return v3Packet(F_FIND_EARBUD, C_FIND_RING, byteArrayOf(arg.toByte()))
+    }
+    @JvmStatic fun findEarbudStop(): ByteArray = v3Packet(F_FIND_EARBUD, C_FIND_STOP, null)
+
+    /** 降噪 V3（ANC_V3 = 33，官方 Loe5;） */
+    @JvmStatic fun anc3GetMode(): ByteArray = v3Packet(F_ANC_V3, C_ANC3_GET_CURRENT_MODE, null)
+    @JvmStatic fun anc3SetMode(mode: Int): ByteArray {
+        require(mode in 0..4) { "ANC_V3 mode out of range: $mode" }
+        return v3Packet(F_ANC_V3, C_ANC3_SET_CURRENT_MODE, byteArrayOf(mode.toByte()))
+    }
+    @JvmStatic fun anc3GetAntiWind(): ByteArray = v3Packet(F_ANC_V3, C_ANC3_GET_ANTI_WIND, null)
+    @JvmStatic fun anc3SetAntiWind(state: Int): ByteArray =
+            v3Packet(F_ANC_V3, C_ANC3_SET_ANTI_WIND, byteArrayOf(if (state != 0) 1 else 0))
+    @JvmStatic fun anc3SetAntiWind(enabled: Boolean): ByteArray =
+            anc3SetAntiWind(if (enabled) 1 else 0)
+    @JvmStatic fun anc3GetSwitchConf(): ByteArray = v3Packet(F_ANC_V3, C_ANC3_GET_SWITCH_CONF, null)
+    @JvmStatic fun anc3SetSwitchConf(conf5: ByteArray): ByteArray {
+        require(conf5.size == 5) { "ANC_V3 switch conf must be 5 bytes, got ${conf5.size}" }
+        return v3Packet(F_ANC_V3, C_ANC3_SET_SWITCH_CONF, conf5.copyOf())
+    }
+    @JvmStatic
+    fun parseAnc3Mode(payload: ByteArray?): Int {
+        val p = payload ?: return -1
+        if (p.size != 1) return -1
+        val mode = p[0].toInt() and 0xFF
+        return if (mode in 0..4) mode else -1
+    }
+    @JvmStatic fun parseAnc3AntiWindState(payload: ByteArray?): Int = parseBinaryState(payload)
+    @JvmStatic
+    fun parseSwitchConf5(payload: ByteArray?): ByteArray? {
+        val p = payload ?: return null
+        return if (p.size == 5) p.copyOf() else null
+    }
+
+    /** 触控 V4（TOUCHV4 = 31，官方 Leg5; + Lr15;） */
+    @JvmStatic fun touch4GetKnockState(): ByteArray = v3Packet(F_TOUCHV4, C_TOUCH4_GET_KNOCK_STATE, null)
+    @JvmStatic fun touch4SetKnockState(state: Int): ByteArray =
+            v3Packet(F_TOUCHV4, C_TOUCH4_SET_KNOCK_STATE, byteArrayOf(if (state != 0) 1 else 0))
+    @JvmStatic fun touch4SetKnockState(enabled: Boolean): ByteArray =
+            touch4SetKnockState(if (enabled) 1 else 0)
+    @JvmStatic fun touch4GetDefaultAction(): ByteArray = v3Packet(F_TOUCHV4, C_TOUCH4_DEFAULT_ACTION, null)
+    @JvmStatic fun touch4SetDefaultAction(actions10: IntArray): ByteArray =
+            v3Packet(F_TOUCHV4, C_TOUCH4_DEFAULT_ACTION, encodeTouch4Actions(actions10))
+    @JvmStatic fun touch4GetCurrentAction(): ByteArray = v3Packet(F_TOUCHV4, C_TOUCH4_GET_CURRENT_ACTION, null)
+    @JvmStatic fun touch4SetCurrentAction(actions10: IntArray): ByteArray =
+            v3Packet(F_TOUCHV4, C_TOUCH4_SET_CURRENT_ACTION, encodeTouch4Actions(actions10))
+    @JvmStatic fun parseTouch4KnockState(payload: ByteArray?): Int = parseBinaryState(payload)
+
+    /** 解码 Lr15; 5 字节手势配置为 10 个 action（每个 4-bit nibble，合法范围 0..7）。 */
+    @JvmStatic
+    fun decodeTouch4Actions(payload: ByteArray?): IntArray? {
+        val p = payload ?: return null
+        if (p.size != 5) return null
+        val out = IntArray(10)
+        for (i in 0 until 5) {
+            val b = p[i].toInt() and 0xFF
+            val hi = (b shr 4) and 0x0F
+            val lo = b and 0x0F
+            if (hi !in 0..7 || lo !in 0..7) return null
+            out[i * 2] = hi
+            out[i * 2 + 1] = lo
+        }
+        return out
+    }
+
+    /** 编码 10 个 action（0..7）为 Lr15; 5 字节 payload（高 4-bit 在前）。 */
+    @JvmStatic
+    fun encodeTouch4Actions(actions: IntArray): ByteArray {
+        require(actions.size == 10) { "TOUCHV4 actions must have 10 items, got ${actions.size}" }
+        val out = ByteArray(5)
+        for (i in 0 until 5) {
+            val hi = actions[i * 2]
+            val lo = actions[i * 2 + 1]
+            require(hi in 0..7 && lo in 0..7) { "TOUCHV4 action out of range 0..7 at pair $i: ($hi, $lo)" }
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
 
     // ============================================================
     // 14. 能力探测与 ANC 路径选择（alpha2.14：跨型号自适应）
@@ -561,6 +804,7 @@ object GaiaCommands {
     const val ANC_PATH_AUDIO_CURATION = 8   // feature F_AUDIO_CURATION（GA2 现行路径）
     const val ANC_PATH_ANC_V1 = 2           // feature F_ANC
     const val ANC_PATH_ANC_V2 = 32          // feature F_ANC_V2
+    const val ANC_PATH_ANC_V3 = 33          // feature F_ANC_V3
     const val ANC_PATH_UNKNOWN = -1
 
     /**
@@ -680,10 +924,11 @@ object GaiaCommands {
         return v3Packet(F_CODEC, cmd, null)
     }
 
-    /** 由能力集合推导 ANC 路径（优先级：AudioCuration > ANC V2 > ANC V1 > 未知） */
+    /** 由能力集合推导 ANC 路径（优先级：AudioCuration > ANC V3 > ANC V2 > ANC V1 > 未知） */
     @JvmStatic
     fun ancPathFrom(features: Set<Int>): Int = when {
         F_AUDIO_CURATION in features -> ANC_PATH_AUDIO_CURATION
+        F_ANC_V3 in features -> ANC_PATH_ANC_V3
         F_ANC_V2 in features -> ANC_PATH_ANC_V2
         F_ANC in features -> ANC_PATH_ANC_V1
         else -> ANC_PATH_UNKNOWN
@@ -694,6 +939,7 @@ object GaiaCommands {
      *  不再硬编码恒等映射；custom 为用户自定义映射（index=UI模式，value=设备码）。 */
     @JvmStatic
     fun ancUiFromDev(path: Int, dev: Int, custom: IntArray? = null, getMap: IntArray? = null): Int = when (path) {
+        ANC_PATH_ANC_V3 -> if (dev in 0..4) dev else -1
         // 3.0.3: ANC_V2 也可由型号档案给出 dev -> UI（布丁 1=自适应 / 4=基础降噪，非恒等）；
         // 无档案时保持恒等（官方 AncV2Handler 0-5 直传），旧行为不变。
         ANC_PATH_ANC_V2 -> if (getMap != null) {
@@ -717,6 +963,7 @@ object GaiaCommands {
      *  @param v2Map  ANC_V2 路径的型号档案映射（UI -> dev，-1 = 不支持该档；null = 恒等映射） */
     @JvmStatic
     fun ancDevFromUi(path: Int, ui: Int, custom: IntArray? = null, v2Map: IntArray? = null): Int = when (path) {
+        ANC_PATH_ANC_V3 -> if (ui in 0..4) ui else -1
         ANC_PATH_ANC_V2 -> if (v2Map != null) {         // 3.0.3: 型号档案优先（布丁 降噪=4 / 自适应=1）
             if (ui in v2Map.indices) v2Map[ui] else -1
         } else if (ui in 0..5) ui else -1               // 无档案：恒等映射；超范围返回 -1（禁止发送）

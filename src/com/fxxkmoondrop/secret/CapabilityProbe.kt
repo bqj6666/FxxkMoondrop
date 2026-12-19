@@ -257,7 +257,16 @@ class CapabilityProbe(
         if (!acProbeActive || ancPath != GaiaCommands.ANC_PATH_UNKNOWN) return false
 
         var probeOk = false
-        if (feature == GaiaConstants.FEATURE_ANC_V2 && (command == GaiaConstants.CMD_GET_CURRENT_MODE ||
+        if (feature == GaiaConstants.FEATURE_ANC_V3 && (command == GaiaConstants.CMD_ANC3_GET_CURRENT_MODE ||
+                command == GaiaConstants.CMD_ANC3_SET_CURRENT_MODE ||
+                command == GaiaConstants.CMD_ANC3_GET_SWITCH_CONF ||
+                command == GaiaConstants.CMD_ANC3_SET_SWITCH_CONF ||
+                command == GaiaConstants.CMD_ANC3_NOTIFY_ANTI_WIND ||
+                command == GaiaConstants.CMD_ANC3_NOTIFY_SWITCH_CONF)) {
+            ancPath = GaiaCommands.ANC_PATH_ANC_V3
+            probeOk = true
+            Log.d(TAG, "ANC_V3 probe answered -> path=ANC_V3")
+        } else if (feature == GaiaConstants.FEATURE_ANC_V2 && (command == GaiaConstants.CMD_GET_CURRENT_MODE ||
                 command == GaiaConstants.CMD_SET_CURRENT_MODE ||
                 command == GaiaConstants.CMD_AC_GET_SWITCH_CONF ||
                 command == GaiaConstants.CMD_AC_SET_SWITCH_CONF || command == 0x01)) {

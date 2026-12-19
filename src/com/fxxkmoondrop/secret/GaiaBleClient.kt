@@ -75,6 +75,15 @@ class GaiaBleClient private constructor(
         fun onCodecPending(codec: Int, pending: Boolean) {
             if (codec == CodecState.LDAC) onLdacPending(pending)
         }
+        fun onDualDeviceStateResult(state: Int) {}
+        fun onDualDeviceTimeoutResult(timeout: Int) {}
+        fun onDualDevicePeerResult(slot: Int, peer: GaiaCommands.ConnectedPeer?) {}
+        fun onDualMicEncResult(state: Int) {}
+        fun onAnc3AntiWindResult(state: Int) {}
+        fun onAnc3SwitchConfResult(conf5: ByteArray) {}
+        fun onTouch4KnockResult(state: Int) {}
+        fun onTouch4DefaultActionsResult(actions10: IntArray) {}
+        fun onTouch4CurrentActionsResult(actions10: IntArray) {}
         fun onDeviceControlError(message: String) {}
     }
 
@@ -128,6 +137,7 @@ class GaiaBleClient private constructor(
     private var pendingCodec: Int? = null
     private var pendingCodecTarget: Int? = null
     private var codecChangeTimeout: Runnable? = null
+    private var obtNotificationRegistered = false
 
     fun setDcBridge(cb: DeviceControlCallback?) { this.dcBridge = cb }  // alpha2.31
     private val handler = Handler(Looper.getMainLooper())
@@ -167,7 +177,9 @@ class GaiaBleClient private constructor(
         { left, right -> sendBatteryBroadcast(left, right) },
         { dcBridge },
         { codec, state -> postSessionDelayed({ onCodecResult(codec, state) }, 0) },
-        { codec -> postSessionDelayed({ if (isGaiaReady()) fetchCodec(codec) }, 500) }
+        { codec -> postSessionDelayed({ if (isGaiaReady()) fetchCodec(codec) }, 500) },
+        { cmd -> postSessionDelayed({ onDualDeviceSetAck(cmd) }, 300) },
+        { feature, cmd -> postSessionDelayed({ onExtraFeatureSetAck(feature, cmd) }, 300) }
     )
 
     // BLE 扫描
@@ -1128,6 +1140,7 @@ class GaiaBleClient private constructor(
         pendingCodec = null
         pendingCodecTarget = null
         codecChangeTimeout = null
+        obtNotificationRegistered = false
         handler.removeCallbacksAndMessages(null)
         gattOperations.close()
         try { DeviceControlBridge.reset() } catch (_: Exception) { }
@@ -1510,6 +1523,294 @@ class GaiaBleClient private constructor(
         dcBridge?.onCodecResult(codec, state)
     }
 
+    // ── 双设备连接（feature 20 / 0x14，水月雨私有 ONEBRINGTWO）──
+
+    fun hasDualDeviceSupport(): Boolean =
+        DeviceFeatures.supports(GaiaCommands.F_ONEBRINGTWO)
+
+    @Synchronized
+    fun registerDualDeviceNotifications() {
+        if (simConnected || !isGaiaReady() || obtNotificationRegistered) return
+        if (!hasDualDeviceSupport()) return
+        obtNotificationRegistered = true
+        writeCommand(
+            GaiaConstants.FEATURE_BASIC,
+            GaiaConstants.CMD_REGISTER_NOTIFICATION,
+            byteArrayOf(GaiaConstants.FEATURE_ONEBRINGTWO.toByte())
+        )
+    }
+
+    @Synchronized
+    fun fetchDualDeviceState() {
+        if (simConnected) {
+            val cur = if (DualDeviceState.isStateKnown()) DualDeviceState.getState() else 0
+            DualDeviceState.onState(cur)
+            dcBridge?.onDualDeviceStateResult(cur)
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_ONEBRINGTWO, GaiaConstants.CMD_OBT_GET_STATE, ByteArray(0))
+    }
+
+    @Synchronized
+    fun setDualDeviceState(enabled: Boolean) {
+        val target = if (enabled) 1 else 0
+        if (simConnected) {
+            DualDeviceState.onState(target)
+            dcBridge?.onDualDeviceStateResult(target)
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(
+            GaiaConstants.FEATURE_ONEBRINGTWO,
+            GaiaConstants.CMD_OBT_SET_STATE,
+            byteArrayOf(target.toByte())
+        )
+    }
+
+    @Synchronized
+    fun fetchDualDeviceTimeout() {
+        if (simConnected) {
+            val cur = if (DualDeviceState.isTimeoutKnown()) DualDeviceState.getTimeout() else 0
+            DualDeviceState.onTimeout(cur)
+            dcBridge?.onDualDeviceTimeoutResult(cur)
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_ONEBRINGTWO, GaiaConstants.CMD_OBT_GET_TIMEOUT, ByteArray(0))
+    }
+
+    @Synchronized
+    fun setDualDeviceTimeout(timeout: Int) {
+        if (timeout !in 0..0xFF) return
+        if (simConnected) {
+            DualDeviceState.onTimeout(timeout)
+            dcBridge?.onDualDeviceTimeoutResult(timeout)
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(
+            GaiaConstants.FEATURE_ONEBRINGTWO,
+            GaiaConstants.CMD_OBT_SET_TIMEOUT,
+            byteArrayOf(timeout.toByte())
+        )
+    }
+
+    @Synchronized
+    fun fetchDualDevicePeer(slot: Int) {
+        if (slot !in 0..1) return
+        if (simConnected) {
+            dcBridge?.onDualDevicePeerResult(slot, DualDeviceState.getPeer(slot))
+            return
+        }
+        if (!isGaiaReady()) return
+        val cmd = if (slot == 0) GaiaConstants.CMD_OBT_GET_CURRENT_DEVICE
+                  else GaiaConstants.CMD_OBT_GET_CURRENT_DEVICE_NEXT
+        writeCommand(GaiaConstants.FEATURE_ONEBRINGTWO, cmd, ByteArray(0))
+    }
+
+    @Synchronized
+    fun fetchDualDevicePeers() {
+        fetchDualDevicePeer(0)
+        fetchDualDevicePeer(1)
+    }
+
+    @Synchronized
+    fun fetchDualDeviceAll() {
+        if (!simConnected && !isGaiaReady()) return
+        if (!simConnected && !hasDualDeviceSupport()) return
+        registerDualDeviceNotifications()
+        fetchDualDeviceState()
+        fetchDualDeviceTimeout()
+        fetchDualDevicePeers()
+    }
+
+    @Synchronized
+    fun disconnectDualDevicePeer(btAddr: ByteArray) {
+        if (btAddr.size != 6) return
+        if (simConnected) {
+            for (slot in 0..1) {
+                if (DualDeviceState.getPeer(slot)?.address?.contentEquals(btAddr) == true) {
+                    DualDeviceState.onPeer(slot, null)
+                    dcBridge?.onDualDevicePeerResult(slot, null)
+                }
+            }
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(
+            GaiaConstants.FEATURE_ONEBRINGTWO,
+            GaiaConstants.CMD_OBT_DISCONNECT_DEVICE,
+            btAddr.copyOf()
+        )
+    }
+
+    @Synchronized
+    private fun onDualDeviceSetAck(command: Int) {
+        if (!isGaiaReady()) return
+        when (command) {
+            GaiaConstants.CMD_OBT_SET_STATE -> fetchDualDeviceState()
+            GaiaConstants.CMD_OBT_SET_TIMEOUT -> fetchDualDeviceTimeout()
+            GaiaConstants.CMD_OBT_DISCONNECT_DEVICE -> fetchDualDevicePeers()
+        }
+    }
+
+    // ── 双麦降噪（feature 35 / 0x23，官方 Laf5;）──
+
+    @Synchronized
+    fun fetchDualMicEnc() {
+        if (simConnected) {
+            val cur = if (ExtendedFeaturesState.isDualMicEncKnown())
+                if (ExtendedFeaturesState.isDualMicEncOn()) 1 else 0 else 0
+            ExtendedFeaturesState.onDualMicEncState(cur)
+            dcBridge?.onDualMicEncResult(cur)
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_DUAL_MIC_ENC, GaiaConstants.CMD_DMIC_GET_STATE, ByteArray(0))
+    }
+
+    @Synchronized
+    fun setDualMicEnc(enabled: Boolean) {
+        val target = if (enabled) 1 else 0
+        if (simConnected) {
+            ExtendedFeaturesState.onDualMicEncState(target)
+            dcBridge?.onDualMicEncResult(target)
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_DUAL_MIC_ENC, GaiaConstants.CMD_DMIC_SET_STATE, byteArrayOf(target.toByte()))
+    }
+
+    // ── 查找耳机（feature 34 / 0x22，官方 Lff5;，无回包）──
+
+    @Synchronized
+    fun findEarbudRing(arg: Int = 1) {
+        if (arg !in 0..0xFF || simConnected || !isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_FIND_EARBUD, GaiaConstants.CMD_FIND_RING, byteArrayOf(arg.toByte()))
+    }
+
+    @Synchronized
+    fun findEarbudStop() {
+        if (simConnected || !isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_FIND_EARBUD, GaiaConstants.CMD_FIND_STOP, ByteArray(0))
+    }
+
+    // ── ANC V3（feature 33 / 0x21，官方 Loe5;）──
+
+    @Synchronized
+    fun fetchAnc3AntiWind() {
+        if (simConnected) {
+            val cur = if (ExtendedFeaturesState.isAnc3AntiWindKnown())
+                if (ExtendedFeaturesState.isAnc3AntiWindOn()) 1 else 0 else 0
+            ExtendedFeaturesState.onAnc3AntiWindState(cur)
+            dcBridge?.onAnc3AntiWindResult(cur)
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_ANC_V3, GaiaConstants.CMD_ANC3_GET_ANTI_WIND, ByteArray(0))
+    }
+
+    @Synchronized
+    fun setAnc3AntiWind(enabled: Boolean) {
+        val target = if (enabled) 1 else 0
+        if (simConnected) {
+            ExtendedFeaturesState.onAnc3AntiWindState(target)
+            dcBridge?.onAnc3AntiWindResult(target)
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_ANC_V3, GaiaConstants.CMD_ANC3_SET_ANTI_WIND, byteArrayOf(target.toByte()))
+    }
+
+    @Synchronized
+    fun fetchAnc3SwitchConf() {
+        if (simConnected) return
+        if (!isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_ANC_V3, GaiaConstants.CMD_ANC3_GET_SWITCH_CONF, ByteArray(0))
+    }
+
+    @Synchronized
+    fun setAnc3SwitchConf(conf5: ByteArray) {
+        if (conf5.size != 5) return
+        if (simConnected) {
+            ExtendedFeaturesState.onAnc3SwitchConf(conf5)
+            dcBridge?.onAnc3SwitchConfResult(conf5.copyOf())
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_ANC_V3, GaiaConstants.CMD_ANC3_SET_SWITCH_CONF, conf5.copyOf())
+    }
+
+    // ── 触控 V4（feature 31 / 0x1F，官方 Leg5; + Lr15;）──
+
+    @Synchronized
+    fun fetchTouch4KnockState() {
+        if (simConnected) {
+            val cur = if (ExtendedFeaturesState.isTouch4KnockKnown())
+                if (ExtendedFeaturesState.isTouch4KnockOn()) 1 else 0 else 0
+            ExtendedFeaturesState.onTouch4KnockState(cur)
+            dcBridge?.onTouch4KnockResult(cur)
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_TOUCHV4, GaiaConstants.CMD_TOUCH4_GET_KNOCK_STATE, ByteArray(0))
+    }
+
+    @Synchronized
+    fun setTouch4KnockState(enabled: Boolean) {
+        val target = if (enabled) 1 else 0
+        if (simConnected) {
+            ExtendedFeaturesState.onTouch4KnockState(target)
+            dcBridge?.onTouch4KnockResult(target)
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_TOUCHV4, GaiaConstants.CMD_TOUCH4_SET_KNOCK_STATE, byteArrayOf(target.toByte()))
+    }
+
+    @Synchronized
+    fun fetchTouch4DefaultActions() {
+        if (simConnected || !isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_TOUCHV4, GaiaConstants.CMD_TOUCH4_DEFAULT_ACTION, ByteArray(0))
+    }
+
+    @Synchronized
+    fun fetchTouch4CurrentActions() {
+        if (simConnected || !isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_TOUCHV4, GaiaConstants.CMD_TOUCH4_GET_CURRENT_ACTION, ByteArray(0))
+    }
+
+    @Synchronized
+    fun setTouch4CurrentActions(actions10: IntArray) {
+        if (actions10.size != 10 || actions10.any { it !in 0..7 }) return
+        if (simConnected) {
+            ExtendedFeaturesState.onTouch4CurrentActions(actions10)
+            dcBridge?.onTouch4CurrentActionsResult(actions10.copyOf())
+            return
+        }
+        if (!isGaiaReady()) return
+        val encoded = GaiaCommands.encodeTouch4Actions(actions10)
+        writeCommand(GaiaConstants.FEATURE_TOUCHV4, GaiaConstants.CMD_TOUCH4_SET_CURRENT_ACTION, encoded)
+    }
+
+    @Synchronized
+    private fun onExtraFeatureSetAck(feature: Int, command: Int) {
+        if (!isGaiaReady()) return
+        when {
+            feature == GaiaConstants.FEATURE_DUAL_MIC_ENC && command == GaiaConstants.CMD_DMIC_SET_STATE ->
+                fetchDualMicEnc()
+            feature == GaiaConstants.FEATURE_ANC_V3 && command == GaiaConstants.CMD_ANC3_SET_ANTI_WIND ->
+                fetchAnc3AntiWind()
+            feature == GaiaConstants.FEATURE_ANC_V3 && command == GaiaConstants.CMD_ANC3_SET_SWITCH_CONF ->
+                fetchAnc3SwitchConf()
+            feature == GaiaConstants.FEATURE_TOUCHV4 && command == GaiaConstants.CMD_TOUCH4_SET_KNOCK_STATE ->
+                fetchTouch4KnockState()
+            feature == GaiaConstants.FEATURE_TOUCHV4 && command == GaiaConstants.CMD_TOUCH4_SET_CURRENT_ACTION ->
+                fetchTouch4CurrentActions()
+        }
+    }
+
     // ── 支持列表（feature 0x00 / cmd 0x04）：每次连接只请求一次，刷新时强制重取 ──
     private val FEATURE_QUERY_ENABLED = false
     private var featReqDone = false
@@ -1561,6 +1862,8 @@ class GaiaBleClient private constructor(
                 " devName=" + profileName() +
                 " profile=" + AncProfileLib.matchedProfileName(connectedDeviceName))
         when (probe.ancPath) {
+            GaiaCommands.ANC_PATH_ANC_V3 ->
+                writeCommand(GaiaConstants.FEATURE_ANC_V3, GaiaConstants.CMD_ANC3_GET_CURRENT_MODE, ByteArray(0))
             GaiaCommands.ANC_PATH_ANC_V2 ->
                 writeCommand(GaiaConstants.FEATURE_ANC_V2, GaiaConstants.CMD_GET_CURRENT_MODE, ByteArray(0))
             GaiaCommands.ANC_PATH_ANC_V1 ->
@@ -1584,6 +1887,7 @@ class GaiaBleClient private constructor(
      * 那里发不出去的模式，这里就不该对外宣称支持。
      */
     fun supportedUiModes(): IntArray = when (probe.ancPath) {
+        GaiaCommands.ANC_PATH_ANC_V3 -> intArrayOf(0, 1, 2, 3, 4)
         // 3.0.3: ANC_V2 先问型号档案 —— 布丁支持 [关,降,透,抗,自适应]（不含直播），
         // 这样官方面板 / 通知 / 弹窗都不会长出点了没反应的空档位。
         // 未收录型号只宣告基础 4 档（0..3）：自适应(4) 与直播(5) 属于固件新增能力，
@@ -1692,6 +1996,8 @@ class GaiaBleClient private constructor(
         }
         Log.d(GaiaConstants.TAG, "setAncMode ui=" + mode + " path=" + path + " dev=" + dev)
         when (path) {
+            GaiaCommands.ANC_PATH_ANC_V3 ->
+                writeCommand(GaiaConstants.FEATURE_ANC_V3, GaiaConstants.CMD_ANC3_SET_CURRENT_MODE, byteArrayOf(dev.toByte()))
             GaiaCommands.ANC_PATH_ANC_V2 ->
                 writeCommand(GaiaConstants.FEATURE_ANC_V2, GaiaConstants.CMD_SET_CURRENT_MODE, byteArrayOf(dev.toByte()))
             GaiaCommands.ANC_PATH_ANC_V1 ->

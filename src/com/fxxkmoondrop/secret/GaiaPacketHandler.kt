@@ -32,7 +32,9 @@ class GaiaPacketHandler(
     private val onCodecResult: (Int, Int) -> Unit = { codec, state ->
         deviceControlCallbackProvider()?.let { cb -> handler.post { cb.onCodecResult(codec, state) } }
     },
-    private val onCodecSetAck: (Int) -> Unit = {}
+    private val onCodecSetAck: (Int) -> Unit = {},
+    private val onDualDeviceSetAck: (Int) -> Unit = {},
+    private val onExtraFeatureSetAck: (Int, Int) -> Unit = { _, _ -> }
 ) {
     companion object {
         private const val TAG = "GaiaPacketHandler"
@@ -61,7 +63,18 @@ class GaiaPacketHandler(
 
             val modeNotification = type == GaiaConstants.TYPE_NOTIFICATION && command == 0x01 &&
                     (feature == GaiaConstants.FEATURE_ANC_V2 || feature == GaiaConstants.F_AUDIO_CURATION)
-            if (type != GaiaConstants.TYPE_RESPONSE && !modeNotification) return
+            val obtNotification = type == GaiaConstants.TYPE_NOTIFICATION &&
+                    feature == GaiaConstants.FEATURE_ONEBRINGTWO &&
+                    (command == GaiaConstants.CMD_OBT_GET_STATE ||
+                            command == GaiaConstants.CMD_OBT_GET_TIMEOUT ||
+                            command == GaiaConstants.CMD_OBT_GET_CURRENT_DEVICE ||
+                            command == GaiaConstants.CMD_OBT_GET_CURRENT_DEVICE_NEXT)
+            val anc3Notification = type == GaiaConstants.TYPE_NOTIFICATION &&
+                    feature == GaiaConstants.FEATURE_ANC_V3 &&
+                    (command == GaiaConstants.CMD_ANC3_NOTIFY_ANTI_WIND ||
+                            command == GaiaConstants.CMD_ANC3_NOTIFY_SWITCH_CONF ||
+                            command == GaiaConstants.CMD_ANC3_GET_CURRENT_MODE)
+            if (type != GaiaConstants.TYPE_RESPONSE && !modeNotification && !obtNotification && !anc3Notification) return
 
             if (feature == GaiaConstants.FEATURE_BATTERY && command == GaiaConstants.CMD_GET_BATTERY_LEVELS) {
                 parseBatteryLevels(payload)
@@ -200,6 +213,185 @@ class GaiaPacketHandler(
                         }
                     }
                 }
+            } else if (feature == GaiaConstants.FEATURE_ONEBRINGTWO) {
+                when (command) {
+                    GaiaConstants.CMD_OBT_GET_STATE -> {
+                        val state = GaiaCommands.parseOnebringtwoState(payload)
+                        if (state in 0..1) {
+                            Log.d(TAG, "ONEBRINGTWO state RX=" + state)
+                            AppLog.d(TAG, "obtState=" + state)
+                            DualDeviceState.onState(state)
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_ONEBRINGTWO)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onDualDeviceStateResult(state) }
+                            }
+                        }
+                    }
+                    GaiaConstants.CMD_OBT_SET_STATE -> {
+                        if (type == GaiaConstants.TYPE_RESPONSE) {
+                            Log.d(TAG, "ONEBRINGTWO state SET ACK")
+                            onDualDeviceSetAck(command)
+                        }
+                    }
+                    GaiaConstants.CMD_OBT_GET_TIMEOUT -> {
+                        val timeout = GaiaCommands.parseOnebringtwoTimeout(payload)
+                        if (timeout in 0..0xFF) {
+                            Log.d(TAG, "ONEBRINGTWO timeout RX=" + timeout)
+                            AppLog.d(TAG, "obtTimeout=" + timeout)
+                            DualDeviceState.onTimeout(timeout)
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_ONEBRINGTWO)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onDualDeviceTimeoutResult(timeout) }
+                            }
+                        }
+                    }
+                    GaiaConstants.CMD_OBT_SET_TIMEOUT -> {
+                        if (type == GaiaConstants.TYPE_RESPONSE) {
+                            Log.d(TAG, "ONEBRINGTWO timeout SET ACK")
+                            onDualDeviceSetAck(command)
+                        }
+                    }
+                    GaiaConstants.CMD_OBT_GET_CURRENT_DEVICE,
+                    GaiaConstants.CMD_OBT_GET_CURRENT_DEVICE_NEXT -> {
+                        val peer = GaiaCommands.parseOnebringtwoPeer(payload)
+                        if (peer != null) {
+                            val slot = if (command == GaiaConstants.CMD_OBT_GET_CURRENT_DEVICE) 0 else 1
+                            val normalized = if (peer.isEmptySlot) null else peer
+                            Log.d(TAG, "ONEBRINGTWO peer slot=$slot num=${peer.deviceNum} mac=${peer.macString()} name=${peer.name}")
+                            AppLog.d(TAG, "obtPeer slot=$slot mac=${peer.macString()} name=${peer.name}")
+                            DualDeviceState.onPeer(slot, normalized)
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_ONEBRINGTWO)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onDualDevicePeerResult(slot, normalized) }
+                            }
+                        }
+                    }
+                    GaiaConstants.CMD_OBT_DISCONNECT_DEVICE -> {
+                        if (type == GaiaConstants.TYPE_RESPONSE) {
+                            Log.d(TAG, "ONEBRINGTWO disconnect SET ACK")
+                            onDualDeviceSetAck(command)
+                        }
+                    }
+                }
+            } else if (feature == GaiaConstants.FEATURE_DUAL_MIC_ENC) {
+                when (command) {
+                    GaiaConstants.CMD_DMIC_GET_STATE -> {
+                        val state = GaiaCommands.parseDualMicEncState(payload)
+                        if (state in 0..1) {
+                            Log.d(TAG, "DUAL_MIC_ENC state RX=" + state)
+                            AppLog.d(TAG, "dualMicEnc=" + state)
+                            ExtendedFeaturesState.onDualMicEncState(state)
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_DUAL_MIC_ENC)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onDualMicEncResult(state) }
+                            }
+                        }
+                    }
+                    GaiaConstants.CMD_DMIC_SET_STATE -> {
+                        if (type == GaiaConstants.TYPE_RESPONSE) {
+                            Log.d(TAG, "DUAL_MIC_ENC SET ACK")
+                            onExtraFeatureSetAck(feature, command)
+                        }
+                    }
+                }
+            } else if (feature == GaiaConstants.FEATURE_ANC_V3) {
+                when (command) {
+                    GaiaConstants.CMD_ANC3_GET_CURRENT_MODE,
+                    GaiaConstants.CMD_ANC3_SET_CURRENT_MODE -> {
+                        val mode = GaiaCommands.parseAnc3Mode(payload)
+                        if (mode in 0..4) {
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_ANC_V3)
+                            probe.handleAncProbeResponse(feature, command)
+                            parseAncMode(payload, GaiaCommands.ANC_PATH_ANC_V3)
+                        }
+                    }
+                    GaiaConstants.CMD_ANC3_NOTIFY_ANTI_WIND,
+                    GaiaConstants.CMD_ANC3_GET_ANTI_WIND -> {
+                        val state = GaiaCommands.parseAnc3AntiWindState(payload)
+                        if (state in 0..1) {
+                            Log.d(TAG, "ANC_V3 anti-wind RX=" + state)
+                            AppLog.d(TAG, "anc3AntiWind=" + state)
+                            ExtendedFeaturesState.onAnc3AntiWindState(state)
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_ANC_V3)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onAnc3AntiWindResult(state) }
+                            }
+                        }
+                    }
+                    GaiaConstants.CMD_ANC3_SET_ANTI_WIND -> {
+                        if (type == GaiaConstants.TYPE_RESPONSE) {
+                            Log.d(TAG, "ANC_V3 anti-wind SET ACK")
+                            onExtraFeatureSetAck(feature, command)
+                        }
+                    }
+                    GaiaConstants.CMD_ANC3_NOTIFY_SWITCH_CONF,
+                    GaiaConstants.CMD_ANC3_GET_SWITCH_CONF -> {
+                        val conf = GaiaCommands.parseSwitchConf5(payload)
+                        if (conf != null) {
+                            Log.d(TAG, "ANC_V3 switch conf RX=" + AppLog.hex(conf))
+                            ExtendedFeaturesState.onAnc3SwitchConf(conf)
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_ANC_V3)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onAnc3SwitchConfResult(conf) }
+                            }
+                        }
+                    }
+                    GaiaConstants.CMD_ANC3_SET_SWITCH_CONF -> {
+                        if (type == GaiaConstants.TYPE_RESPONSE) {
+                            Log.d(TAG, "ANC_V3 switch conf SET ACK")
+                            onExtraFeatureSetAck(feature, command)
+                        }
+                    }
+                }
+            } else if (feature == GaiaConstants.FEATURE_TOUCHV4) {
+                when (command) {
+                    GaiaConstants.CMD_TOUCH4_GET_KNOCK_STATE -> {
+                        val state = GaiaCommands.parseTouch4KnockState(payload)
+                        if (state in 0..1) {
+                            Log.d(TAG, "TOUCHV4 knock RX=" + state)
+                            AppLog.d(TAG, "touch4Knock=" + state)
+                            ExtendedFeaturesState.onTouch4KnockState(state)
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_TOUCHV4)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onTouch4KnockResult(state) }
+                            }
+                        }
+                    }
+                    GaiaConstants.CMD_TOUCH4_SET_KNOCK_STATE -> {
+                        if (type == GaiaConstants.TYPE_RESPONSE) {
+                            Log.d(TAG, "TOUCHV4 knock SET ACK")
+                            onExtraFeatureSetAck(feature, command)
+                        }
+                    }
+                    GaiaConstants.CMD_TOUCH4_DEFAULT_ACTION -> {
+                        val actions = GaiaCommands.decodeTouch4Actions(payload)
+                        if (actions != null) {
+                            Log.d(TAG, "TOUCHV4 default actions RX=" + actions.contentToString())
+                            ExtendedFeaturesState.onTouch4DefaultActions(actions)
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_TOUCHV4)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onTouch4DefaultActionsResult(actions) }
+                            }
+                        }
+                    }
+                    GaiaConstants.CMD_TOUCH4_GET_CURRENT_ACTION -> {
+                        val actions = GaiaCommands.decodeTouch4Actions(payload)
+                        if (actions != null) {
+                            Log.d(TAG, "TOUCHV4 current actions RX=" + actions.contentToString())
+                            ExtendedFeaturesState.onTouch4CurrentActions(actions)
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_TOUCHV4)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onTouch4CurrentActionsResult(actions) }
+                            }
+                        }
+                    }
+                    GaiaConstants.CMD_TOUCH4_SET_CURRENT_ACTION -> {
+                        if (type == GaiaConstants.TYPE_RESPONSE) {
+                            Log.d(TAG, "TOUCHV4 current actions SET ACK")
+                            onExtraFeatureSetAck(feature, command)
+                        }
+                    }
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "handlePacket error", e)
@@ -251,10 +443,10 @@ class GaiaPacketHandler(
         } catch (_: Throwable) { }
     }
 
-    private fun parseAncMode(payload: ByteArray) {
+    private fun parseAncMode(payload: ByteArray, explicitPath: Int? = null) {
         if (payload.isEmpty()) return
         val dev = payload[0].toInt() and 0xFF
-        val path = if (probe.ancPath == GaiaCommands.ANC_PATH_UNKNOWN)
+        val path = explicitPath ?: if (probe.ancPath == GaiaCommands.ANC_PATH_UNKNOWN)
             GaiaCommands.ANC_PATH_AUDIO_CURATION else probe.ancPath
         val setMap = ancMapProvider()
         val getMap = ancGetMapProvider()

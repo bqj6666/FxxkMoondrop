@@ -113,6 +113,26 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     fun isLdacOn(): Boolean = isCodecOn(CodecState.LDAC)
     fun isLdacPending(): Boolean = isCodecPending(CodecState.LDAC)
 
+    // 双设备连接（ONEBRINGTWO = 20）
+    fun isDualDeviceStateKnown(): Boolean = DualDeviceState.isStateKnown()
+    fun isDualDeviceEnabled(): Boolean = DualDeviceState.isEnabled()
+    fun getDualDeviceState(): Int = DualDeviceState.getState()
+    fun isDualDeviceTimeoutKnown(): Boolean = DualDeviceState.isTimeoutKnown()
+    fun getDualDeviceTimeout(): Int = DualDeviceState.getTimeout()
+    fun getDualDevicePeers(): List<GaiaCommands.ConnectedPeer> = DualDeviceState.peers()
+    fun getDualDevicePeer(slot: Int): GaiaCommands.ConnectedPeer? = DualDeviceState.getPeer(slot)
+
+    // 扩展特性：DUAL_MIC_ENC(35) / ANC_V3(33) / TOUCHV4(31)
+    fun isDualMicEncKnown(): Boolean = ExtendedFeaturesState.isDualMicEncKnown()
+    fun isDualMicEncOn(): Boolean = ExtendedFeaturesState.isDualMicEncOn()
+    fun isAnc3AntiWindKnown(): Boolean = ExtendedFeaturesState.isAnc3AntiWindKnown()
+    fun isAnc3AntiWindOn(): Boolean = ExtendedFeaturesState.isAnc3AntiWindOn()
+    fun getAnc3SwitchConf(): ByteArray? = ExtendedFeaturesState.getAnc3SwitchConf()
+    fun isTouch4KnockKnown(): Boolean = ExtendedFeaturesState.isTouch4KnockKnown()
+    fun isTouch4KnockOn(): Boolean = ExtendedFeaturesState.isTouch4KnockOn()
+    fun getTouch4DefaultActions(): IntArray? = ExtendedFeaturesState.getTouch4DefaultActions()
+    fun getTouch4CurrentActions(): IntArray? = ExtendedFeaturesState.getTouch4CurrentActions()
+
     override fun onSpatialResult(state: Int) {
         spatialState = state
         if (state == 1) {
@@ -156,6 +176,42 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     override fun onLdacResult(state: Int) = onCodecResult(CodecState.LDAC, state)
 
     override fun onLdacPending(pending: Boolean) = onCodecPending(CodecState.LDAC, pending)
+
+    override fun onDualDeviceStateResult(state: Int) {
+        if (DualDeviceState.onState(state)) notifyStateChanged()
+    }
+
+    override fun onDualDeviceTimeoutResult(timeout: Int) {
+        if (DualDeviceState.onTimeout(timeout)) notifyStateChanged()
+    }
+
+    override fun onDualDevicePeerResult(slot: Int, peer: GaiaCommands.ConnectedPeer?) {
+        if (DualDeviceState.onPeer(slot, peer)) notifyStateChanged()
+    }
+
+    override fun onDualMicEncResult(state: Int) {
+        if (ExtendedFeaturesState.onDualMicEncState(state)) notifyStateChanged()
+    }
+
+    override fun onAnc3AntiWindResult(state: Int) {
+        if (ExtendedFeaturesState.onAnc3AntiWindState(state)) notifyStateChanged()
+    }
+
+    override fun onAnc3SwitchConfResult(conf5: ByteArray) {
+        if (ExtendedFeaturesState.onAnc3SwitchConf(conf5)) notifyStateChanged()
+    }
+
+    override fun onTouch4KnockResult(state: Int) {
+        if (ExtendedFeaturesState.onTouch4KnockState(state)) notifyStateChanged()
+    }
+
+    override fun onTouch4DefaultActionsResult(actions10: IntArray) {
+        if (ExtendedFeaturesState.onTouch4DefaultActions(actions10)) notifyStateChanged()
+    }
+
+    override fun onTouch4CurrentActionsResult(actions10: IntArray) {
+        if (ExtendedFeaturesState.onTouch4CurrentActions(actions10)) notifyStateChanged()
+    }
 
     override fun onDeviceControlError(message: String) {
         Log.w(TAG, "DC error: " + message)
@@ -275,6 +331,70 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
         setCodecEnabled(CodecState.LDAC, enabled, generation)
 
     @JvmStatic
+    fun fetchDualDeviceAll() {
+        GaiaBleClient.getInstance().fetchDualDeviceAll()
+    }
+
+    @JvmStatic
+    fun setDualDeviceEnabled(enabled: Boolean) {
+        Log.d(TAG, "setDualDeviceEnabled=" + enabled)
+        GaiaBleClient.getInstance().setDualDeviceState(enabled)
+    }
+
+    @JvmStatic
+    fun setDualDeviceTimeout(timeout: Int) {
+        Log.d(TAG, "setDualDeviceTimeout=" + timeout)
+        GaiaBleClient.getInstance().setDualDeviceTimeout(timeout)
+    }
+
+    @JvmStatic
+    fun disconnectDualDevicePeer(btAddr: ByteArray) {
+        Log.d(TAG, "disconnectDualDevicePeer len=" + btAddr.size)
+        GaiaBleClient.getInstance().disconnectDualDevicePeer(btAddr)
+    }
+
+    @JvmStatic
+    fun setDualMicEncEnabled(enabled: Boolean) {
+        Log.d(TAG, "setDualMicEncEnabled=" + enabled)
+        GaiaBleClient.getInstance().setDualMicEnc(enabled)
+    }
+
+    @JvmOverloads
+    @JvmStatic
+    fun findEarbudRing(arg: Int = 1) {
+        Log.d(TAG, "findEarbudRing arg=" + arg)
+        GaiaBleClient.getInstance().findEarbudRing(arg)
+    }
+
+    @JvmStatic
+    fun findEarbudStop() {
+        Log.d(TAG, "findEarbudStop")
+        GaiaBleClient.getInstance().findEarbudStop()
+    }
+
+    @JvmStatic
+    fun setAnc3AntiWindEnabled(enabled: Boolean) {
+        Log.d(TAG, "setAnc3AntiWindEnabled=" + enabled)
+        GaiaBleClient.getInstance().setAnc3AntiWind(enabled)
+    }
+
+    @JvmStatic
+    fun setAnc3SwitchConf(conf5: ByteArray) {
+        GaiaBleClient.getInstance().setAnc3SwitchConf(conf5)
+    }
+
+    @JvmStatic
+    fun setTouch4KnockEnabled(enabled: Boolean) {
+        Log.d(TAG, "setTouch4KnockEnabled=" + enabled)
+        GaiaBleClient.getInstance().setTouch4KnockState(enabled)
+    }
+
+    @JvmStatic
+    fun setTouch4CurrentActions(actions10: IntArray) {
+        GaiaBleClient.getInstance().setTouch4CurrentActions(actions10)
+    }
+
+    @JvmStatic
     fun fetchAll() {
         Log.d("DeviceControlBridge", "fetchAll called")
         try {
@@ -284,6 +404,21 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
             c.fetchLed()
             c.fetchHeadTracking()
             for (codec in CodecState.ALL) c.fetchCodec(codec)
+            if (DeviceFeatures.supports(GaiaCommands.F_ONEBRINGTWO)) {
+                c.fetchDualDeviceAll()
+            }
+            if (DeviceFeatures.supports(GaiaCommands.F_DUAL_MIC_ENC)) {
+                c.fetchDualMicEnc()
+            }
+            if (DeviceFeatures.supports(GaiaCommands.F_ANC_V3)) {
+                c.fetchAnc3AntiWind()
+                c.fetchAnc3SwitchConf()
+            }
+            if (DeviceFeatures.supports(GaiaCommands.F_TOUCHV4)) {
+                c.fetchTouch4KnockState()
+                c.fetchTouch4DefaultActions()
+                c.fetchTouch4CurrentActions()
+            }
         } catch (e: Exception) { Log.w(TAG, "fetchAll error", e) }
     }
 
@@ -293,6 +428,8 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
         codecStates.clear()
         pendingCodec = -1
         CodecState.clear()
+        DualDeviceState.clear()
+        ExtendedFeaturesState.clear()
         notifyStateChanged()
     }
 }

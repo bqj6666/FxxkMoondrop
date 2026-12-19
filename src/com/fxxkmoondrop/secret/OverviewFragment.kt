@@ -86,6 +86,26 @@ class OverviewFragment : Fragment() {
     private var heroPulseAnim: android.animation.ValueAnimator? = null
     private var dcControlCardWrapper: View? = null
     private var dcControlSpacer: View? = null
+    private var dualCardWrapper: View? = null
+    private var dualCardSpacer: View? = null
+    private var dualSwitch: com.google.android.material.materialswitch.MaterialSwitch? = null
+    private var dualStateSub: TextView? = null
+    private var dualPeerBox: LinearLayout? = null
+    private var dualTimeoutSlot: LinearLayout? = null
+    private var dualPeerDialog: Dialog? = null
+    private var lastDualPeersSnapshot: List<GaiaCommands.ConnectedPeer>? = null
+    private var lastDualTimeoutShown: Int = Int.MIN_VALUE
+    private var extraCardWrapper: View? = null
+    private var extraCardSpacer: View? = null
+    private var extraDualMicRow: View? = null
+    private var extraDualMicSwitch: com.google.android.material.materialswitch.MaterialSwitch? = null
+    private var extraAnc3WindRow: View? = null
+    private var extraAnc3WindSwitch: com.google.android.material.materialswitch.MaterialSwitch? = null
+    private var extraTouch4Row: View? = null
+    private var extraTouch4Switch: com.google.android.material.materialswitch.MaterialSwitch? = null
+    private var extraFindRow: View? = null
+    private var extraFindRingBtn: View? = null
+    private var extraFindStopBtn: View? = null
     private var devNameVal: TextView? = null
     private var devMacVal: TextView? = null
     private var devProfileVal: TextView? = null
@@ -641,6 +661,12 @@ class OverviewFragment : Fragment() {
         dcControlSpacer = dcSp
         root.addView(dcSp)
 
+        // 双设备连接（ONEBRINGTWO = 20）：仅在 DeviceFeatures.supports(20) 为 true 时显示
+        buildDualDeviceCard(root, pal0)
+
+        // 扩展 GAIA 特性（35/33/31/34）：仅在对应 Feature 被设备上报支持时显示
+        buildExtraFeaturesCard(root, pal0)
+
         // 3.3.2: 设备被跳过时的主动提示（issue #12 教训）。
         //
         // 此前拉黑是**静默**的：界面看不出异常，用户只看到「连不上」，
@@ -877,6 +903,8 @@ class OverviewFragment : Fragment() {
         card.visibility = dcVis
         dcControlCardWrapper?.visibility = dcVis
         dcControlSpacer?.visibility = dcVis
+        refreshDualDeviceCard(connected, gaiaReady)
+        refreshExtraFeaturesCard(connected, gaiaReady)
 
         val spSwitch = card.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("dc_spatial_switch")
         spSwitch?.let { sw ->
@@ -1355,6 +1383,7 @@ class OverviewFragment : Fragment() {
 
     override fun onStop() {
         dismissCodecDialog()
+        dismissDualPeerDialog()
         super.onStop()
         GaiaBleClient.instance?.releaseCallback(gaiaUiCallback)
         try {
@@ -1373,6 +1402,7 @@ class OverviewFragment : Fragment() {
         heroPulseAnim?.cancel()
         heroPulseAnim = null
         dismissCodecDialog()
+        dismissDualPeerDialog()
         viewHandler.removeCallbacksAndMessages(null)
         autoRefreshHandler.removeCallbacks(autoRefreshRunnable)
         refreshBtn?.removeCallbacks(hideRefreshBar)
@@ -1387,6 +1417,25 @@ class OverviewFragment : Fragment() {
         dcControlCard = null
         dcControlCardWrapper = null
         dcControlSpacer = null
+        dualCardWrapper = null
+        dualCardSpacer = null
+        dualSwitch = null
+        dualStateSub = null
+        dualPeerBox = null
+        dualTimeoutSlot = null
+        lastDualPeersSnapshot = null
+        lastDualTimeoutShown = Int.MIN_VALUE
+        extraCardWrapper = null
+        extraCardSpacer = null
+        extraDualMicRow = null
+        extraDualMicSwitch = null
+        extraAnc3WindRow = null
+        extraAnc3WindSwitch = null
+        extraTouch4Row = null
+        extraTouch4Switch = null
+        extraFindRow = null
+        extraFindRingBtn = null
+        extraFindStopBtn = null
         codecQuerying = false
         super.onDestroyView()
         DeviceControlBridge.setStateListener(null)
@@ -2031,6 +2080,422 @@ class OverviewFragment : Fragment() {
         }
         M3Blur.applyAlertDialogBlur(dialog, ThemeUtil.Palette(ctx))
         dialog.show()
+    }
+
+    private fun buildDualDeviceCard(root: LinearLayout, pal: ThemeUtil.Palette) {
+        val ctx = requireContext()
+        val box = LinearLayout(ctx)
+        box.orientation = LinearLayout.VERTICAL
+        box.tag = "dual_device_card"
+        box.setPadding(dp(16), dp(16), dp(16), dp(12))
+
+        val header = LinearLayout(ctx)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+
+        val titleCol = LinearLayout(ctx)
+        titleCol.orientation = LinearLayout.VERTICAL
+        val title = TextView(ctx)
+        title.text = Lang.t("双设备连接", "雙裝置連線", "Dual device")
+        title.textSize = 14f
+        title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        title.setTextColor(pal.primary)
+        titleCol.addView(title, LinearLayout.LayoutParams(-2, -2))
+
+        val sub = TextView(ctx)
+        sub.text = Lang.t("连接状态待读取", "連線狀態待讀取", "Waiting for device state")
+        sub.textSize = 12f
+        sub.setTextColor(pal.onVariant)
+        sub.setPadding(0, dp(2), 0, 0)
+        dualStateSub = sub
+        titleCol.addView(sub, LinearLayout.LayoutParams(-2, -2))
+        header.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
+
+        val sw = com.google.android.material.materialswitch.MaterialSwitch(ctx)
+        sw.tag = "dual_device_switch"
+        sw.contentDescription = Lang.t("双设备连接", "雙裝置連線", "Dual device")
+        M3Ui.standardSwitch(sw, pal)
+        sw.setOnCheckedChangeListener { _, isChecked ->
+            if (!dcSwitchSyncing) {
+                DeviceControlBridge.setDualDeviceEnabled(isChecked)
+            }
+        }
+        dualSwitch = sw
+        header.addView(sw, LinearLayout.LayoutParams(-2, -2))
+        box.addView(header, lp(false))
+
+        val divider1 = View(ctx)
+        divider1.setBackgroundColor(pal.cardStroke)
+        val d1Lp = LinearLayout.LayoutParams(-1, M3Ui.hairline(ctx))
+        d1Lp.topMargin = dp(12)
+        d1Lp.bottomMargin = dp(8)
+        box.addView(divider1, d1Lp)
+
+        val peersTitle = TextView(ctx)
+        peersTitle.text = Lang.t("已连接设备", "已連線裝置", "Connected devices")
+        peersTitle.textSize = 12f
+        peersTitle.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        peersTitle.setTextColor(pal.onVariant)
+        box.addView(peersTitle, lp(false))
+
+        val peerBox = LinearLayout(ctx)
+        peerBox.orientation = LinearLayout.VERTICAL
+        peerBox.tag = "dual_device_peers"
+        peerBox.setPadding(0, dp(4), 0, dp(4))
+        dualPeerBox = peerBox
+        box.addView(peerBox, lp(false))
+
+        val divider2 = View(ctx)
+        divider2.setBackgroundColor(pal.cardStroke)
+        val d2Lp = LinearLayout.LayoutParams(-1, M3Ui.hairline(ctx))
+        d2Lp.topMargin = dp(4)
+        box.addView(divider2, d2Lp)
+
+        val timeoutSlot = LinearLayout(ctx)
+        timeoutSlot.orientation = LinearLayout.VERTICAL
+        timeoutSlot.tag = "dual_device_timeout_slot"
+        dualTimeoutSlot = timeoutSlot
+        box.addView(timeoutSlot, lp(false))
+
+        val wrap = M3Ui.wrapInCard(ctx, pal, box)
+        wrap.visibility = View.GONE
+        dualCardWrapper = wrap
+        root.addView(wrap, lp(false))
+
+        val sp = spacer(dp(8))
+        sp.visibility = View.GONE
+        dualCardSpacer = sp
+        root.addView(sp)
+    }
+
+    private fun refreshDualDeviceCard(connected: Boolean, gaiaReady: Boolean) {
+        val wrap = dualCardWrapper ?: return
+        val supported = connected && DeviceFeatures.supports(GaiaCommands.F_ONEBRINGTWO)
+        val vis = if (supported) View.VISIBLE else View.GONE
+        wrap.visibility = vis
+        dualCardSpacer?.visibility = vis
+        if (!supported) {
+            dismissDualPeerDialog()
+            lastDualPeersSnapshot = null
+            lastDualTimeoutShown = Int.MIN_VALUE
+            return
+        }
+
+        val stateKnown = DeviceControlBridge.isDualDeviceStateKnown()
+        val enabled = DeviceControlBridge.isDualDeviceEnabled()
+        dualStateSub?.text = when {
+            !stateKnown -> Lang.t("正在读取双设备状态…", "正在讀取雙裝置狀態…", "Reading dual-device state…")
+            enabled -> Lang.t("已开启，可同时连接两台设备", "已開啟，可同時連線兩台裝置", "Enabled for two devices")
+            else -> Lang.t("已关闭", "已關閉", "Disabled")
+        }
+        dualSwitch?.let { sw ->
+            sw.isEnabled = gaiaReady && stateKnown
+            if (sw.isChecked != enabled) {
+                dcSwitchSyncing = true
+                try { sw.isChecked = enabled } finally { dcSwitchSyncing = false }
+            }
+        }
+
+        val peers = DeviceControlBridge.getDualDevicePeers()
+        if (lastDualPeersSnapshot != peers) {
+            lastDualPeersSnapshot = peers.toList()
+            rebuildDualPeers(peers, gaiaReady)
+        } else {
+            dualPeerBox?.let { box ->
+                for (i in 0 until box.childCount) {
+                    box.getChildAt(i).findViewWithTag<View>("dual_peer_disconnect")?.let { btn ->
+                        btn.isEnabled = gaiaReady
+                        btn.alpha = if (gaiaReady) 1f else 0.45f
+                    }
+                }
+            }
+        }
+
+        val timeout = DeviceControlBridge.getDualDeviceTimeout()
+        if (lastDualTimeoutShown != timeout) {
+            lastDualTimeoutShown = timeout
+            rebuildDualTimeoutRow(timeout, gaiaReady)
+        } else {
+            dualTimeoutSlot?.getChildAt(0)?.let { row ->
+                row.isEnabled = gaiaReady
+                row.alpha = if (gaiaReady) 1f else 0.45f
+            }
+        }
+    }
+
+    private fun rebuildDualPeers(peers: List<GaiaCommands.ConnectedPeer>, gaiaReady: Boolean) {
+        val box = dualPeerBox ?: return
+        val ctx = context ?: return
+        val pal = ThemeUtil.Palette(ctx)
+        box.removeAllViews()
+        if (peers.isEmpty()) {
+            val empty = TextView(ctx)
+            empty.text = Lang.t("暂无已连接设备", "暫無已連線裝置", "No connected devices")
+            empty.textSize = 13f
+            empty.setTextColor(pal.onVariant)
+            empty.setPadding(0, dp(6), 0, dp(6))
+            box.addView(empty, lp(false))
+            return
+        }
+        for (peer in peers) {
+            val row = LinearLayout(ctx)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.minimumHeight = dp(52)
+            row.setPadding(0, dp(4), 0, dp(4))
+
+            val (chipBg, chipFg) = M3Ui.iconChipColors(pal, R.drawable.ic_devices)
+            val iconChip = FrameLayout(ctx)
+            iconChip.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(chipBg)
+            }
+            val ic = ImageView(ctx)
+            ic.setImageResource(R.drawable.ic_devices)
+            ic.imageTintList = ColorStateList.valueOf(chipFg)
+            iconChip.addView(ic, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            val ilp = LinearLayout.LayoutParams(dp(36), dp(36))
+            ilp.marginEnd = dp(12)
+            row.addView(iconChip, ilp)
+
+            val mac = peer.macString()
+            val displayName = peer.name.ifBlank { mac }
+            val textCol = LinearLayout(ctx)
+            textCol.orientation = LinearLayout.VERTICAL
+            val nameTv = TextView(ctx)
+            nameTv.text = displayName
+            nameTv.textSize = 14f
+            nameTv.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            nameTv.setTextColor(pal.onSurface)
+            nameTv.isSingleLine = true
+            textCol.addView(nameTv, LinearLayout.LayoutParams(-1, -2))
+
+            val macTv = TextView(ctx)
+            macTv.text = mac
+            macTv.textSize = 12f
+            macTv.setTextColor(pal.onVariant)
+            macTv.isSingleLine = true
+            textCol.addView(macTv, LinearLayout.LayoutParams(-1, -2))
+            row.addView(textCol, LinearLayout.LayoutParams(0, -2, 1f))
+
+            val disconnectBtn = M3Ui.textButton(
+                ctx,
+                pal,
+                Lang.t("断开", "中斷", "Disconnect")
+            ) {
+                confirmDisconnectPeer(peer)
+            }
+            disconnectBtn.tag = "dual_peer_disconnect"
+            disconnectBtn.isEnabled = gaiaReady
+            disconnectBtn.alpha = if (gaiaReady) 1f else 0.45f
+            row.addView(disconnectBtn, LinearLayout.LayoutParams(-2, -2))
+            box.addView(row, lp(false))
+        }
+    }
+
+    private fun rebuildDualTimeoutRow(timeout: Int, gaiaReady: Boolean) {
+        val slot = dualTimeoutSlot ?: return
+        val act = activity ?: return
+        val pal = ThemeUtil.Palette(act)
+        slot.removeAllViews()
+        val items = arrayOf(
+            Lang.t("档位 0", "檔位 0", "Level 0"),
+            Lang.t("档位 1", "檔位 1", "Level 1"),
+            Lang.t("档位 2", "檔位 2", "Level 2"),
+            Lang.t("档位 3", "檔位 3", "Level 3"),
+            Lang.t("档位 4", "檔位 4", "Level 4")
+        )
+        val selected = if (timeout in items.indices) timeout else -1
+        val row = M3Ui.dropdownRow(
+            act,
+            pal,
+            Lang.t("断连超时", "斷線逾時", "Disconnect timeout"),
+            Lang.t("原始档位（时长待真机确认）", "原始檔位（時長待實機確認）", "Raw level (duration TBD)"),
+            items,
+            selected
+        ) { pick ->
+            DeviceControlBridge.setDualDeviceTimeout(pick)
+        }
+        if (selected < 0) {
+            M3Ui.setDropdownValue(row, if (timeout >= 0) timeout.toString() else DASH)
+        }
+        row.setPadding(0, dp(4), 0, 0)
+        row.isEnabled = gaiaReady
+        row.alpha = if (gaiaReady) 1f else 0.45f
+        slot.addView(row, lp(false))
+    }
+
+    private fun dismissDualPeerDialog() {
+        val dialog = dualPeerDialog
+        dualPeerDialog = null
+        dialog?.dismiss()
+    }
+
+    private fun confirmDisconnectPeer(peer: GaiaCommands.ConnectedPeer) {
+        val ctx = context ?: return
+        val gaia = GaiaBleClient.getInstance()
+        if (!isResumed || view == null || dualPeerDialog != null || !gaia.isGaiaReady()) return
+        val label = peer.name.ifBlank { peer.macString() }
+        val dialog = MaterialAlertDialogBuilder(ctx)
+            .setTitle(Lang.t("断开设备", "中斷裝置連線", "Disconnect device"))
+            .setMessage(Lang.t(
+                "确认断开 $label（${peer.macString()}）？",
+                "確定中斷 $label（${peer.macString()}）？",
+                "Disconnect $label (${peer.macString()})?"
+            ))
+            .setPositiveButton(Lang.t("确认", "確認", "Confirm")) { _, _ ->
+                if (isResumed && view != null) {
+                    DeviceControlBridge.disconnectDualDevicePeer(peer.addressCopy())
+                }
+            }
+            .setNegativeButton(Lang.t("取消", "取消", "Cancel"), null)
+            .create()
+        dualPeerDialog = dialog
+        dialog.setOnDismissListener {
+            if (dualPeerDialog === dialog) dualPeerDialog = null
+        }
+        M3Blur.applyAlertDialogBlur(dialog, ThemeUtil.Palette(ctx))
+        dialog.show()
+    }
+
+    private fun buildExtraFeaturesCard(root: LinearLayout, pal: ThemeUtil.Palette) {
+        val ctx = requireContext()
+        val box = LinearLayout(ctx)
+        box.orientation = LinearLayout.VERTICAL
+        box.tag = "extra_features_card"
+        box.setPadding(dp(16), dp(8), dp(16), dp(8))
+
+        fun addSwitchRow(
+            tag: String,
+            label: String,
+            onToggle: (Boolean) -> Unit
+        ): Pair<LinearLayout, com.google.android.material.materialswitch.MaterialSwitch> {
+            val row = LinearLayout(ctx)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.minimumHeight = dp(52)
+            row.tag = tag
+            val tv = TextView(ctx)
+            tv.text = label
+            tv.textSize = 14f
+            tv.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            tv.setTextColor(pal.onSurface)
+            row.addView(tv, LinearLayout.LayoutParams(0, -2, 1f))
+            val sw = com.google.android.material.materialswitch.MaterialSwitch(ctx)
+            sw.contentDescription = label
+            M3Ui.standardSwitch(sw, pal)
+            sw.setOnCheckedChangeListener { _, isChecked ->
+                if (!dcSwitchSyncing) onToggle(isChecked)
+            }
+            row.addView(sw, LinearLayout.LayoutParams(-2, -2))
+            row.visibility = View.GONE
+            box.addView(row, lp(false))
+            return row to sw
+        }
+
+        val (dmRow, dmSw) = addSwitchRow(
+            "extra_dual_mic_row",
+            Lang.t("双麦降噪", "雙麥降噪", "Dual-mic ENC")
+        ) { on -> DeviceControlBridge.setDualMicEncEnabled(on) }
+        extraDualMicRow = dmRow
+        extraDualMicSwitch = dmSw
+
+        val (awRow, awSw) = addSwitchRow(
+            "extra_anc3_wind_row",
+            Lang.t("ANC V3 抗风噪", "ANC V3 抗風噪", "ANC V3 anti-wind")
+        ) { on -> DeviceControlBridge.setAnc3AntiWindEnabled(on) }
+        extraAnc3WindRow = awRow
+        extraAnc3WindSwitch = awSw
+
+        val (t4Row, t4Sw) = addSwitchRow(
+            "extra_touch4_knock_row",
+            Lang.t("敲击控制", "敲擊控制", "Knock control")
+        ) { on -> DeviceControlBridge.setTouch4KnockEnabled(on) }
+        extraTouch4Row = t4Row
+        extraTouch4Switch = t4Sw
+
+        val findRow = LinearLayout(ctx)
+        findRow.orientation = LinearLayout.HORIZONTAL
+        findRow.gravity = Gravity.CENTER_VERTICAL
+        findRow.minimumHeight = dp(52)
+        findRow.tag = "extra_find_earbud_row"
+        val findTv = TextView(ctx)
+        findTv.text = Lang.t("查找耳机", "尋找耳機", "Find earbud")
+        findTv.textSize = 14f
+        findTv.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        findTv.setTextColor(pal.onSurface)
+        findRow.addView(findTv, LinearLayout.LayoutParams(0, -2, 1f))
+        val ringBtn = M3Ui.textButton(ctx, pal, Lang.t("响铃", "響鈴", "Ring")) {
+            DeviceControlBridge.findEarbudRing(1)
+        }
+        val stopBtn = M3Ui.textButton(ctx, pal, Lang.t("停止", "停止", "Stop")) {
+            DeviceControlBridge.findEarbudStop()
+        }
+        extraFindRingBtn = ringBtn
+        extraFindStopBtn = stopBtn
+        findRow.addView(ringBtn, LinearLayout.LayoutParams(-2, -2))
+        findRow.addView(stopBtn, LinearLayout.LayoutParams(-2, -2))
+        findRow.visibility = View.GONE
+        extraFindRow = findRow
+        box.addView(findRow, lp(false))
+
+        val wrap = M3Ui.wrapInCard(ctx, pal, box)
+        wrap.visibility = View.GONE
+        extraCardWrapper = wrap
+        root.addView(wrap, lp(false))
+
+        val sp = spacer(dp(8))
+        sp.visibility = View.GONE
+        extraCardSpacer = sp
+        root.addView(sp)
+    }
+
+    private fun refreshExtraFeaturesCard(connected: Boolean, gaiaReady: Boolean) {
+        val wrap = extraCardWrapper ?: return
+        val showDualMic = connected && DeviceFeatures.supports(GaiaCommands.F_DUAL_MIC_ENC)
+        val showAnc3Wind = connected && DeviceFeatures.supports(GaiaCommands.F_ANC_V3)
+        val showTouch4 = connected && DeviceFeatures.supports(GaiaCommands.F_TOUCHV4)
+        val showFind = connected && DeviceFeatures.supports(GaiaCommands.F_FIND_EARBUD)
+        val anyVisible = showDualMic || showAnc3Wind || showTouch4 || showFind
+        val vis = if (anyVisible) View.VISIBLE else View.GONE
+        wrap.visibility = vis
+        extraCardSpacer?.visibility = vis
+        if (!anyVisible) return
+
+        fun syncSwitch(
+            row: View?,
+            sw: com.google.android.material.materialswitch.MaterialSwitch?,
+            visible: Boolean,
+            known: Boolean,
+            on: Boolean
+        ) {
+            row?.visibility = if (visible) View.VISIBLE else View.GONE
+            sw?.let { s ->
+                s.isEnabled = gaiaReady && known
+                if (s.isChecked != on) {
+                    dcSwitchSyncing = true
+                    try { s.isChecked = on } finally { dcSwitchSyncing = false }
+                }
+            }
+        }
+
+        syncSwitch(
+            extraDualMicRow, extraDualMicSwitch, showDualMic,
+            DeviceControlBridge.isDualMicEncKnown(), DeviceControlBridge.isDualMicEncOn()
+        )
+        syncSwitch(
+            extraAnc3WindRow, extraAnc3WindSwitch, showAnc3Wind,
+            DeviceControlBridge.isAnc3AntiWindKnown(), DeviceControlBridge.isAnc3AntiWindOn()
+        )
+        syncSwitch(
+            extraTouch4Row, extraTouch4Switch, showTouch4,
+            DeviceControlBridge.isTouch4KnockKnown(), DeviceControlBridge.isTouch4KnockOn()
+        )
+        extraFindRow?.visibility = if (showFind) View.VISIBLE else View.GONE
+        extraFindRingBtn?.isEnabled = gaiaReady
+        extraFindRingBtn?.alpha = if (gaiaReady) 1f else 0.45f
+        extraFindStopBtn?.isEnabled = gaiaReady
+        extraFindStopBtn?.alpha = if (gaiaReady) 1f else 0.45f
     }
 
     /** 3.3.0: M3 官方 MaterialAlertDialogBuilder（标题/正文/按钮交给官方组件）。 */
