@@ -88,6 +88,7 @@ abstract class ThemeAware : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        Lang.refresh(this)
         AppBackground.prepareActivityTheme(this)
         super.onCreate(savedInstanceState)
         appliedThemeSig = ThemeUtil.themeSignature(this)
@@ -102,6 +103,7 @@ abstract class ThemeAware : Activity() {
 
     override fun onResume() {
         super.onResume()
+        Lang.refresh(this)
         val now = ThemeUtil.themeSignature(this)
         if (appliedThemeSig != null && now != appliedThemeSig) {
             appliedThemeSig = now
@@ -129,6 +131,7 @@ abstract class ThemeAwareFragmentActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        Lang.refresh(this)
         AppBackground.prepareActivityTheme(this)
         super.onCreate(savedInstanceState)
         appliedThemeSig = ThemeUtil.themeSignature(this)
@@ -142,6 +145,7 @@ abstract class ThemeAwareFragmentActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        Lang.refresh(this)
         val now = ThemeUtil.themeSignature(this)
         if (appliedThemeSig != null && now != appliedThemeSig) {
             appliedThemeSig = now

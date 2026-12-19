@@ -21,7 +21,7 @@ import android.os.ParcelFileDescriptor
  * （createPackageContext 可读 assets 但读不了 data 目录，静默失败导致 show_wind 恒为 true）。
  * 改用 exported ContentProvider：GMS 进程通过 content:// 查询模块配置，由系统拉起模块进程读取。
  *
- * alpha2.38.10: 新增 "lang" 分支（显示语言：0=auto 1=zh 2=en），供弹窗跨进程读取。
+ * alpha2.38.10: 新增 "lang" 分支（显示语言：0=auto 1=zh-CN 2=en 3=zh-TW），供弹窗跨进程读取。
  *
  * 3.0.5: 新增 moondrop_icon —— 用 openFile() 把应用内 filesDir/moondrop_icon.png
  * 提供给 GMS 进程的 Hook 读取，于是「弹窗自定义图标」**不再需要 Root**
@@ -30,7 +30,7 @@ import android.os.ParcelFileDescriptor
  *
  * 用法:
  *   content://com.fxxkmoondrop.secret.prefs/show_wind        -> _value=1/0
- *   content://com.fxxkmoondrop.secret.prefs/lang             -> _value=0/1/2
+ *   content://com.fxxkmoondrop.secret.prefs/lang             -> _value=0/1/2/3
  *   content://com.fxxkmoondrop.secret.prefs/icon_ver         -> _value=<int>
  *   content://com.fxxkmoondrop.secret.prefs/moondrop_icon    -> openFile() 读 PNG 字节
  */

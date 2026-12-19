@@ -67,7 +67,7 @@ class ThemeUtil {
         /** 用于 Activity onResume 检测任意主题项变更（模式/动态色/AMOLED/种子/规范/风格/对比度/模糊/背景）。 */
         @JvmStatic
         fun themeSignature(c: Context): String =
-                "${themeMode(c)}|${dynColor(c)}|${amoled(c)}|${seed(c)}|${ColorSpec.current(c).key}|${M3SchemeVariant.current(c).key}|${contrastLevel(c)}|${M3Blur.isEnabled(c)}|${M3Blur.transparencyPercent(c)}|${M3Blur.blurRadiusDp(c)}|${AppBackground.mode(c)}|${AppBackground.revision(c)}|${AppBackground.bgBlurRadiusDp(c)}|${AppBackground.bgTransparencyPercent(c)}|${AppBackground.usesLiveWallpaperWindow(c)}"
+                "${themeMode(c)}|${dynColor(c)}|${amoled(c)}|${seed(c)}|${ColorSpec.current(c).key}|${M3SchemeVariant.current(c).key}|${contrastLevel(c)}|${M3Blur.isEnabled(c)}|${M3Blur.transparencyPercent(c)}|${M3Blur.blurRadiusDp(c)}|${AppBackground.mode(c)}|${AppBackground.revision(c)}|${AppBackground.bgBlurRadiusDp(c)}|${AppBackground.bgTransparencyPercent(c)}|${AppBackground.usesLiveWallpaperWindow(c)}|${Lang.mode(c)}"
 
         /** 种子颜色索引（动态色关闭时生效），默认 0=官方 LSPosed 粉 #f48fb1 */
         @JvmStatic

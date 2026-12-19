@@ -137,10 +137,14 @@ class SettingsFragment : Fragment() {
                 })
 
         // 语言：区域设置与主题同类 → 与 主题 / 动态取色 / AMOLED 放进**同一张卡**（同一分组）。
-        val langRow = M3Ui.dropdownRow(requireActivity(), pal, "语言 / Language",
+        val langRow = M3Ui.dropdownRow(requireActivity(), pal,
+                Lang.t("语言 / Language", "Language"),
                 null,
-                arrayOf("跟随系统", "中文", "English"), Lang.mode(requireContext())) { mi ->
-            getSP().edit().putInt("lang", mi).commit()
+                arrayOf(Lang.t("跟随系统", "System"), "简体中文", "繁體中文", "English"),
+                Lang.dropdownIndexForMode(Lang.mode(requireContext()))) { mi ->
+            val newMode = Lang.modeForDropdownIndex(mi)
+            getSP().edit().putInt("lang", newMode).commit()
+            Lang.refresh(requireContext())
             scheduleRebuild(0L)
         }
         appear.addView(

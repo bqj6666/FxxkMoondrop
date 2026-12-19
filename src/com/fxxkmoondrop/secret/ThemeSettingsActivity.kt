@@ -373,7 +373,7 @@ class ThemeSettingsActivity : BaseActivity() {
         val cur = ThemeUtil.seed(this)
         ThemeUtil.SEEDS.forEachIndexed { i, color ->
             val hit = android.widget.FrameLayout(this)
-            hit.contentDescription = ThemeUtil.SEED_NAMES[i]
+            hit.contentDescription = Lang.zhText(this, ThemeUtil.SEED_NAMES[i])
             val mask = GradientDrawable()
             mask.shape = GradientDrawable.OVAL
             mask.setColor(0xFFFFFFFF.toInt())

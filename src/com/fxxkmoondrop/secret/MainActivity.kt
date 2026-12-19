@@ -81,6 +81,7 @@ class MainActivity : BaseFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Lang.refresh(this)
         AppLog.init(this) // alpha2.16: 运行日志（无 Root 可收集）
         installVisibilityTracking(application) // alpha2.41.9: 后台隐藏判定需要全局可见界面计数
         requestWindowFeature(Window.FEATURE_NO_TITLE)

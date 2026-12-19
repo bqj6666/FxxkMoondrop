@@ -33,13 +33,13 @@ class LogCollector {
         /** 隐私声明（设置页弹窗复用） */
         /** 隐私声明（设置页弹窗复用）；按当前语言返回。 */
         @JvmStatic
-        fun privacyNotice(ctx: Context): String =
-                if (Lang.isZh(ctx))
-                    "日志包包含设备型号、系统版本、应用设置、蓝牙信息及运行日志。\n\n" +
-                    "含设备隐私信息，请勿公开发布。"
-                else
-                    "Includes device model, OS version, app settings, Bluetooth info, and runtime logs.\n\n" +
-                    "Contains device info — do not share publicly."
+        fun privacyNotice(ctx: Context): String = Lang.t(
+            ctx,
+            "日志包包含设备型号、系统版本、应用设置、蓝牙信息及运行日志。\n\n" +
+                "含设备隐私信息，请勿公开发布。",
+            "Includes device model, OS version, app settings, Bluetooth info, and runtime logs.\n\n" +
+                "Contains device info — do not share publicly."
+        )
 
         private const val ZIP_PREFIX = "FxxkMoondrop_logs_"
 
@@ -51,11 +51,20 @@ class LogCollector {
             val baseName = ZIP_PREFIX + stamp
             try {
                 // 1) 组装 5 条分类日志
-                val names =
-                        if (Lang.isZh(ctx)) arrayOf("01_系统信息.txt", "02_应用与设置.txt", "03_蓝牙信息.txt",
-                        "04_运行环境.txt", "05_logcat.txt", "06_运行日志.txt")
-                        else arrayOf("01_system.txt", "02_app_settings.txt", "03_bluetooth.txt",
-                        "04_env.txt", "05_logcat.txt", "06_runtime_log.txt")
+                val names = when (Lang.resolveKind(ctx)) {
+                    Lang.Kind.ZH_CN -> arrayOf(
+                        "01_系统信息.txt", "02_应用与设置.txt", "03_蓝牙信息.txt",
+                        "04_运行环境.txt", "05_logcat.txt", "06_运行日志.txt"
+                    )
+                    Lang.Kind.ZH_TW -> arrayOf(
+                        "01_系統資訊.txt", "02_應用程式與設定.txt", "03_藍牙資訊.txt",
+                        "04_執行環境.txt", "05_logcat.txt", "06_執行日誌.txt"
+                    )
+                    Lang.Kind.EN -> arrayOf(
+                        "01_system.txt", "02_app_settings.txt", "03_bluetooth.txt",
+                        "04_env.txt", "05_logcat.txt", "06_runtime_log.txt"
+                    )
+                }
                 val contents = arrayOf(
                         buildSystemInfo(ctx, stamp),
                         buildAppInfo(ctx),

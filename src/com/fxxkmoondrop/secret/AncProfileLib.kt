@@ -23,38 +23,58 @@ object AncProfileLib {
     val DEFAULT_MAP: IntArray = intArrayOf(1, 2, 3, 4)
 
     val ANC_MODE_NAMES: Array<String> = arrayOf("关闭", "降噪", "透传", "抗风")
+    val ANC_MODE_NAMES_TW: Array<String> = arrayOf("關閉", "降噪", "透傳", "抗風")
     val ANC_MODE_NAMES_FULL: Array<String> = arrayOf("关闭", "降噪", "透传", "抗风", "自适应", "直播")
+    val ANC_MODE_NAMES_FULL_TW: Array<String> = arrayOf("關閉", "降噪", "透傳", "抗風", "自適應", "直播")
 
-    /** 按当前语言返回 4 档模式名（显示层用）。zh 保留原中文，en 用英文。 */
-    fun modeNames(ctx: android.content.Context): Array<String> =
-        if (Lang.isZh(ctx)) ANC_MODE_NAMES else arrayOf("Off", "ANC", "Transparency", "Wind")
+    /** 按当前语言返回 4 档模式名（显示层用）。 */
+    fun modeNames(ctx: android.content.Context): Array<String> = when (Lang.resolveKind(ctx)) {
+        Lang.Kind.ZH_CN -> ANC_MODE_NAMES
+        Lang.Kind.ZH_TW -> ANC_MODE_NAMES_TW
+        Lang.Kind.EN -> arrayOf("Off", "ANC", "Transparency", "Wind")
+    }
 
     /** 按当前语言返回 6 档完整模式名（显示层用）。 */
-    fun modeNamesFull(ctx: android.content.Context): Array<String> =
-        if (Lang.isZh(ctx)) ANC_MODE_NAMES_FULL else arrayOf("Off", "ANC", "Transparency", "Wind", "Adaptive", "Live")
+    fun modeNamesFull(ctx: android.content.Context): Array<String> = when (Lang.resolveKind(ctx)) {
+        Lang.Kind.ZH_CN -> ANC_MODE_NAMES_FULL
+        Lang.Kind.ZH_TW -> ANC_MODE_NAMES_FULL_TW
+        Lang.Kind.EN -> arrayOf("Off", "ANC", "Transparency", "Wind", "Adaptive", "Live")
+    }
 
     /**
      * 档案里的默认标签是中文（低 / 中 / 高、关闭追踪 / 30° / 全方位）。
-     * 英文界面下需要就地翻译：只翻「与默认值完全相同」的字符串，
+     * 英文或繁体界面下需要就地翻译：只翻「与默认值完全相同」的字符串，
      * 用户自定义过的标签原样保留。
      */
     private val EN_LABELS = mapOf(
             "低" to "Low", "中" to "Mid", "高" to "High",
             "关闭追踪" to "Off", "全方位" to "Surround", "30°" to "30°")
 
+    private val TW_LABELS = mapOf(
+            "关闭追踪" to "關閉追蹤")
+
     @JvmStatic
     fun localizeLabel(ctx: android.content.Context?, label: String): String {
         if (ctx == null) return label          // 无上下文时不做翻译，保持原样
-        return if (Lang.isZh(ctx)) label else EN_LABELS[label] ?: label
+        return when (Lang.resolveKind(ctx)) {
+            Lang.Kind.ZH_CN -> label
+            Lang.Kind.ZH_TW -> TW_LABELS[label] ?: label
+            Lang.Kind.EN -> EN_LABELS[label] ?: label
+        }
     }
 
     /** 按当前语言返回档位增益标签（低/中/高）。 */
-    fun gainLabels(ctx: android.content.Context): List<String> =
-        if (Lang.isZh(ctx)) listOf("低", "中", "高") else listOf("Low", "Mid", "High")
+    fun gainLabels(ctx: android.content.Context): List<String> = when (Lang.resolveKind(ctx)) {
+        Lang.Kind.ZH_CN, Lang.Kind.ZH_TW -> listOf("低", "中", "高")
+        Lang.Kind.EN -> listOf("Low", "Mid", "High")
+    }
 
     /** 按当前语言返回空间音频追踪标签（关闭追踪/30°/全方位）。 */
-    fun trackingLabels(ctx: android.content.Context): Array<String> =
-        if (Lang.isZh(ctx)) arrayOf("关闭追踪", "30°", "全方位") else arrayOf("Off", "30°", "Surround")
+    fun trackingLabels(ctx: android.content.Context): Array<String> = when (Lang.resolveKind(ctx)) {
+        Lang.Kind.ZH_CN -> arrayOf("关闭追踪", "30°", "全方位")
+        Lang.Kind.ZH_TW -> arrayOf("關閉追蹤", "30°", "全方位")
+        Lang.Kind.EN -> arrayOf("Off", "30°", "Surround")
+    }
 
     private class Profile(val nameKey: String, val map: IntArray, val getMap: IntArray? = null)
 
