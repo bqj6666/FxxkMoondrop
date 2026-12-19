@@ -2170,7 +2170,14 @@ class OverviewFragment : Fragment() {
 
     private fun refreshDualDeviceCard(connected: Boolean, gaiaReady: Boolean) {
         val wrap = dualCardWrapper ?: return
-        val supported = connected && DeviceFeatures.supports(GaiaCommands.F_ONEBRINGTWO)
+        val gaia = GaiaBleClient.getInstance()
+        val supported = connected && (
+            DeviceFeatures.supports(GaiaCommands.F_ONEBRINGTWO) ||
+                gaia.hasFeature(GaiaCommands.F_ONEBRINGTWO) ||
+                DeviceControlBridge.isDualDeviceStateKnown() ||
+                DeviceControlBridge.isDualDeviceTimeoutKnown() ||
+                DeviceControlBridge.getDualDevicePeers().isNotEmpty()
+        )
         val vis = if (supported) View.VISIBLE else View.GONE
         wrap.visibility = vis
         dualCardSpacer?.visibility = vis
@@ -2259,7 +2266,7 @@ class OverviewFragment : Fragment() {
             row.addView(iconChip, ilp)
 
             val mac = peer.macString()
-            val displayName = peer.name.ifBlank { mac }
+            val displayName = peer.name.ifBlank { Lang.t("未知设备", "未知裝置", "Unknown device") }
             val textCol = LinearLayout(ctx)
             textCol.orientation = LinearLayout.VERTICAL
             val nameTv = TextView(ctx)
@@ -2452,10 +2459,26 @@ class OverviewFragment : Fragment() {
 
     private fun refreshExtraFeaturesCard(connected: Boolean, gaiaReady: Boolean) {
         val wrap = extraCardWrapper ?: return
-        val showDualMic = connected && DeviceFeatures.supports(GaiaCommands.F_DUAL_MIC_ENC)
-        val showAnc3Wind = connected && DeviceFeatures.supports(GaiaCommands.F_ANC_V3)
-        val showTouch4 = connected && DeviceFeatures.supports(GaiaCommands.F_TOUCHV4)
-        val showFind = connected && DeviceFeatures.supports(GaiaCommands.F_FIND_EARBUD)
+        val gaia = GaiaBleClient.getInstance()
+        val showDualMic = connected && (
+            DeviceFeatures.supports(GaiaCommands.F_DUAL_MIC_ENC) ||
+                gaia.hasFeature(GaiaCommands.F_DUAL_MIC_ENC) ||
+                DeviceControlBridge.isDualMicEncKnown()
+        )
+        val showAnc3Wind = connected && (
+            DeviceFeatures.supports(GaiaCommands.F_ANC_V3) ||
+                gaia.hasFeature(GaiaCommands.F_ANC_V3) ||
+                DeviceControlBridge.isAnc3AntiWindKnown()
+        )
+        val showTouch4 = connected && (
+            DeviceFeatures.supports(GaiaCommands.F_TOUCHV4) ||
+                gaia.hasFeature(GaiaCommands.F_TOUCHV4) ||
+                DeviceControlBridge.isTouch4KnockKnown()
+        )
+        val showFind = connected && (
+            DeviceFeatures.supports(GaiaCommands.F_FIND_EARBUD) ||
+                gaia.hasFeature(GaiaCommands.F_FIND_EARBUD)
+        )
         val anyVisible = showDualMic || showAnc3Wind || showTouch4 || showFind
         val vis = if (anyVisible) View.VISIBLE else View.GONE
         wrap.visibility = vis

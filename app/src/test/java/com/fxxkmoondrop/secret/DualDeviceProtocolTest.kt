@@ -208,6 +208,16 @@ class DualDeviceProtocolTest {
         rx(GaiaConstants.CMD_OBT_GET_CURRENT_DEVICE_NEXT, ByteArray(7), GaiaCommands.TYPE_NOTIFICATION)
         assertEquals(listOf("Pixel 9"), DualDeviceState.peers().map { it.name })
 
+        // Real-device regression: firmware echoing same MAC with blank name in slot 1 collapses to 1 entry
+        val dupAddr = byteArrayOf(0x0C, 0xBD.toByte(), 0x75, 0x76, 0x35, 0x10)
+        rx(GaiaConstants.CMD_OBT_GET_CURRENT_DEVICE, byteArrayOf(0x01) + dupAddr + "OnePlus 13T".toByteArray(Charsets.UTF_8))
+        rx(GaiaConstants.CMD_OBT_GET_CURRENT_DEVICE_NEXT, byteArrayOf(0x01) + dupAddr)
+        assertEquals(listOf("OnePlus 13T"), DualDeviceState.peers().map { it.name })
+        // Reversed order (blank name in slot 0, named in slot 1) also keeps the non-blank name
+        rx(GaiaConstants.CMD_OBT_GET_CURRENT_DEVICE, byteArrayOf(0x01) + dupAddr)
+        rx(GaiaConstants.CMD_OBT_GET_CURRENT_DEVICE_NEXT, byteArrayOf(0x01) + dupAddr + "OnePlus 13T".toByteArray(Charsets.UTF_8))
+        assertEquals(listOf("OnePlus 13T"), DualDeviceState.peers().map { it.name })
+
         // SET ACKs trigger readback callbacks
         rx(GaiaConstants.CMD_OBT_SET_STATE, byteArrayOf(), GaiaCommands.TYPE_RESPONSE)
         rx(GaiaConstants.CMD_OBT_SET_TIMEOUT, byteArrayOf(), GaiaCommands.TYPE_RESPONSE)
@@ -224,13 +234,27 @@ class DualDeviceProtocolTest {
 
     @Test
     fun clientGatingPollingDisconnectAndResetFlow() {
-        // Unsupported device: fetchDualDeviceAll sends nothing
-        DeviceFeatures.onSupported(intArrayOf(GaiaCommands.F_BASIC, GaiaCommands.F_BATTERY))
+        val probe = field("probe").get(client) as CapabilityProbe
+        // 1. Authoritative feature list excluding 20: fetchDualDeviceAll sends nothing
+        probe.handleFeatureResponse(byteArrayOf(0x00, 0x00, 0x01, 0x0D, 0x01))
+        assertTrue(probe.hasAuthoritativeFeatureList())
         client.fetchDualDeviceAll()
         assertTrue(sentPackets().isEmpty())
 
-        // Supported device: registers notifications once and fetches state/timeout/peers
-        DeviceFeatures.onSupported(intArrayOf(GaiaCommands.F_BASIC, GaiaCommands.F_ONEBRINGTWO))
+        // 2. Absent feature list (e.g. ST2 / GA2): sends read-only GETs without REGISTER_NOTIFICATION
+        probe.reset()
+        DeviceFeatures.clear()
+        client.fetchDualDeviceAll()
+        val probed = sentPackets()
+        assertEquals(4, probed.size)
+        assertArrayEquals(GaiaCommands.onebringtwoGetState(), probed[0])
+        assertArrayEquals(GaiaCommands.onebringtwoGetTimeout(), probed[1])
+        assertArrayEquals(GaiaCommands.onebringtwoGetCurrentDevice(), probed[2])
+        assertArrayEquals(GaiaCommands.onebringtwoGetCurrentDeviceNext(), probed[3])
+
+        // 3. Supported device: registers notifications once and fetches state/timeout/peers
+        probe.reset()
+        probe.handleFeatureResponse(byteArrayOf(0x00, 0x00, 0x01, 0x14, 0x01))
         client.fetchDualDeviceAll()
         client.registerDualDeviceNotifications()
         val mac = byteArrayOf(0xDE.toByte(), 0xAD.toByte(), 0xBE.toByte(), 0xEF.toByte(), 0x00, 0x01)
@@ -239,15 +263,15 @@ class DualDeviceProtocolTest {
         client.disconnectDualDevicePeer(mac)
 
         val pkts = sentPackets()
-        assertEquals(8, pkts.size)
-        assertArrayEquals(GaiaCommands.basicRegisterNotification(GaiaCommands.F_ONEBRINGTWO), pkts[0])
-        assertArrayEquals(GaiaCommands.onebringtwoGetState(), pkts[1])
-        assertArrayEquals(GaiaCommands.onebringtwoGetTimeout(), pkts[2])
-        assertArrayEquals(GaiaCommands.onebringtwoGetCurrentDevice(), pkts[3])
-        assertArrayEquals(GaiaCommands.onebringtwoGetCurrentDeviceNext(), pkts[4])
-        assertArrayEquals(GaiaCommands.onebringtwoSetState(true), pkts[5])
-        assertArrayEquals(GaiaCommands.onebringtwoSetTimeout(4), pkts[6])
-        assertArrayEquals(GaiaCommands.onebringtwoDisconnectDevice(mac), pkts[7])
+        assertEquals(12, pkts.size)
+        assertArrayEquals(GaiaCommands.basicRegisterNotification(GaiaCommands.F_ONEBRINGTWO), pkts[4])
+        assertArrayEquals(GaiaCommands.onebringtwoGetState(), pkts[5])
+        assertArrayEquals(GaiaCommands.onebringtwoGetTimeout(), pkts[6])
+        assertArrayEquals(GaiaCommands.onebringtwoGetCurrentDevice(), pkts[7])
+        assertArrayEquals(GaiaCommands.onebringtwoGetCurrentDeviceNext(), pkts[8])
+        assertArrayEquals(GaiaCommands.onebringtwoSetState(true), pkts[9])
+        assertArrayEquals(GaiaCommands.onebringtwoSetTimeout(4), pkts[10])
+        assertArrayEquals(GaiaCommands.onebringtwoDisconnectDevice(mac), pkts[11])
 
         // Disconnect clears DualDeviceState and resets notification registration flag
         DualDeviceState.onState(1)

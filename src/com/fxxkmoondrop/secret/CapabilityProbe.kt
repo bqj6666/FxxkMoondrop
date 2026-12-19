@@ -27,6 +27,7 @@ class CapabilityProbe(
     private val lock: Any = Any(),
     private val onNoResponseTimeout: () -> Unit = {},
     private val scheduleDelayed: (Runnable, Long) -> Unit = { r, d -> handler.postDelayed(r, d) },
+    private val onFeaturesUpdated: () -> Unit = {},
     private val writeCommand: (Int, Int, ByteArray) -> Unit
 ) {
     companion object {
@@ -114,6 +115,7 @@ class CapabilityProbe(
         if (feature !in features) {
             features = features + feature
             Log.d(TAG, "feature 0x" + Integer.toHexString(feature) + " confirmed by response")
+            onFeaturesUpdated()
         }
     }
 
@@ -248,6 +250,7 @@ class CapabilityProbe(
         featureListComplete = !incomplete && featurePages > 0
         probeDone = true
         try { AncBridge.sendAncStatus(status()) } catch (_: Exception) { }
+        onFeaturesUpdated()
         AppLog.d(TAG, "probe: pages=$featurePages truncated=$incomplete ancPath=$ancPath features=${features.sorted()}")
     }
 

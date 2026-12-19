@@ -138,6 +138,7 @@ class GaiaBleClient private constructor(
     private var pendingCodecTarget: Int? = null
     private var codecChangeTimeout: Runnable? = null
     private var obtNotificationRegistered = false
+    private var obtInitialFetchSent = false
 
     fun setDcBridge(cb: DeviceControlCallback?) { this.dcBridge = cb }  // alpha2.31
     private val handler = Handler(Looper.getMainLooper())
@@ -161,6 +162,19 @@ class GaiaBleClient private constructor(
                     DeviceMatcher.reject(context, connectedDeviceName)
                 }
                 failSession("RFCOMM device did not respond to GAIA")
+            }
+        },
+        onFeaturesUpdated = {
+            handler.post {
+                DeviceControlBridge.notifyFeaturesUpdated()
+                if (isGaiaReady() && hasDualDeviceSupport()) {
+                    if (!obtInitialFetchSent) {
+                        obtInitialFetchSent = true
+                        fetchDualDeviceAll()
+                    } else {
+                        registerDualDeviceNotifications()
+                    }
+                }
             }
         },
         writeCommand = { f, c, p -> writeCommand(f, c, p) }
@@ -1141,6 +1155,7 @@ class GaiaBleClient private constructor(
         pendingCodecTarget = null
         codecChangeTimeout = null
         obtNotificationRegistered = false
+        obtInitialFetchSent = false
         handler.removeCallbacksAndMessages(null)
         gattOperations.close()
         try { DeviceControlBridge.reset() } catch (_: Exception) { }
@@ -1525,8 +1540,21 @@ class GaiaBleClient private constructor(
 
     // ── 双设备连接（feature 20 / 0x14，水月雨私有 ONEBRINGTWO）──
 
+    fun hasFeature(feature: Int): Boolean = probe.hasFeature(feature)
+
+    /**
+     * 是否允许主动发送该 feature 的只读 GET 探测：
+     * - 收到完整权威的 GET_SUPPORTED_FEATURES 列表时严格按表判定（排除不支持项，避免无意义发包）；
+     * - 尚未拿到完整能力列表时（如 Space Travel 2 / 部分 GA2 固件不回能力位图），允许只读 GET 探测，
+     *   由设备真实回包驱动界面显隐（与电量 / Codec 策略一致）。
+     */
+    fun shouldQueryFeature(feature: Int): Boolean =
+        simConnected || !probe.hasAuthoritativeFeatureList() ||
+            probe.hasFeature(feature) || DeviceFeatures.supports(feature)
+
     fun hasDualDeviceSupport(): Boolean =
-        DeviceFeatures.supports(GaiaCommands.F_ONEBRINGTWO)
+        DeviceFeatures.supports(GaiaCommands.F_ONEBRINGTWO) ||
+            probe.hasFeature(GaiaCommands.F_ONEBRINGTWO)
 
     @Synchronized
     fun registerDualDeviceNotifications() {
@@ -1618,8 +1646,11 @@ class GaiaBleClient private constructor(
     @Synchronized
     fun fetchDualDeviceAll() {
         if (!simConnected && !isGaiaReady()) return
-        if (!simConnected && !hasDualDeviceSupport()) return
-        registerDualDeviceNotifications()
+        if (!shouldQueryFeature(GaiaCommands.F_ONEBRINGTWO)) return
+        obtInitialFetchSent = true
+        if (hasDualDeviceSupport()) {
+            registerDualDeviceNotifications()
+        }
         fetchDualDeviceState()
         fetchDualDeviceTimeout()
         fetchDualDevicePeers()

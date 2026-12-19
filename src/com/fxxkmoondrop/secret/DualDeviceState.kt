@@ -72,7 +72,19 @@ object DualDeviceState {
 
     @JvmStatic
     @Synchronized
-    fun peers(): List<GaiaCommands.ConnectedPeer> = slots.filterNotNull()
+    fun peers(): List<GaiaCommands.ConnectedPeer> {
+        val out = ArrayList<GaiaCommands.ConnectedPeer>(slots.size)
+        for (peer in slots) {
+            if (peer == null || peer.isEmptySlot) continue
+            val existingIdx = out.indexOfFirst { it.address.contentEquals(peer.address) }
+            if (existingIdx < 0) {
+                out.add(peer)
+            } else if (out[existingIdx].name.isBlank() && peer.name.isNotBlank()) {
+                out[existingIdx] = peer
+            }
+        }
+        return out
+    }
 
     @JvmStatic
     @Synchronized

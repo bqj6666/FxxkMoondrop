@@ -395,6 +395,11 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     }
 
     @JvmStatic
+    fun notifyFeaturesUpdated() {
+        notifyStateChanged()
+    }
+
+    @JvmStatic
     fun fetchAll() {
         Log.d("DeviceControlBridge", "fetchAll called")
         try {
@@ -404,17 +409,17 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
             c.fetchLed()
             c.fetchHeadTracking()
             for (codec in CodecState.ALL) c.fetchCodec(codec)
-            if (DeviceFeatures.supports(GaiaCommands.F_ONEBRINGTWO)) {
+            if (c.shouldQueryFeature(GaiaCommands.F_ONEBRINGTWO)) {
                 c.fetchDualDeviceAll()
             }
-            if (DeviceFeatures.supports(GaiaCommands.F_DUAL_MIC_ENC)) {
+            if (c.shouldQueryFeature(GaiaCommands.F_DUAL_MIC_ENC)) {
                 c.fetchDualMicEnc()
             }
-            if (DeviceFeatures.supports(GaiaCommands.F_ANC_V3)) {
+            if (c.shouldQueryFeature(GaiaCommands.F_ANC_V3)) {
                 c.fetchAnc3AntiWind()
                 c.fetchAnc3SwitchConf()
             }
-            if (DeviceFeatures.supports(GaiaCommands.F_TOUCHV4)) {
+            if (c.shouldQueryFeature(GaiaCommands.F_TOUCHV4)) {
                 c.fetchTouch4KnockState()
                 c.fetchTouch4DefaultActions()
                 c.fetchTouch4CurrentActions()
