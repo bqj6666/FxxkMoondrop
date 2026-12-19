@@ -128,6 +128,10 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     fun isAnc3AntiWindKnown(): Boolean = ExtendedFeaturesState.isAnc3AntiWindKnown()
     fun isAnc3AntiWindOn(): Boolean = ExtendedFeaturesState.isAnc3AntiWindOn()
     fun getAnc3SwitchConf(): ByteArray? = ExtendedFeaturesState.getAnc3SwitchConf()
+    fun getTouch2DefaultActions(): IntArray? = ExtendedFeaturesState.getTouch2DefaultActions()
+    fun getTouch2CurrentActions(): IntArray? = ExtendedFeaturesState.getTouch2CurrentActions()
+    fun getTouch3DefaultActions(): IntArray? = ExtendedFeaturesState.getTouch3DefaultActions()
+    fun getTouch3CurrentActions(): IntArray? = ExtendedFeaturesState.getTouch3CurrentActions()
     fun isTouch4KnockKnown(): Boolean = ExtendedFeaturesState.isTouch4KnockKnown()
     fun isTouch4KnockOn(): Boolean = ExtendedFeaturesState.isTouch4KnockOn()
     fun getTouch4DefaultActions(): IntArray? = ExtendedFeaturesState.getTouch4DefaultActions()
@@ -206,6 +210,22 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
 
     override fun onAnc3SwitchConfResult(conf5: ByteArray) {
         if (ExtendedFeaturesState.onAnc3SwitchConf(conf5)) notifyStateChanged()
+    }
+
+    override fun onTouch2DefaultActionsResult(actions10: IntArray) {
+        if (ExtendedFeaturesState.onTouch2DefaultActions(actions10)) notifyStateChanged()
+    }
+
+    override fun onTouch2CurrentActionsResult(actions10: IntArray) {
+        if (ExtendedFeaturesState.onTouch2CurrentActions(actions10)) notifyStateChanged()
+    }
+
+    override fun onTouch3DefaultActionsResult(actions14: IntArray) {
+        if (ExtendedFeaturesState.onTouch3DefaultActions(actions14)) notifyStateChanged()
+    }
+
+    override fun onTouch3CurrentActionsResult(actions14: IntArray) {
+        if (ExtendedFeaturesState.onTouch3CurrentActions(actions14)) notifyStateChanged()
     }
 
     override fun onTouch4KnockResult(state: Int) {
@@ -401,6 +421,16 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     }
 
     @JvmStatic
+    fun setTouch2CurrentActions(actions10: IntArray) {
+        GaiaBleClient.getInstance().setTouch2CurrentActions(actions10)
+    }
+
+    @JvmStatic
+    fun setTouch3CurrentActions(actions14: IntArray) {
+        GaiaBleClient.getInstance().setTouch3CurrentActions(actions14)
+    }
+
+    @JvmStatic
     fun setTouch4CurrentActions(actions10: IntArray) {
         GaiaBleClient.getInstance().setTouch4CurrentActions(actions10)
     }
@@ -444,6 +474,14 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
             if (c.shouldQueryFeature(GaiaCommands.F_ANC_V3)) {
                 c.fetchAnc3AntiWind()
                 c.fetchAnc3SwitchConf()
+            }
+            if (c.shouldQueryFeature(GaiaCommands.F_TOUCHV2)) {
+                c.fetchTouch2DefaultActions()
+                c.fetchTouch2CurrentActions()
+            }
+            if (c.shouldQueryFeature(GaiaCommands.F_TOUCHV3)) {
+                c.fetchTouch3DefaultActions()
+                c.fetchTouch3CurrentActions()
             }
             if (c.shouldQueryFeature(GaiaCommands.F_TOUCHV4)) {
                 c.fetchTouch4KnockState()

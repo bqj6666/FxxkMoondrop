@@ -107,6 +107,21 @@ class OverviewFragment : Fragment() {
     private var voiceVolumeSlider: com.google.android.material.slider.Slider? = null
     private var voiceVolumeVal: TextView? = null
     private var voiceSliderDragging = false
+    private var touchCardWrapper: View? = null
+    private var touchCardSpacer: View? = null
+    private var touchSubTv: TextView? = null
+    private var touchEarLeftBtn: TextView? = null
+    private var touchEarRightBtn: TextView? = null
+    private var touchSlotsContainer: LinearLayout? = null
+    private var touchConflictTv: TextView? = null
+    private var touchApplyBtn: View? = null
+    private var touchResetBtn: View? = null
+    private var touchSelectedEar = 0
+    private var touchDraftVersion = 0
+    private var touchDraftActions: IntArray? = null
+    private var touchDraftDirty = false
+    private var touchActionDialog: Dialog? = null
+    private var lastTouchRenderKey: String? = null
     private var extraCardWrapper: View? = null
     private var extraCardSpacer: View? = null
     private var extraDualMicRow: View? = null
@@ -116,7 +131,9 @@ class OverviewFragment : Fragment() {
     private var extraTouch4Row: View? = null
     private var extraTouch4Switch: com.google.android.material.materialswitch.MaterialSwitch? = null
     private var extraFindRow: View? = null
-    private var extraFindRingBtn: View? = null
+    private var extraFindLeftBtn: View? = null
+    private var extraFindRightBtn: View? = null
+    private var extraFindBothBtn: View? = null
     private var extraFindStopBtn: View? = null
     private var devNameVal: TextView? = null
     private var devMacVal: TextView? = null
@@ -679,6 +696,9 @@ class OverviewFragment : Fragment() {
         // 提示音（VOICE = 14）：开关 + 音量滑条（仅在设备支持或有真实回包时显示）
         buildVoiceCard(root, pal0)
 
+        // 触控设置（TOUCHV4 = 31 / TOUCHV3 = 26 / TOUCHV2 = 22）：按优先级显示单张卡片
+        buildTouchCard(root, pal0)
+
         // 扩展 GAIA 特性（35/33/31/34）：仅在对应 Feature 被设备上报支持时显示
         buildExtraFeaturesCard(root, pal0)
 
@@ -920,6 +940,7 @@ class OverviewFragment : Fragment() {
         dcControlSpacer?.visibility = dcVis
         refreshDualDeviceCard(connected, gaiaReady)
         refreshVoiceCard(connected, gaiaReady)
+        refreshTouchCard(connected, gaiaReady)
         refreshExtraFeaturesCard(connected, gaiaReady)
 
         val spSwitch = card.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("dc_spatial_switch")
@@ -1450,6 +1471,20 @@ class OverviewFragment : Fragment() {
         voiceVolumeSlider = null
         voiceVolumeVal = null
         voiceSliderDragging = false
+        dismissTouchActionDialog()
+        touchCardWrapper = null
+        touchCardSpacer = null
+        touchSubTv = null
+        touchEarLeftBtn = null
+        touchEarRightBtn = null
+        touchSlotsContainer = null
+        touchConflictTv = null
+        touchApplyBtn = null
+        touchResetBtn = null
+        touchDraftActions = null
+        touchDraftDirty = false
+        touchDraftVersion = 0
+        lastTouchRenderKey = null
         extraCardWrapper = null
         extraCardSpacer = null
         extraDualMicRow = null
@@ -1459,7 +1494,9 @@ class OverviewFragment : Fragment() {
         extraTouch4Row = null
         extraTouch4Switch = null
         extraFindRow = null
-        extraFindRingBtn = null
+        extraFindLeftBtn = null
+        extraFindRightBtn = null
+        extraFindBothBtn = null
         extraFindStopBtn = null
         codecQuerying = false
         super.onDestroyView()
@@ -2633,7 +2670,7 @@ class OverviewFragment : Fragment() {
 
         val showVol = conf?.hasVolume == true
         voiceVolumeRow?.visibility = if (showVol) View.VISIBLE else View.GONE
-        if (showVol && conf != null && !voiceSliderDragging) {
+        if (conf != null && conf.hasVolume && !voiceSliderDragging) {
             val vol = conf.volume.coerceIn(0, GaiaCommands.VOICE_VOLUME_MAX)
             voiceVolumeSlider?.let { sl ->
                 sl.isEnabled = gaiaReady
@@ -2643,6 +2680,359 @@ class OverviewFragment : Fragment() {
             }
             voiceVolumeVal?.text = "$vol%"
         }
+    }
+
+    private fun buildTouchCard(root: LinearLayout, pal: ThemeUtil.Palette) {
+        val ctx = requireContext()
+        val box = LinearLayout(ctx)
+        box.orientation = LinearLayout.VERTICAL
+        box.tag = "touch_gesture_card"
+        box.setPadding(dp(16), dp(16), dp(16), dp(12))
+
+        val title = TextView(ctx)
+        title.text = Lang.t("触控设置", "觸控設定", "Touch controls")
+        title.textSize = 14f
+        title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        title.setTextColor(pal.primary)
+        box.addView(title, LinearLayout.LayoutParams(-2, -2))
+
+        val sub = TextView(ctx)
+        sub.text = Lang.t("正在读取触控配置…", "正在讀取觸控設定…", "Reading touch config…")
+        sub.textSize = 12f
+        sub.setTextColor(pal.onVariant)
+        sub.setPadding(0, dp(2), 0, dp(8))
+        touchSubTv = sub
+        box.addView(sub, LinearLayout.LayoutParams(-1, -2))
+
+        val earRow = LinearLayout(ctx)
+        earRow.orientation = LinearLayout.HORIZONTAL
+        earRow.gravity = Gravity.CENTER_VERTICAL
+        val earLp = LinearLayout.LayoutParams(-1, -2)
+        earLp.bottomMargin = dp(4)
+
+        val leftBtn = TextView(ctx)
+        leftBtn.tag = "touch_ear_left"
+        leftBtn.text = Lang.t("左耳", "左耳", "Left")
+        leftBtn.textSize = 13f
+        leftBtn.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        leftBtn.gravity = Gravity.CENTER
+        leftBtn.minimumHeight = dp(38)
+        leftBtn.setOnClickListener {
+            if (touchSelectedEar != 0) {
+                touchSelectedEar = 0
+                val ready = try { GaiaBleClient.getInstance().isGaiaReady() } catch (_: Exception) { false }
+                renderTouchCard(ready, force = true)
+            }
+        }
+        val rightBtn = TextView(ctx)
+        rightBtn.tag = "touch_ear_right"
+        rightBtn.text = Lang.t("右耳", "右耳", "Right")
+        rightBtn.textSize = 13f
+        rightBtn.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        rightBtn.gravity = Gravity.CENTER
+        rightBtn.minimumHeight = dp(38)
+        rightBtn.setOnClickListener {
+            if (touchSelectedEar != 1) {
+                touchSelectedEar = 1
+                val ready = try { GaiaBleClient.getInstance().isGaiaReady() } catch (_: Exception) { false }
+                renderTouchCard(ready, force = true)
+            }
+        }
+        touchEarLeftBtn = leftBtn
+        touchEarRightBtn = rightBtn
+        val leftLp = LinearLayout.LayoutParams(0, -2, 1f)
+        leftLp.marginEnd = dp(6)
+        val rightLp = LinearLayout.LayoutParams(0, -2, 1f)
+        rightLp.marginStart = dp(6)
+        earRow.addView(leftBtn, leftLp)
+        earRow.addView(rightBtn, rightLp)
+        box.addView(earRow, earLp)
+
+        val slotsBox = LinearLayout(ctx)
+        slotsBox.orientation = LinearLayout.VERTICAL
+        slotsBox.tag = "touch_slots_container"
+        touchSlotsContainer = slotsBox
+        box.addView(slotsBox, lp(false))
+
+        val conflict = TextView(ctx)
+        conflict.textSize = 12f
+        conflict.setTextColor(pal.onVariant)
+        conflict.setPadding(0, dp(6), 0, dp(4))
+        conflict.visibility = View.GONE
+        touchConflictTv = conflict
+        box.addView(conflict, lp(false))
+
+        val btnDivider = View(ctx)
+        btnDivider.setBackgroundColor(pal.cardStroke)
+        val bdLp = LinearLayout.LayoutParams(-1, M3Ui.hairline(ctx))
+        bdLp.topMargin = dp(6)
+        bdLp.bottomMargin = dp(4)
+        box.addView(btnDivider, bdLp)
+
+        val btnRow = LinearLayout(ctx)
+        btnRow.orientation = LinearLayout.HORIZONTAL
+        btnRow.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+
+        val resetBtn = M3Ui.textButton(ctx, pal, Lang.t("重置", "重置", "Reset")) {
+            val ver = touchDraftVersion
+            val defaults = touchDefaultActionsFor(ver) ?: return@textButton
+            val cur = touchCurrentActionsFor(ver)
+            touchDraftActions = defaults.copyOf()
+            touchDraftDirty = cur == null || !defaults.contentEquals(cur)
+            val ready = try { GaiaBleClient.getInstance().isGaiaReady() } catch (_: Exception) { false }
+            renderTouchCard(ready, force = true)
+            Toast.makeText(
+                ctx,
+                Lang.t("已载入默认配置，点击“应用”写入耳机", "已載入預設設定，點擊「套用」寫入耳機", "Defaults loaded. Tap Apply to write."),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        resetBtn.tag = "touch_reset_btn"
+        touchResetBtn = resetBtn
+
+        val applyBtn = M3Ui.textButton(ctx, pal, Lang.t("应用", "套用", "Apply")) {
+            val ver = touchDraftVersion
+            val draft = touchDraftActions ?: return@textButton
+            if (!GaiaBleClient.getInstance().isGaiaReady()) return@textButton
+            when (ver) {
+                2 -> DeviceControlBridge.setTouch2CurrentActions(draft.copyOf())
+                3 -> DeviceControlBridge.setTouch3CurrentActions(draft.copyOf())
+                4 -> DeviceControlBridge.setTouch4CurrentActions(draft.copyOf())
+                else -> return@textButton
+            }
+            touchDraftDirty = false
+            renderTouchCard(true, force = true)
+        }
+        applyBtn.tag = "touch_apply_btn"
+        touchApplyBtn = applyBtn
+
+        btnRow.addView(resetBtn, LinearLayout.LayoutParams(-2, -2))
+        btnRow.addView(applyBtn, LinearLayout.LayoutParams(-2, -2))
+        box.addView(btnRow, lp(false))
+
+        val wrap = M3Ui.wrapInCard(ctx, pal, box)
+        wrap.visibility = View.GONE
+        touchCardWrapper = wrap
+        root.addView(wrap, lp(false))
+
+        val sp = spacer(dp(8))
+        sp.visibility = View.GONE
+        touchCardSpacer = sp
+        root.addView(sp)
+    }
+
+    private fun resolveTouchVersion(gaia: GaiaBleClient): Int {
+        if (DeviceControlBridge.getTouch4CurrentActions() != null) return 4
+        if (DeviceControlBridge.getTouch3CurrentActions() != null) return 3
+        if (DeviceControlBridge.getTouch2CurrentActions() != null) return 2
+        if (DeviceFeatures.supports(GaiaCommands.F_TOUCHV4) || gaia.hasFeature(GaiaCommands.F_TOUCHV4)) return 4
+        if (DeviceFeatures.supports(GaiaCommands.F_TOUCHV3) || gaia.hasFeature(GaiaCommands.F_TOUCHV3)) return 3
+        if (DeviceFeatures.supports(GaiaCommands.F_TOUCHV2) || gaia.hasFeature(GaiaCommands.F_TOUCHV2)) return 2
+        return 0
+    }
+
+    private fun touchCurrentActionsFor(version: Int): IntArray? = when (version) {
+        2 -> DeviceControlBridge.getTouch2CurrentActions()
+        3 -> DeviceControlBridge.getTouch3CurrentActions()
+        4 -> DeviceControlBridge.getTouch4CurrentActions()
+        else -> null
+    }
+
+    private fun touchDefaultActionsFor(version: Int): IntArray? = when (version) {
+        2 -> DeviceControlBridge.getTouch2DefaultActions()
+        3 -> DeviceControlBridge.getTouch3DefaultActions()
+        4 -> DeviceControlBridge.getTouch4DefaultActions()
+        else -> null
+    }
+
+    private fun touchSlotLabel(slotPair: Int): String = when (slotPair) {
+        0 -> Lang.t("单击", "單擊", "Single tap")
+        1 -> Lang.t("双击", "雙擊", "Double tap")
+        2 -> Lang.t("三击", "三擊", "Triple tap")
+        3 -> Lang.t("长按 1 秒", "長按 1 秒", "Long press 1s")
+        4 -> Lang.t("长按 3 秒", "長按 3 秒", "Long press 3s")
+        5 -> Lang.t("双击（扩展）", "雙擊（擴展）", "Double tap (ext)")
+        6 -> Lang.t("三击（扩展）", "三擊（擴展）", "Triple tap (ext)")
+        else -> "#${slotPair + 1}"
+    }
+
+    private fun touchActionLabel(code: Int): String = when (code) {
+        0 -> Lang.t("无", "無", "None")
+        1 -> Lang.t("播放/暂停", "播放/暫停", "Play/Pause")
+        2 -> Lang.t("上一曲", "上一曲", "Previous track")
+        3 -> Lang.t("下一曲", "下一曲", "Next track")
+        4 -> Lang.t("音量+（待确认）", "音量+（待確認）", "Volume+ (unverified)")
+        5 -> Lang.t("音量-（待确认）", "音量-（待確認）", "Volume- (unverified)")
+        6 -> Lang.t("语音助手", "語音助手", "Voice assistant")
+        7 -> Lang.t("降噪切换", "降噪切換", "ANC toggle")
+        else -> Lang.t(
+            "未知 (0x${code.toString(16).uppercase()})",
+            "未知 (0x${code.toString(16).uppercase()})",
+            "Unknown (0x${code.toString(16).uppercase()})"
+        )
+    }
+
+    private fun refreshTouchCard(connected: Boolean, gaiaReady: Boolean) {
+        val wrap = touchCardWrapper ?: return
+        val gaia = GaiaBleClient.getInstance()
+        val version = if (connected) resolveTouchVersion(gaia) else 0
+        val vis = if (version > 0) View.VISIBLE else View.GONE
+        wrap.visibility = vis
+        touchCardSpacer?.visibility = vis
+        if (version == 0) {
+            dismissTouchActionDialog()
+            touchDraftVersion = 0
+            touchDraftActions = null
+            touchDraftDirty = false
+            lastTouchRenderKey = null
+            return
+        }
+
+        if (touchDraftVersion != version) {
+            dismissTouchActionDialog()
+            touchDraftVersion = version
+            touchDraftDirty = false
+            touchDraftActions = null
+        }
+        val cur = touchCurrentActionsFor(version)
+        if (!touchDraftDirty || touchDraftActions == null) {
+            touchDraftActions = cur?.copyOf()
+        }
+        renderTouchCard(gaiaReady, force = false)
+    }
+
+    private fun renderTouchCard(gaiaReady: Boolean, force: Boolean) {
+        val ctx = context ?: return
+        val slotsBox = touchSlotsContainer ?: return
+        val pal = ThemeUtil.Palette(ctx)
+        val version = touchDraftVersion
+        val draft = touchDraftActions
+        val defaults = touchDefaultActionsFor(version)
+        val hasDefaults = defaults != null
+        val key = "$version|$touchSelectedEar|$gaiaReady|$touchDraftDirty|$hasDefaults|${draft?.joinToString(",") ?: "null"}"
+        if (!force && key == lastTouchRenderKey) return
+        lastTouchRenderKey = key
+
+        val protoTag = "TOUCHV$version"
+        touchSubTv?.text = when {
+            draft == null -> Lang.t("$protoTag · 正在读取触控配置…", "$protoTag · 正在讀取觸控設定…", "$protoTag · Reading touch config…")
+            touchDraftDirty -> Lang.t("$protoTag · 有未保存的修改", "$protoTag · 有未儲存的變更", "$protoTag · Unsaved changes")
+            else -> Lang.t("$protoTag · 点按项以修改，完成后点“应用”", "$protoTag · 點按項目修改，完成後點「套用」", "$protoTag · Tap a gesture to edit, then Apply")
+        }
+
+        fun styleEarBtn(btn: TextView?, selected: Boolean) {
+            btn ?: return
+            btn.background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                if (selected) {
+                    setColor(pal.secondaryContainer)
+                } else {
+                    setColor(0)
+                    setStroke(M3Ui.hairline(ctx), pal.cardStroke)
+                }
+            }
+            btn.setTextColor(if (selected) pal.onSecondaryContainer else pal.onVariant)
+            btn.alpha = if (draft != null) 1f else 0.55f
+        }
+        styleEarBtn(touchEarLeftBtn, touchSelectedEar == 0)
+        styleEarBtn(touchEarRightBtn, touchSelectedEar == 1)
+
+        slotsBox.removeAllViews()
+        if (draft != null) {
+            val pairCount = draft.size / 2
+            val ear = touchSelectedEar
+            for (pair in 0 until pairCount) {
+                val idx = pair * 2 + ear
+                val actionCode = draft[idx]
+                val row = LinearLayout(ctx)
+                row.orientation = LinearLayout.HORIZONTAL
+                row.gravity = Gravity.CENTER_VERTICAL
+                row.minimumHeight = dp(48)
+                row.setPadding(dp(4), dp(6), dp(4), dp(6))
+                row.isEnabled = gaiaReady
+                row.background = M3Ui.roundedPressRipple(ctx, pal, 12, 12)
+                row.setOnClickListener {
+                    if (gaiaReady) showTouchActionPicker(pair, ear)
+                }
+
+                val nameTv = TextView(ctx)
+                nameTv.text = touchSlotLabel(pair)
+                nameTv.textSize = 14f
+                nameTv.setTextColor(pal.onSurface)
+                row.addView(nameTv, LinearLayout.LayoutParams(0, -2, 1f))
+
+                val valTv = TextView(ctx)
+                valTv.text = touchActionLabel(actionCode)
+                valTv.textSize = 13f
+                valTv.setTextColor(if (actionCode == 0) pal.onVariant else pal.primary)
+                valTv.alpha = if (gaiaReady) 1f else 0.55f
+                row.addView(valTv, LinearLayout.LayoutParams(-2, -2))
+
+                slotsBox.addView(row, lp(false))
+            }
+
+            val lp1s = if (draft.size > 6 + ear) draft[6 + ear] else 0
+            val lp3s = if (draft.size > 8 + ear) draft[8 + ear] else 0
+            if (lp1s != 0 && lp3s != 0) {
+                touchConflictTv?.visibility = View.VISIBLE
+                touchConflictTv?.text = Lang.t(
+                    "提示：同侧耳机的“长按 1 秒”和“长按 3 秒”均已配置，实际触发以固件判定为准。",
+                    "提示：同側耳機的「長按 1 秒」與「長按 3 秒」皆已設定，實際觸發以韌體判定為準。",
+                    "Note: Both 1s and 3s long press are set on this earbud; firmware decides priority."
+                )
+            } else {
+                touchConflictTv?.visibility = View.GONE
+            }
+        } else {
+            touchConflictTv?.visibility = View.GONE
+        }
+
+        val canReset = gaiaReady && hasDefaults
+        touchResetBtn?.isEnabled = canReset
+        touchResetBtn?.alpha = if (canReset) 1f else 0.45f
+
+        val canApply = gaiaReady && draft != null && touchDraftDirty
+        touchApplyBtn?.isEnabled = canApply
+        touchApplyBtn?.alpha = if (canApply) 1f else 0.45f
+    }
+
+    private fun dismissTouchActionDialog() {
+        val dialog = touchActionDialog
+        touchActionDialog = null
+        dialog?.dismiss()
+    }
+
+    private fun showTouchActionPicker(slotPair: Int, ear: Int) {
+        val ctx = context ?: return
+        val draft = touchDraftActions ?: return
+        if (!isResumed || view == null || touchActionDialog != null) return
+        val idx = slotPair * 2 + ear
+        if (idx !in draft.indices) return
+        val current = draft[idx]
+        val earLabel = if (ear == 0) Lang.t("左耳", "左耳", "Left") else Lang.t("右耳", "右耳", "Right")
+        val items = Array(8) { touchActionLabel(it) }
+        val checked = if (current in 0..7) current else -1
+        val dialog = MaterialAlertDialogBuilder(ctx)
+            .setTitle("$earLabel · ${touchSlotLabel(slotPair)}")
+            .setSingleChoiceItems(items, checked) { d, which ->
+                if (which in 0..7 && which != current) {
+                    val updated = draft.copyOf()
+                    updated[idx] = which
+                    touchDraftActions = updated
+                    touchDraftDirty = true
+                    val ready = try { GaiaBleClient.getInstance().isGaiaReady() } catch (_: Exception) { false }
+                    renderTouchCard(ready, force = true)
+                }
+                d.dismiss()
+            }
+            .setNegativeButton(Lang.t("取消", "取消", "Cancel"), null)
+            .create()
+        touchActionDialog = dialog
+        dialog.setOnDismissListener {
+            if (touchActionDialog === dialog) touchActionDialog = null
+        }
+        M3Blur.applyAlertDialogBlur(dialog, ThemeUtil.Palette(ctx))
+        dialog.show()
     }
 
     private fun buildExtraFeaturesCard(root: LinearLayout, pal: ThemeUtil.Palette) {
@@ -2702,26 +3092,44 @@ class OverviewFragment : Fragment() {
         extraTouch4Switch = t4Sw
 
         val findRow = LinearLayout(ctx)
-        findRow.orientation = LinearLayout.HORIZONTAL
-        findRow.gravity = Gravity.CENTER_VERTICAL
-        findRow.minimumHeight = dp(52)
+        findRow.orientation = LinearLayout.VERTICAL
+        findRow.setPadding(0, dp(8), 0, dp(4))
         findRow.tag = "extra_find_earbud_row"
         val findTv = TextView(ctx)
         findTv.text = Lang.t("查找耳机", "尋找耳機", "Find earbud")
         findTv.textSize = 14f
         findTv.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         findTv.setTextColor(pal.onSurface)
-        findRow.addView(findTv, LinearLayout.LayoutParams(0, -2, 1f))
-        val ringBtn = M3Ui.textButton(ctx, pal, Lang.t("响铃", "響鈴", "Ring")) {
-            DeviceControlBridge.findEarbudRing(1)
+        findRow.addView(findTv, LinearLayout.LayoutParams(-2, -2))
+
+        val findBtns = LinearLayout(ctx)
+        findBtns.orientation = LinearLayout.HORIZONTAL
+        findBtns.gravity = Gravity.CENTER_VERTICAL
+        val leftBtn = M3Ui.textButton(ctx, pal, Lang.t("左耳", "左耳", "Left")) {
+            DeviceControlBridge.findEarbudRing(GaiaConstants.FIND_TARGET_LEFT)
+        }
+        val rightBtn = M3Ui.textButton(ctx, pal, Lang.t("右耳", "右耳", "Right")) {
+            DeviceControlBridge.findEarbudRing(GaiaConstants.FIND_TARGET_RIGHT)
+        }
+        val bothBtn = M3Ui.textButton(ctx, pal, Lang.t("双耳", "雙耳", "Both")) {
+            DeviceControlBridge.findEarbudRing(GaiaConstants.FIND_TARGET_BOTH)
         }
         val stopBtn = M3Ui.textButton(ctx, pal, Lang.t("停止", "停止", "Stop")) {
             DeviceControlBridge.findEarbudStop()
         }
-        extraFindRingBtn = ringBtn
+        leftBtn.tag = "extra_find_left_btn"
+        rightBtn.tag = "extra_find_right_btn"
+        bothBtn.tag = "extra_find_both_btn"
+        stopBtn.tag = "extra_find_stop_btn"
+        extraFindLeftBtn = leftBtn
+        extraFindRightBtn = rightBtn
+        extraFindBothBtn = bothBtn
         extraFindStopBtn = stopBtn
-        findRow.addView(ringBtn, LinearLayout.LayoutParams(-2, -2))
-        findRow.addView(stopBtn, LinearLayout.LayoutParams(-2, -2))
+        findBtns.addView(leftBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        findBtns.addView(rightBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        findBtns.addView(bothBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        findBtns.addView(stopBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        findRow.addView(findBtns, lp(false))
         findRow.visibility = View.GONE
         extraFindRow = findRow
         box.addView(findRow, lp(false))
@@ -2795,10 +3203,11 @@ class OverviewFragment : Fragment() {
             DeviceControlBridge.isTouch4KnockKnown(), DeviceControlBridge.isTouch4KnockOn()
         )
         extraFindRow?.visibility = if (showFind) View.VISIBLE else View.GONE
-        extraFindRingBtn?.isEnabled = gaiaReady
-        extraFindRingBtn?.alpha = if (gaiaReady) 1f else 0.45f
-        extraFindStopBtn?.isEnabled = gaiaReady
-        extraFindStopBtn?.alpha = if (gaiaReady) 1f else 0.45f
+        val findAlpha = if (gaiaReady) 1f else 0.45f
+        listOf(extraFindLeftBtn, extraFindRightBtn, extraFindBothBtn, extraFindStopBtn).forEach { b ->
+            b?.isEnabled = gaiaReady
+            b?.alpha = findAlpha
+        }
     }
 
     /** 3.3.0: M3 官方 MaterialAlertDialogBuilder（标题/正文/按钮交给官方组件）。 */

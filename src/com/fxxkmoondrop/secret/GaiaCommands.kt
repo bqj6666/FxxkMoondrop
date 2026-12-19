@@ -214,9 +214,12 @@ object GaiaCommands {
     const val C_DMIC_GET_STATE = 1
     const val C_DMIC_SET_STATE = 2
 
-    // FIND_EARBUD(34)（官方 Lff5;）
+    // FIND_EARBUD(34)（官方 Lff5; + Lua1;.c: 0=left, 1=right, 2=both）
     const val C_FIND_RING = 1
     const val C_FIND_STOP = 2
+    const val FIND_TARGET_LEFT = 0
+    const val FIND_TARGET_RIGHT = 1
+    const val FIND_TARGET_BOTH = 2
 
     // ANC_V3(33)（官方 Loe5;）
     const val C_ANC3_NOTIFY_ANTI_WIND = 1
@@ -227,6 +230,16 @@ object GaiaCommands {
     const val C_ANC3_SET_ANTI_WIND = 6
     const val C_ANC3_GET_SWITCH_CONF = 41
     const val C_ANC3_SET_SWITCH_CONF = 42
+
+    // TOUCHV2(22)（官方 Lag5; + Lr15; + Lxi4;）
+    const val C_TOUCH2_GET_DEFAULT_ACTION = 1
+    const val C_TOUCH2_GET_CURRENT_ACTION = 2
+    const val C_TOUCH2_SET_CURRENT_ACTION = 3
+
+    // TOUCHV3(26)（官方 Lcg5; + Ls15; + Lrc2;）
+    const val C_TOUCH3_GET_DEFAULT_ACTION = 1
+    const val C_TOUCH3_GET_CURRENT_ACTION = 2
+    const val C_TOUCH3_SET_CURRENT_ACTION = 3
 
     // TOUCHV4(31)（官方 Leg5; + Lr15;）
     const val C_TOUCH4_GET_KNOCK_STATE = 1
@@ -753,27 +766,19 @@ object GaiaCommands {
         }
     }
 
-    /** 解析 VOICE(14) GET/SET 响应：兼容 3B V2 与 1B/2B 短格式，非法返回 null。 */
+    /**
+     * 解析 VOICE(14) V2 GET 响应：`[enabled(0/1)][volume(0..100)][index(0..255)]`。
+     * 官方 V3VoicePlugin(Lhg5;.B) 中 `size <= 2` 为旧版仅 `voiceIndex`，不含 enabled/volume，返回 null 避免误判。
+     */
     @JvmStatic
     fun parseVoiceConf(payload: ByteArray?): VoiceConf? {
         val p = payload ?: return null
-        if (p.isEmpty()) return null
+        if (p.size < 3) return null
         val enRaw = p[0].toInt() and 0xFF
         if (enRaw !in 0..1) return null
-        val enabled = enRaw == 1
-        return when {
-            p.size >= 3 -> {
-                val vol = p[1].toInt() and 0xFF
-                if (vol !in 0..VOICE_VOLUME_MAX) return null
-                VoiceConf(enabled, vol, p[2].toInt() and 0xFF, format = 3)
-            }
-            p.size == 2 -> {
-                val vol = p[1].toInt() and 0xFF
-                if (vol !in 0..VOICE_VOLUME_MAX) return null
-                VoiceConf(enabled, vol, 0, format = 2)
-            }
-            else -> VoiceConf(enabled, 0, 0, format = 1)
-        }
+        val vol = p[1].toInt() and 0xFF
+        if (vol !in 0..VOICE_VOLUME_MAX) return null
+        return VoiceConf(enRaw == 1, vol, p[2].toInt() and 0xFF, format = 3)
     }
 
     /** 双麦降噪（DUAL_MIC_ENC = 35，官方 Laf5;） */
@@ -784,7 +789,7 @@ object GaiaCommands {
             dualMicEncSetState(if (enabled) 1 else 0)
     @JvmStatic fun parseDualMicEncState(payload: ByteArray?): Int = parseBinaryState(payload)
 
-    /** 查找耳机（FIND_EARBUD = 34，官方 Lff5;） */
+    /** 查找耳机（FIND_EARBUD = 34，官方 Lff5; + Lua1;.c: 0=左耳, 1=右耳, 2=双耳） */
     @JvmStatic fun findEarbudRing(arg: Int): ByteArray {
         require(arg in 0..0xFF) { "FIND_EARBUD ring arg out of range: $arg" }
         return v3Packet(F_FIND_EARBUD, C_FIND_RING, byteArrayOf(arg.toByte()))
@@ -820,6 +825,50 @@ object GaiaCommands {
         val p = payload ?: return null
         return if (p.size == 5) p.copyOf() else null
     }
+
+    /** 解码 TOUCHV2(5B)/TOUCHV3(7B)/TOUCHV4(5B) 手势配置（每字节高 4-bit=左耳，低 4-bit=右耳）。 */
+    @JvmStatic
+    fun decodeTouchNibbleActions(payload: ByteArray?, byteCount: Int): IntArray? {
+        val p = payload ?: return null
+        if (p.size < byteCount) return null
+        val out = IntArray(byteCount * 2)
+        for (i in 0 until byteCount) {
+            val b = p[i].toInt() and 0xFF
+            out[i * 2] = (b shr 4) and 0x0F
+            out[i * 2 + 1] = b and 0x0F
+        }
+        return out
+    }
+
+    /** 编码 TOUCHV2(10 项->5B)/TOUCHV3(14 项->7B) 手势配置（保留 0..15 全部半字节值）。 */
+    @JvmStatic
+    fun encodeTouchNibbleActions(actions: IntArray, byteCount: Int): ByteArray {
+        require(actions.size == byteCount * 2) {
+            "Touch actions must have ${byteCount * 2} items, got ${actions.size}"
+        }
+        val out = ByteArray(byteCount)
+        for (i in 0 until byteCount) {
+            val hi = actions[i * 2]
+            val lo = actions[i * 2 + 1]
+            require(hi in 0..0x0F && lo in 0..0x0F) {
+                "Touch action out of nibble range 0..15 at pair $i: ($hi, $lo)"
+            }
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
+
+    /** 触控 V2（TOUCHV2 = 22，官方 Lag5; + Lr15; + Lxi4;） */
+    @JvmStatic fun touch2GetDefaultAction(): ByteArray = v3Packet(F_TOUCHV2, C_TOUCH2_GET_DEFAULT_ACTION, null)
+    @JvmStatic fun touch2GetCurrentAction(): ByteArray = v3Packet(F_TOUCHV2, C_TOUCH2_GET_CURRENT_ACTION, null)
+    @JvmStatic fun touch2SetCurrentAction(actions10: IntArray): ByteArray =
+            v3Packet(F_TOUCHV2, C_TOUCH2_SET_CURRENT_ACTION, encodeTouchNibbleActions(actions10, 5))
+
+    /** 触控 V3（TOUCHV3 = 26，官方 Lcg5; + Ls15; + Lrc2;） */
+    @JvmStatic fun touch3GetDefaultAction(): ByteArray = v3Packet(F_TOUCHV3, C_TOUCH3_GET_DEFAULT_ACTION, null)
+    @JvmStatic fun touch3GetCurrentAction(): ByteArray = v3Packet(F_TOUCHV3, C_TOUCH3_GET_CURRENT_ACTION, null)
+    @JvmStatic fun touch3SetCurrentAction(actions14: IntArray): ByteArray =
+            v3Packet(F_TOUCHV3, C_TOUCH3_SET_CURRENT_ACTION, encodeTouchNibbleActions(actions14, 7))
 
     /** 触控 V4（TOUCHV4 = 31，官方 Leg5; + Lr15;） */
     @JvmStatic fun touch4GetKnockState(): ByteArray = v3Packet(F_TOUCHV4, C_TOUCH4_GET_KNOCK_STATE, null)

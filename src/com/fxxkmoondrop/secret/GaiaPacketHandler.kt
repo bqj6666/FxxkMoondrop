@@ -392,23 +392,92 @@ class GaiaPacketHandler(
                         }
                     }
                 }
+            } else if (feature == GaiaConstants.FEATURE_TOUCHV2) {
+                when (command) {
+                    GaiaConstants.CMD_TOUCH2_GET_DEFAULT_ACTION -> {
+                        val actions = GaiaCommands.decodeTouchNibbleActions(payload, 5)
+                        if (actions != null) {
+                            Log.d(TAG, "TOUCHV2 default actions RX=" + actions.contentToString())
+                            ExtendedFeaturesState.onTouch2DefaultActions(actions)
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_TOUCHV2)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onTouch2DefaultActionsResult(actions) }
+                            }
+                        }
+                    }
+                    GaiaConstants.CMD_TOUCH2_GET_CURRENT_ACTION -> {
+                        val actions = GaiaCommands.decodeTouchNibbleActions(payload, 5)
+                        if (actions != null) {
+                            Log.d(TAG, "TOUCHV2 current actions RX=" + actions.contentToString())
+                            ExtendedFeaturesState.onTouch2CurrentActions(actions)
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_TOUCHV2)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onTouch2CurrentActionsResult(actions) }
+                            }
+                        }
+                    }
+                    GaiaConstants.CMD_TOUCH2_SET_CURRENT_ACTION -> {
+                        if (type == GaiaConstants.TYPE_RESPONSE) {
+                            Log.d(TAG, "TOUCHV2 current actions SET ACK payload=" + AppLog.hex(payload))
+                            onExtraFeatureSetAck(feature, command)
+                        }
+                    }
+                }
+            } else if (feature == GaiaConstants.FEATURE_TOUCHV3) {
+                when (command) {
+                    GaiaConstants.CMD_TOUCH3_GET_DEFAULT_ACTION -> {
+                        val actions = GaiaCommands.decodeTouchNibbleActions(payload, 7)
+                        if (actions != null) {
+                            Log.d(TAG, "TOUCHV3 default actions RX=" + actions.contentToString())
+                            ExtendedFeaturesState.onTouch3DefaultActions(actions)
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_TOUCHV3)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onTouch3DefaultActionsResult(actions) }
+                            }
+                        }
+                    }
+                    GaiaConstants.CMD_TOUCH3_GET_CURRENT_ACTION -> {
+                        val actions = GaiaCommands.decodeTouchNibbleActions(payload, 7)
+                        if (actions != null) {
+                            Log.d(TAG, "TOUCHV3 current actions RX=" + actions.contentToString())
+                            ExtendedFeaturesState.onTouch3CurrentActions(actions)
+                            probe.onFeatureResponseSeen(GaiaConstants.FEATURE_TOUCHV3)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onTouch3CurrentActionsResult(actions) }
+                            }
+                        }
+                    }
+                    GaiaConstants.CMD_TOUCH3_SET_CURRENT_ACTION -> {
+                        if (type == GaiaConstants.TYPE_RESPONSE) {
+                            Log.d(TAG, "TOUCHV3 current actions SET ACK payload=" + AppLog.hex(payload))
+                            onExtraFeatureSetAck(feature, command)
+                        }
+                    }
+                }
             } else if (feature == GaiaConstants.FEATURE_VOICE) {
                 when (command) {
-                    GaiaConstants.CMD_VOICE_GET_CONF,
-                    GaiaConstants.CMD_VOICE_SET_CONF -> {
+                    GaiaConstants.CMD_VOICE_GET_CONF -> {
                         val conf = GaiaCommands.parseVoiceConf(payload)
                         if (conf != null) {
-                            Log.d(TAG, "VOICE conf RX cmd=$command enabled=${conf.enabled} vol=${conf.volume} idx=${conf.index} fmt=${conf.format}")
-                            AppLog.d(TAG, "voiceConf enabled=${conf.enabled} vol=${conf.volume} idx=${conf.index}")
+                            Log.d(TAG, "VOICE conf RX enabled=${conf.enabled} vol=${conf.volume} idx=${conf.index}")
+                            AppLog.d(TAG, "voiceConf RX enabled=${conf.enabled} vol=${conf.volume} idx=${conf.index} raw=${AppLog.hex(payload)}")
                             ExtendedFeaturesState.onVoiceConf(conf)
                             probe.onFeatureResponseSeen(GaiaConstants.FEATURE_VOICE)
                             deviceControlCallbackProvider()?.let { cb ->
                                 handler.post { cb.onVoiceConfResult(conf) }
                             }
-                        } else if (command == GaiaConstants.CMD_VOICE_SET_CONF &&
-                            type == GaiaConstants.TYPE_RESPONSE && payload.isEmpty()
-                        ) {
-                            Log.d(TAG, "VOICE SET ACK (empty) -> readback")
+                        } else {
+                            // 官方 V3VoicePlugin(Lhg5;.B): size <= 2 为旧版 voiceIndex，不可当作 enabled/volume 覆盖状态
+                            Log.d(TAG, "VOICE GET non-V2 payload len=${payload.size} raw=${AppLog.hex(payload)}")
+                            AppLog.d(TAG, "voiceConf GET short len=${payload.size} raw=${AppLog.hex(payload)}")
+                        }
+                    }
+                    GaiaConstants.CMD_VOICE_SET_CONF -> {
+                        if (type == GaiaConstants.TYPE_RESPONSE) {
+                            // 官方 V3VoicePlugin(Lhg5;.B) 忽略 cmd=2 响应体；始终记录原始字节并回读 cmd=1，
+                            // 避免将 1B 状态码（如 0x00=OK）误解析为 enabled=false 而导致开关异常关闭。
+                            Log.d(TAG, "VOICE SET ACK len=${payload.size} raw=${AppLog.hex(payload)} -> readback")
+                            AppLog.d(TAG, "voiceConf SET ACK len=${payload.size} raw=${AppLog.hex(payload)}")
                             onExtraFeatureSetAck(feature, command)
                         }
                     }

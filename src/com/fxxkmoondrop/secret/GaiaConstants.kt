@@ -92,7 +92,9 @@ object GaiaConstants {
     const val CMD_VOICE_GET_CONF = 0x01
     const val CMD_VOICE_SET_CONF = 0x02
 
-    // TOUCHV4 (31 / 0x1F), ANC_V3 (33 / 0x21), FIND_EARBUD (34 / 0x22), DUAL_MIC_ENC (35 / 0x23)
+    // TOUCHV2 (22 / 0x16), TOUCHV3 (26 / 0x1A), TOUCHV4 (31 / 0x1F)
+    const val FEATURE_TOUCHV2 = 0x16           // 22
+    const val FEATURE_TOUCHV3 = 0x1A           // 26
     const val FEATURE_TOUCHV4 = 0x1F           // 31
     const val FEATURE_ANC_V3 = 0x21            // 33
     const val FEATURE_FIND_EARBUD = 0x22       // 34
@@ -103,6 +105,9 @@ object GaiaConstants {
 
     const val CMD_FIND_RING = 0x01
     const val CMD_FIND_STOP = 0x02
+    const val FIND_TARGET_LEFT = 0x00
+    const val FIND_TARGET_RIGHT = 0x01
+    const val FIND_TARGET_BOTH = 0x02
 
     const val CMD_ANC3_NOTIFY_ANTI_WIND = 0x01
     const val CMD_ANC3_NOTIFY_SWITCH_CONF = 0x02
@@ -112,6 +117,14 @@ object GaiaConstants {
     const val CMD_ANC3_SET_ANTI_WIND = 0x06
     const val CMD_ANC3_GET_SWITCH_CONF = 0x29
     const val CMD_ANC3_SET_SWITCH_CONF = 0x2A
+
+    const val CMD_TOUCH2_GET_DEFAULT_ACTION = 0x01
+    const val CMD_TOUCH2_GET_CURRENT_ACTION = 0x02
+    const val CMD_TOUCH2_SET_CURRENT_ACTION = 0x03
+
+    const val CMD_TOUCH3_GET_DEFAULT_ACTION = 0x01
+    const val CMD_TOUCH3_GET_CURRENT_ACTION = 0x02
+    const val CMD_TOUCH3_SET_CURRENT_ACTION = 0x03
 
     const val CMD_TOUCH4_GET_KNOCK_STATE = 0x01
     const val CMD_TOUCH4_SET_KNOCK_STATE = 0x02

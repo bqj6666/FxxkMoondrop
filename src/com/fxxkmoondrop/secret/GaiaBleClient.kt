@@ -81,6 +81,10 @@ class GaiaBleClient private constructor(
         fun onDualMicEncResult(state: Int) {}
         fun onAnc3AntiWindResult(state: Int) {}
         fun onAnc3SwitchConfResult(conf5: ByteArray) {}
+        fun onTouch2DefaultActionsResult(actions10: IntArray) {}
+        fun onTouch2CurrentActionsResult(actions10: IntArray) {}
+        fun onTouch3DefaultActionsResult(actions14: IntArray) {}
+        fun onTouch3CurrentActionsResult(actions14: IntArray) {}
         fun onTouch4KnockResult(state: Int) {}
         fun onTouch4DefaultActionsResult(actions10: IntArray) {}
         fun onTouch4CurrentActionsResult(actions10: IntArray) {}
@@ -181,6 +185,28 @@ class GaiaBleClient private constructor(
                     !ExtendedFeaturesState.isVoiceKnown()
                 ) {
                     fetchVoiceConf()
+                }
+                if (isGaiaReady() &&
+                    (DeviceFeatures.supports(GaiaCommands.F_TOUCHV4) || hasFeature(GaiaCommands.F_TOUCHV4)) &&
+                    ExtendedFeaturesState.getTouch4CurrentActions() == null
+                ) {
+                    fetchTouch4KnockState()
+                    fetchTouch4DefaultActions()
+                    fetchTouch4CurrentActions()
+                }
+                if (isGaiaReady() &&
+                    (DeviceFeatures.supports(GaiaCommands.F_TOUCHV3) || hasFeature(GaiaCommands.F_TOUCHV3)) &&
+                    ExtendedFeaturesState.getTouch3CurrentActions() == null
+                ) {
+                    fetchTouch3DefaultActions()
+                    fetchTouch3CurrentActions()
+                }
+                if (isGaiaReady() &&
+                    (DeviceFeatures.supports(GaiaCommands.F_TOUCHV2) || hasFeature(GaiaCommands.F_TOUCHV2)) &&
+                    ExtendedFeaturesState.getTouch2CurrentActions() == null
+                ) {
+                    fetchTouch2DefaultActions()
+                    fetchTouch2CurrentActions()
                 }
             }
         },
@@ -1782,6 +1808,78 @@ class GaiaBleClient private constructor(
 
     // ── 触控 V4（feature 31 / 0x1F，官方 Leg5; + Lr15;）──
 
+    // ── 触控 V2（feature 22 / 0x16，官方 Lag5; + Lr15; + Lxi4;）──
+
+    @Synchronized
+    fun fetchTouch2DefaultActions() {
+        if (simConnected || !isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_TOUCHV2, GaiaConstants.CMD_TOUCH2_GET_DEFAULT_ACTION, ByteArray(0))
+    }
+
+    @Synchronized
+    fun fetchTouch2CurrentActions() {
+        if (simConnected) {
+            val cur = ExtendedFeaturesState.getTouch2CurrentActions()
+                ?: intArrayOf(1, 1, 2, 3, 6, 6, 7, 7, 0, 0)
+            ExtendedFeaturesState.onTouch2CurrentActions(cur)
+            dcBridge?.onTouch2CurrentActionsResult(cur.copyOf())
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_TOUCHV2, GaiaConstants.CMD_TOUCH2_GET_CURRENT_ACTION, ByteArray(0))
+    }
+
+    @Synchronized
+    fun setTouch2CurrentActions(actions10: IntArray) {
+        if (actions10.size != 10 || actions10.any { it !in 0..0x0F }) return
+        if (simConnected) {
+            ExtendedFeaturesState.onTouch2CurrentActions(actions10)
+            dcBridge?.onTouch2CurrentActionsResult(actions10.copyOf())
+            return
+        }
+        if (!isGaiaReady()) return
+        val encoded = GaiaCommands.encodeTouchNibbleActions(actions10, 5)
+        AppLog.d(GaiaConstants.TAG, "touch2Set=" + AppLog.hex(encoded))
+        writeCommand(GaiaConstants.FEATURE_TOUCHV2, GaiaConstants.CMD_TOUCH2_SET_CURRENT_ACTION, encoded)
+    }
+
+    // ── 触控 V3（feature 26 / 0x1A，官方 Lcg5; + Ls15; + Lrc2;）──
+
+    @Synchronized
+    fun fetchTouch3DefaultActions() {
+        if (simConnected || !isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_TOUCHV3, GaiaConstants.CMD_TOUCH3_GET_DEFAULT_ACTION, ByteArray(0))
+    }
+
+    @Synchronized
+    fun fetchTouch3CurrentActions() {
+        if (simConnected) {
+            val cur = ExtendedFeaturesState.getTouch3CurrentActions()
+                ?: intArrayOf(1, 1, 2, 3, 6, 6, 7, 7, 0, 0, 0, 0, 0, 0)
+            ExtendedFeaturesState.onTouch3CurrentActions(cur)
+            dcBridge?.onTouch3CurrentActionsResult(cur.copyOf())
+            return
+        }
+        if (!isGaiaReady()) return
+        writeCommand(GaiaConstants.FEATURE_TOUCHV3, GaiaConstants.CMD_TOUCH3_GET_CURRENT_ACTION, ByteArray(0))
+    }
+
+    @Synchronized
+    fun setTouch3CurrentActions(actions14: IntArray) {
+        if (actions14.size != 14 || actions14.any { it !in 0..0x0F }) return
+        if (simConnected) {
+            ExtendedFeaturesState.onTouch3CurrentActions(actions14)
+            dcBridge?.onTouch3CurrentActionsResult(actions14.copyOf())
+            return
+        }
+        if (!isGaiaReady()) return
+        val encoded = GaiaCommands.encodeTouchNibbleActions(actions14, 7)
+        AppLog.d(GaiaConstants.TAG, "touch3Set=" + AppLog.hex(encoded))
+        writeCommand(GaiaConstants.FEATURE_TOUCHV3, GaiaConstants.CMD_TOUCH3_SET_CURRENT_ACTION, encoded)
+    }
+
+    // ── 触控 V4（feature 31 / 0x1F，官方 Leg5; + Lr15;）──
+
     @Synchronized
     fun fetchTouch4KnockState() {
         if (simConnected) {
@@ -1829,6 +1927,7 @@ class GaiaBleClient private constructor(
         }
         if (!isGaiaReady()) return
         val encoded = GaiaCommands.encodeTouch4Actions(actions10)
+        AppLog.d(GaiaConstants.TAG, "touch4Set=" + AppLog.hex(encoded))
         writeCommand(GaiaConstants.FEATURE_TOUCHV4, GaiaConstants.CMD_TOUCH4_SET_CURRENT_ACTION, encoded)
     }
 
@@ -1857,7 +1956,9 @@ class GaiaBleClient private constructor(
             return
         }
         if (!isGaiaReady()) return
-        sendGaia(GaiaCommands.voiceSetConf(next))
+        val payload = byteArrayOf(if (next.enabled) 1 else 0, next.volume.toByte(), next.index.toByte())
+        AppLog.d(GaiaConstants.TAG, "voiceSetEnabled en=${next.enabled} vol=${next.volume} idx=${next.index}")
+        writeCommand(GaiaConstants.FEATURE_VOICE, GaiaConstants.CMD_VOICE_SET_CONF, payload)
     }
 
     @Synchronized
@@ -1872,7 +1973,9 @@ class GaiaBleClient private constructor(
             return
         }
         if (!isGaiaReady()) return
-        sendGaia(GaiaCommands.voiceSetConf(next))
+        val payload = byteArrayOf(if (next.enabled) 1 else 0, next.volume.toByte(), next.index.toByte())
+        AppLog.d(GaiaConstants.TAG, "voiceSetVolume en=${next.enabled} vol=${next.volume} idx=${next.index}")
+        writeCommand(GaiaConstants.FEATURE_VOICE, GaiaConstants.CMD_VOICE_SET_CONF, payload)
     }
 
     @Synchronized
@@ -1887,6 +1990,10 @@ class GaiaBleClient private constructor(
                 fetchAnc3AntiWind()
             feature == GaiaConstants.FEATURE_ANC_V3 && command == GaiaConstants.CMD_ANC3_SET_SWITCH_CONF ->
                 fetchAnc3SwitchConf()
+            feature == GaiaConstants.FEATURE_TOUCHV2 && command == GaiaConstants.CMD_TOUCH2_SET_CURRENT_ACTION ->
+                fetchTouch2CurrentActions()
+            feature == GaiaConstants.FEATURE_TOUCHV3 && command == GaiaConstants.CMD_TOUCH3_SET_CURRENT_ACTION ->
+                fetchTouch3CurrentActions()
             feature == GaiaConstants.FEATURE_TOUCHV4 && command == GaiaConstants.CMD_TOUCH4_SET_KNOCK_STATE ->
                 fetchTouch4KnockState()
             feature == GaiaConstants.FEATURE_TOUCHV4 && command == GaiaConstants.CMD_TOUCH4_SET_CURRENT_ACTION ->

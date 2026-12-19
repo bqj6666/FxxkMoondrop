@@ -262,7 +262,7 @@ class ExtendedFeaturesProtocolTest {
             GaiaCommands.voiceSetConf(true, 101, 1)
         }
 
-        // Parse V2 (3B) and short formats (2B, 1B); reject invalid payloads
+        // Parse strictly requires V2 (3B); size <= 2 is legacy voiceIndex only and returns null
         val v2 = GaiaCommands.parseVoiceConf(byteArrayOf(1, 20, 1))!!
         assertTrue(v2.enabled)
         assertEquals(20, v2.volume)
@@ -270,24 +270,16 @@ class ExtendedFeaturesProtocolTest {
         assertEquals(3, v2.format)
         assertTrue(v2.hasVolume && v2.hasIndex)
 
-        val v2b = GaiaCommands.parseVoiceConf(byteArrayOf(0, 82))!!
-        assertFalse(v2b.enabled)
-        assertEquals(82, v2b.volume)
-        assertEquals(2, v2b.format)
-        assertTrue(v2b.hasVolume && !v2b.hasIndex)
-        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x1C, 0x02, 0x00, 0x52), GaiaCommands.voiceSetConf(v2b))
-
-        val v1 = GaiaCommands.parseVoiceConf(byteArrayOf(1))!!
-        assertTrue(v1.enabled)
-        assertFalse(v1.hasVolume)
-        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x1C, 0x02, 0x01), GaiaCommands.voiceSetConf(v1))
-
+        assertNull(GaiaCommands.parseVoiceConf(byteArrayOf(0, 82)))
+        assertNull(GaiaCommands.parseVoiceConf(byteArrayOf(0)))
+        assertNull(GaiaCommands.parseVoiceConf(byteArrayOf(1)))
         assertNull(GaiaCommands.parseVoiceConf(null))
         assertNull(GaiaCommands.parseVoiceConf(byteArrayOf()))
         assertNull(GaiaCommands.parseVoiceConf(byteArrayOf(2, 50, 1)))
         assertNull(GaiaCommands.parseVoiceConf(byteArrayOf(1, 101, 1)))
 
-        // Packet handler: GET response, SET payload response, and empty SET ACK readback
+        // Packet handler: GET parses 3B V2; GET <= 2B does not overwrite state;
+        // SET response body (e.g. 1B status 0x00 or 3B) is NEVER parsed and ALWAYS triggers readback
         val probe = CapabilityProbe(Handler(), { true }, { true }) { _, _, _ -> }
         val acks = mutableListOf<Pair<Int, Int>>()
         val handler = GaiaPacketHandler(
@@ -302,14 +294,31 @@ class ExtendedFeaturesProtocolTest {
         assertEquals(v2, ExtendedFeaturesState.getVoiceConf())
 
         handler.handlePacket(
+            GaiaCommands.v3PacketVendor(GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_VOICE, GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_VOICE_GET_CONF, byteArrayOf(0))
+        )
+        assertEquals(v2, ExtendedFeaturesState.getVoiceConf())
+
+        handler.handlePacket(
+            GaiaCommands.v3PacketVendor(GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_VOICE, GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_VOICE_SET_CONF, byteArrayOf(0))
+        )
+        assertEquals(v2, ExtendedFeaturesState.getVoiceConf())
+
+        handler.handlePacket(
             GaiaCommands.v3PacketVendor(GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_VOICE, GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_VOICE_SET_CONF, byteArrayOf(0, 82, 1))
         )
-        assertEquals(GaiaCommands.VoiceConf(false, 82, 1, 3), ExtendedFeaturesState.getVoiceConf())
+        assertEquals(v2, ExtendedFeaturesState.getVoiceConf())
 
         handler.handlePacket(
             GaiaCommands.v3PacketVendor(GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_VOICE, GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_VOICE_SET_CONF, byteArrayOf())
         )
-        assertEquals(listOf(GaiaConstants.FEATURE_VOICE to GaiaConstants.CMD_VOICE_SET_CONF), acks)
+        assertEquals(
+            listOf(
+                GaiaConstants.FEATURE_VOICE to GaiaConstants.CMD_VOICE_SET_CONF,
+                GaiaConstants.FEATURE_VOICE to GaiaConstants.CMD_VOICE_SET_CONF,
+                GaiaConstants.FEATURE_VOICE to GaiaConstants.CMD_VOICE_SET_CONF
+            ),
+            acks
+        )
 
         // Unknown conf refuses writes so volume/index cannot be wiped
         ExtendedFeaturesState.clear()
@@ -325,5 +334,130 @@ class ExtendedFeaturesProtocolTest {
         assertEquals(2, pkts.size)
         assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x1C, 0x02, 0x00, 0x14, 0x01), pkts[0])
         assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x1C, 0x02, 0x01, 0x64, 0x01), pkts[1])
+    }
+
+    @Test
+    fun touch2AndTouch3_codecRoutingAndUnknownNibblePreservation() {
+        // FIND_EARBUD targets verified from official Lua1;.c
+        assertEquals(0, GaiaConstants.FIND_TARGET_LEFT)
+        assertEquals(1, GaiaConstants.FIND_TARGET_RIGHT)
+        assertEquals(2, GaiaConstants.FIND_TARGET_BOTH)
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x44, 0x01, 0x00), GaiaCommands.findEarbudRing(GaiaConstants.FIND_TARGET_LEFT))
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x44, 0x01, 0x01), GaiaCommands.findEarbudRing(GaiaConstants.FIND_TARGET_RIGHT))
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x44, 0x01, 0x02), GaiaCommands.findEarbudRing(GaiaConstants.FIND_TARGET_BOTH))
+
+        // TOUCHV2 (22 = 0x16): (0x16 << 9) = 0x2C00, 5B = 10 nibbles (preserves 8..15)
+        val t2 = intArrayOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 15)
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x2C, 0x01), GaiaCommands.touch2GetDefaultAction())
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x2C, 0x02), GaiaCommands.touch2GetCurrentAction())
+        assertArrayEquals(
+            byteArrayOf(0x00, 0x1D, 0x2C, 0x03, 0x01, 0x23, 0x45, 0x67, 0x8F.toByte()),
+            GaiaCommands.touch2SetCurrentAction(t2)
+        )
+        assertArrayEquals(t2, GaiaCommands.decodeTouchNibbleActions(byteArrayOf(0x01, 0x23, 0x45, 0x67, 0x8F.toByte()), 5))
+        assertNull(GaiaCommands.decodeTouchNibbleActions(byteArrayOf(0x01, 0x23, 0x45, 0x67), 5))
+        assertThrows(IllegalArgumentException::class.java) {
+            GaiaCommands.encodeTouchNibbleActions(intArrayOf(0, 1, 2, 3, 4, 5, 6, 7, 16, 0), 5)
+        }
+
+        // TOUCHV3 (26 = 0x1A): (0x1A << 9) = 0x3400, 7B = 14 nibbles (preserves 8..15)
+        val t3 = intArrayOf(1, 1, 2, 3, 6, 6, 7, 7, 0, 0, 9, 10, 14, 15)
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x34, 0x01), GaiaCommands.touch3GetDefaultAction())
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x34, 0x02), GaiaCommands.touch3GetCurrentAction())
+        assertArrayEquals(
+            byteArrayOf(0x00, 0x1D, 0x34, 0x03, 0x11, 0x23, 0x66, 0x77, 0x00, 0x9A.toByte(), 0xEF.toByte()),
+            GaiaCommands.touch3SetCurrentAction(t3)
+        )
+        assertArrayEquals(
+            t3,
+            GaiaCommands.decodeTouchNibbleActions(byteArrayOf(0x11, 0x23, 0x66, 0x77, 0x00, 0x9A.toByte(), 0xEF.toByte()), 7)
+        )
+        assertNull(GaiaCommands.decodeTouchNibbleActions(byteArrayOf(0x11, 0x23, 0x66, 0x77, 0x00, 0x9A.toByte()), 7))
+
+        // Packet handler routing + SET ACK readback for TOUCHV2 and TOUCHV3
+        val probe = CapabilityProbe(Handler(), { true }, { true }) { _, _, _ -> }
+        val acks = mutableListOf<Pair<Int, Int>>()
+        val handler = GaiaPacketHandler(
+            Handler(), { null }, { null }, probe,
+            { AncProfileLib.DEFAULT_MAP }, { null }, { _, _ -> }, { null },
+            onExtraFeatureSetAck = { feature, cmd -> acks.add(feature to cmd) }
+        )
+        handler.handlePacket(
+            GaiaCommands.v3PacketVendor(
+                GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_TOUCHV2,
+                GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_TOUCH2_GET_DEFAULT_ACTION,
+                byteArrayOf(0x01, 0x23, 0x45, 0x67, 0x8F.toByte())
+            )
+        )
+        handler.handlePacket(
+            GaiaCommands.v3PacketVendor(
+                GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_TOUCHV2,
+                GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_TOUCH2_GET_CURRENT_ACTION,
+                byteArrayOf(0x01, 0x23, 0x45, 0x67, 0x8F.toByte())
+            )
+        )
+        handler.handlePacket(
+            GaiaCommands.v3PacketVendor(
+                GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_TOUCHV2,
+                GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_TOUCH2_SET_CURRENT_ACTION,
+                byteArrayOf()
+            )
+        )
+        handler.handlePacket(
+            GaiaCommands.v3PacketVendor(
+                GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_TOUCHV3,
+                GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_TOUCH3_GET_DEFAULT_ACTION,
+                byteArrayOf(0x11, 0x23, 0x66, 0x77, 0x00, 0x9A.toByte(), 0xEF.toByte())
+            )
+        )
+        handler.handlePacket(
+            GaiaCommands.v3PacketVendor(
+                GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_TOUCHV3,
+                GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_TOUCH3_GET_CURRENT_ACTION,
+                byteArrayOf(0x11, 0x23, 0x66, 0x77, 0x00, 0x9A.toByte(), 0xEF.toByte())
+            )
+        )
+        handler.handlePacket(
+            GaiaCommands.v3PacketVendor(
+                GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_TOUCHV3,
+                GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_TOUCH3_SET_CURRENT_ACTION,
+                byteArrayOf()
+            )
+        )
+        assertTrue(probe.hasFeature(GaiaConstants.FEATURE_TOUCHV2))
+        assertTrue(probe.hasFeature(GaiaConstants.FEATURE_TOUCHV3))
+        assertArrayEquals(t2, ExtendedFeaturesState.getTouch2DefaultActions())
+        assertArrayEquals(t2, ExtendedFeaturesState.getTouch2CurrentActions())
+        assertArrayEquals(t3, ExtendedFeaturesState.getTouch3DefaultActions())
+        assertArrayEquals(t3, ExtendedFeaturesState.getTouch3CurrentActions())
+        assertEquals(
+            listOf(
+                GaiaConstants.FEATURE_TOUCHV2 to GaiaConstants.CMD_TOUCH2_SET_CURRENT_ACTION,
+                GaiaConstants.FEATURE_TOUCHV3 to GaiaConstants.CMD_TOUCH3_SET_CURRENT_ACTION
+            ),
+            acks
+        )
+
+        // Client TX methods & disconnect clears touch2/touch3 state
+        client.fetchTouch2DefaultActions()
+        client.fetchTouch2CurrentActions()
+        client.setTouch2CurrentActions(t2)
+        client.fetchTouch3DefaultActions()
+        client.fetchTouch3CurrentActions()
+        client.setTouch3CurrentActions(t3)
+        val pkts = sentPackets()
+        assertEquals(6, pkts.size)
+        assertArrayEquals(GaiaCommands.touch2GetDefaultAction(), pkts[0])
+        assertArrayEquals(GaiaCommands.touch2GetCurrentAction(), pkts[1])
+        assertArrayEquals(GaiaCommands.touch2SetCurrentAction(t2), pkts[2])
+        assertArrayEquals(GaiaCommands.touch3GetDefaultAction(), pkts[3])
+        assertArrayEquals(GaiaCommands.touch3GetCurrentAction(), pkts[4])
+        assertArrayEquals(GaiaCommands.touch3SetCurrentAction(t3), pkts[5])
+
+        client.disconnect()
+        assertNull(ExtendedFeaturesState.getTouch2DefaultActions())
+        assertNull(ExtendedFeaturesState.getTouch2CurrentActions())
+        assertNull(ExtendedFeaturesState.getTouch3DefaultActions())
+        assertNull(ExtendedFeaturesState.getTouch3CurrentActions())
     }
 }

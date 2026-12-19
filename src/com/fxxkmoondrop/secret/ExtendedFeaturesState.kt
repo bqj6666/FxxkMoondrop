@@ -11,6 +11,10 @@ object ExtendedFeaturesState {
     @Volatile private var dualMicEncState: Int = -1
     @Volatile private var anc3AntiWindState: Int = -1
     @Volatile private var anc3SwitchConf: ByteArray? = null
+    @Volatile private var touch2DefaultActions: IntArray? = null
+    @Volatile private var touch2CurrentActions: IntArray? = null
+    @Volatile private var touch3DefaultActions: IntArray? = null
+    @Volatile private var touch3CurrentActions: IntArray? = null
     @Volatile private var touch4KnockState: Int = -1
     @Volatile private var touch4DefaultActions: IntArray? = null
     @Volatile private var touch4CurrentActions: IntArray? = null
@@ -50,6 +54,38 @@ object ExtendedFeaturesState {
 
     @JvmStatic
     @Synchronized
+    fun onTouch2DefaultActions(actions: IntArray?): Boolean {
+        if (actions == null || actions.size != 10 || actions.any { it !in 0..0x0F }) return false
+        touch2DefaultActions = actions.copyOf()
+        return true
+    }
+
+    @JvmStatic
+    @Synchronized
+    fun onTouch2CurrentActions(actions: IntArray?): Boolean {
+        if (actions == null || actions.size != 10 || actions.any { it !in 0..0x0F }) return false
+        touch2CurrentActions = actions.copyOf()
+        return true
+    }
+
+    @JvmStatic
+    @Synchronized
+    fun onTouch3DefaultActions(actions: IntArray?): Boolean {
+        if (actions == null || actions.size != 14 || actions.any { it !in 0..0x0F }) return false
+        touch3DefaultActions = actions.copyOf()
+        return true
+    }
+
+    @JvmStatic
+    @Synchronized
+    fun onTouch3CurrentActions(actions: IntArray?): Boolean {
+        if (actions == null || actions.size != 14 || actions.any { it !in 0..0x0F }) return false
+        touch3CurrentActions = actions.copyOf()
+        return true
+    }
+
+    @JvmStatic
+    @Synchronized
     fun onTouch4KnockState(raw: Int): Boolean {
         if (raw !in 0..1) return false
         touch4KnockState = raw
@@ -82,6 +118,12 @@ object ExtendedFeaturesState {
 
     @JvmStatic @Synchronized fun getAnc3SwitchConf(): ByteArray? = anc3SwitchConf?.copyOf()
 
+    @JvmStatic @Synchronized fun getTouch2DefaultActions(): IntArray? = touch2DefaultActions?.copyOf()
+    @JvmStatic @Synchronized fun getTouch2CurrentActions(): IntArray? = touch2CurrentActions?.copyOf()
+
+    @JvmStatic @Synchronized fun getTouch3DefaultActions(): IntArray? = touch3DefaultActions?.copyOf()
+    @JvmStatic @Synchronized fun getTouch3CurrentActions(): IntArray? = touch3CurrentActions?.copyOf()
+
     @JvmStatic @Synchronized fun getTouch4KnockState(): Int = touch4KnockState
     @JvmStatic @Synchronized fun isTouch4KnockKnown(): Boolean = touch4KnockState in 0..1
     @JvmStatic @Synchronized fun isTouch4KnockOn(): Boolean = touch4KnockState == 1
@@ -101,6 +143,10 @@ object ExtendedFeaturesState {
         dualMicEncState = -1
         anc3AntiWindState = -1
         anc3SwitchConf = null
+        touch2DefaultActions = null
+        touch2CurrentActions = null
+        touch3DefaultActions = null
+        touch3CurrentActions = null
         touch4KnockState = -1
         touch4DefaultActions = null
         touch4CurrentActions = null
