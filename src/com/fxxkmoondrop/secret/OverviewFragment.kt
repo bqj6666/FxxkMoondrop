@@ -95,6 +95,10 @@ class OverviewFragment : Fragment() {
     private var dualPeerDialog: Dialog? = null
     private var lastDualPeersSnapshot: List<GaiaCommands.ConnectedPeer>? = null
     private var lastDualTimeoutShown: Int = Int.MIN_VALUE
+    private var localBtAddr: String? = null
+    private var localBtName: String? = null
+    private var localBtQuerying = false
+    private var localBtQueried = false
     private var extraCardWrapper: View? = null
     private var extraCardSpacer: View? = null
     private var extraDualMicRow: View? = null
@@ -1425,6 +1429,7 @@ class OverviewFragment : Fragment() {
         dualTimeoutSlot = null
         lastDualPeersSnapshot = null
         lastDualTimeoutShown = Int.MIN_VALUE
+        localBtQuerying = false
         extraCardWrapper = null
         extraCardSpacer = null
         extraDualMicRow = null
@@ -2230,6 +2235,96 @@ class OverviewFragment : Fragment() {
         }
     }
 
+    private fun lookupBondedNamesByMac(ctx: Context): Map<String, String> {
+        val out = HashMap<String, String>()
+        try {
+            val adapter = BluetoothAdapter.getDefaultAdapter() ?: return out
+            for (d in adapter.bondedDevices ?: return out) {
+                val addr = d.address?.trim()?.uppercase() ?: continue
+                val alias = if (Build.VERSION.SDK_INT >= 30) {
+                    try { d.alias } catch (_: Throwable) { null }
+                } else null
+                val name = alias?.takeIf { it.isNotBlank() } ?: d.name?.takeIf { it.isNotBlank() }
+                if (name != null) out[addr] = name
+            }
+        } catch (_: SecurityException) {
+        } catch (_: Throwable) { }
+        return out
+    }
+
+    private fun resolveLocalDeviceName(ctx: Context): String? {
+        localBtName?.takeIf { it.isNotBlank() }?.let { return it }
+        try {
+            Settings.Global.getString(ctx.contentResolver, Settings.Global.DEVICE_NAME)
+                ?.takeIf { it.isNotBlank() }?.let { return it }
+        } catch (_: Throwable) { }
+        try {
+            BluetoothAdapter.getDefaultAdapter()?.name
+                ?.takeIf { it.isNotBlank() }?.let { return it }
+        } catch (_: SecurityException) {
+        } catch (_: Throwable) { }
+        return Build.MODEL?.takeIf { it.isNotBlank() }
+    }
+
+    private fun displayNameForPeer(
+        ctx: Context,
+        peer: GaiaCommands.ConnectedPeer,
+        bonded: Map<String, String> = lookupBondedNamesByMac(ctx)
+    ): String? = DualDeviceState.resolvePeerName(
+        peer = peer,
+        bondedNamesByMac = bonded,
+        localBtAddress = localBtAddr,
+        localDeviceName = resolveLocalDeviceName(ctx)
+    )
+
+    private fun ensureLocalBtAddress(ctx: Context) {
+        if (localBtAddr != null || localBtQueried || localBtQuerying) return
+        localBtQuerying = true
+        val appCtx = ctx.applicationContext
+        val owner = viewLifecycleOwnerLiveData.value ?: run {
+            localBtQuerying = false
+            return
+        }
+        Thread {
+            var addr: String? = null
+            var name: String? = null
+            try {
+                val secureAddr = try {
+                    Settings.Secure.getString(appCtx.contentResolver, "bluetooth_address")
+                } catch (_: Throwable) { null }
+                if (!secureAddr.isNullOrBlank() && secureAddr != "02:00:00:00:00:00") {
+                    addr = secureAddr.trim().uppercase()
+                }
+                if (addr == null && RootShell.isAvailable()) {
+                    val out = runRoot("dumpsys bluetooth_manager | grep -m2 -E 'Address:|Name:'")
+                    if (!out.isNullOrBlank()) {
+                        val mAddr = Regex("Address:\\s*([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})")
+                            .find(out)?.groupValues?.get(1)?.uppercase()
+                        if (mAddr != null && mAddr != "02:00:00:00:00:00") addr = mAddr
+                        name = Regex("Name:\\s*(.+)")
+                            .find(out)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
+                    }
+                }
+            } finally {
+                viewHandler.post {
+                    localBtQuerying = false
+                    localBtQueried = true
+                    if (!addr.isNullOrBlank()) localBtAddr = addr
+                    if (!name.isNullOrBlank()) localBtName = name
+                    if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                        addr != null
+                    ) {
+                        val peers = lastDualPeersSnapshot ?: DeviceControlBridge.getDualDevicePeers()
+                        if (peers.isNotEmpty()) {
+                            val ready = try { GaiaBleClient.getInstance().isGaiaReady() } catch (_: Exception) { false }
+                            rebuildDualPeers(peers, ready)
+                        }
+                    }
+                }
+            }
+        }.start()
+    }
+
     private fun rebuildDualPeers(peers: List<GaiaCommands.ConnectedPeer>, gaiaReady: Boolean) {
         val box = dualPeerBox ?: return
         val ctx = context ?: return
@@ -2244,6 +2339,8 @@ class OverviewFragment : Fragment() {
             box.addView(empty, lp(false))
             return
         }
+        val bonded = lookupBondedNamesByMac(ctx)
+        var hasUnresolved = false
         for (peer in peers) {
             val row = LinearLayout(ctx)
             row.orientation = LinearLayout.HORIZONTAL
@@ -2266,7 +2363,9 @@ class OverviewFragment : Fragment() {
             row.addView(iconChip, ilp)
 
             val mac = peer.macString()
-            val displayName = peer.name.ifBlank { Lang.t("未知设备", "未知裝置", "Unknown device") }
+            val resolvedName = displayNameForPeer(ctx, peer, bonded)
+            if (resolvedName == null) hasUnresolved = true
+            val displayName = resolvedName ?: Lang.t("未知设备", "未知裝置", "Unknown device")
             val textCol = LinearLayout(ctx)
             textCol.orientation = LinearLayout.VERTICAL
             val nameTv = TextView(ctx)
@@ -2298,6 +2397,9 @@ class OverviewFragment : Fragment() {
             row.addView(disconnectBtn, LinearLayout.LayoutParams(-2, -2))
             box.addView(row, lp(false))
         }
+        if (hasUnresolved) {
+            ensureLocalBtAddress(ctx)
+        }
     }
 
     private fun rebuildDualTimeoutRow(timeout: Int, gaiaReady: Boolean) {
@@ -2306,18 +2408,18 @@ class OverviewFragment : Fragment() {
         val pal = ThemeUtil.Palette(act)
         slot.removeAllViews()
         val items = arrayOf(
-            Lang.t("档位 0", "檔位 0", "Level 0"),
-            Lang.t("档位 1", "檔位 1", "Level 1"),
-            Lang.t("档位 2", "檔位 2", "Level 2"),
-            Lang.t("档位 3", "檔位 3", "Level 3"),
-            Lang.t("档位 4", "檔位 4", "Level 4")
+            Lang.t("关闭", "關閉", "Off"),
+            Lang.t("5 分钟", "5 分鐘", "5 min"),
+            Lang.t("10 分钟", "10 分鐘", "10 min"),
+            Lang.t("30 分钟", "30 分鐘", "30 min"),
+            Lang.t("60 分钟", "60 分鐘", "60 min")
         )
         val selected = if (timeout in items.indices) timeout else -1
         val row = M3Ui.dropdownRow(
             act,
             pal,
             Lang.t("断连超时", "斷線逾時", "Disconnect timeout"),
-            Lang.t("原始档位（时长待真机确认）", "原始檔位（時長待實機確認）", "Raw level (duration TBD)"),
+            Lang.t("超时未连接第二台设备时自动关闭", "逾時未連線第二台裝置時自動關閉", "Auto-disable when no second device connects"),
             items,
             selected
         ) { pick ->
@@ -2342,7 +2444,7 @@ class OverviewFragment : Fragment() {
         val ctx = context ?: return
         val gaia = GaiaBleClient.getInstance()
         if (!isResumed || view == null || dualPeerDialog != null || !gaia.isGaiaReady()) return
-        val label = peer.name.ifBlank { peer.macString() }
+        val label = displayNameForPeer(ctx, peer) ?: peer.macString()
         val dialog = MaterialAlertDialogBuilder(ctx)
             .setTitle(Lang.t("断开设备", "中斷裝置連線", "Disconnect device"))
             .setMessage(Lang.t(

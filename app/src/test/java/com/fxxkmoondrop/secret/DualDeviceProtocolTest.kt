@@ -233,6 +233,45 @@ class DualDeviceProtocolTest {
     }
 
     @Test
+    fun resolvePeerName_prefersPhoneRecordsThenLocalAddressThenEarbudAndCache() {
+        val macBytes = byteArrayOf(0x98.toByte(), 0x55, 0x5B, 0x1C, 0x43, 0xE9.toByte())
+        val blankPeer = GaiaCommands.ConnectedPeer(1, macBytes, "")
+        val namedPeer = GaiaCommands.ConnectedPeer(1, macBytes, "EarbudName")
+
+        // 1. Phone bonded device record wins over earbud name
+        assertEquals(
+            "My Phone Alias",
+            DualDeviceState.resolvePeerName(
+                namedPeer,
+                bondedNamesByMac = mapOf("98:55:5B:1C:43:E9" to "My Phone Alias"),
+                localBtAddress = "98:55:5B:1C:43:E9",
+                localDeviceName = "LocalName"
+            )
+        )
+
+        // 2. Local phone BT address resolves blank earbud name
+        assertEquals(
+            "OnePlus 13T",
+            DualDeviceState.resolvePeerName(
+                blankPeer,
+                localBtAddress = "98:55:5b:1c:43:e9",
+                localDeviceName = "OnePlus 13T"
+            )
+        )
+
+        // 3. Earbud name used when no phone record matches
+        assertEquals("EarbudName", DualDeviceState.resolvePeerName(namedPeer))
+
+        // 4. Session cache fills in when earbud later omits name for same MAC
+        DualDeviceState.onPeer(0, namedPeer)
+        assertEquals("EarbudName", DualDeviceState.resolvePeerName(blankPeer))
+
+        // 5. Clear removes cache and unresolved peer returns null
+        DualDeviceState.clear()
+        assertNull(DualDeviceState.resolvePeerName(blankPeer))
+    }
+
+    @Test
     fun clientGatingPollingDisconnectAndResetFlow() {
         val probe = field("probe").get(client) as CapabilityProbe
         // 1. Authoritative feature list excluding 20: fetchDualDeviceAll sends nothing

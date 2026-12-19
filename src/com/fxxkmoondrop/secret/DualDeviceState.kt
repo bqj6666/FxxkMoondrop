@@ -17,6 +17,9 @@ object DualDeviceState {
     /** 槽位 0（cmd=5 CurrentDevice）与槽位 1（cmd=6 CurrentDeviceNext）。 */
     private val slots = arrayOfNulls<GaiaCommands.ConnectedPeer>(2)
 
+    /** 本会话内某 MAC 曾上报过的非空名称，供固件后续省略名称时回退。 */
+    private val knownNamesByMac = HashMap<String, String>()
+
     @JvmStatic
     @Synchronized
     fun onState(raw: Int): Boolean {
@@ -41,8 +44,44 @@ object DualDeviceState {
     @Synchronized
     fun onPeer(slot: Int, peer: GaiaCommands.ConnectedPeer?): Boolean {
         if (slot !in slots.indices) return false
-        slots[slot] = if (peer == null || peer.isEmptySlot) null else peer
+        val normalized = if (peer == null || peer.isEmptySlot) null else peer
+        slots[slot] = normalized
+        if (normalized != null && normalized.name.isNotBlank()) {
+            knownNamesByMac[normalized.macString().uppercase()] = normalized.name
+        }
         return true
+    }
+
+    @JvmStatic
+    @Synchronized
+    fun cachedNameFor(mac: String): String? = knownNamesByMac[mac.uppercase()]
+
+    /**
+     * 解析双设备列表中某个对端 MAC 的展示名，优先级：
+     * 1. 手机已配对设备记录的 MAC 对应名称（alias / name）
+     * 2. 本机蓝牙 MAC 命中时使用本机设备名
+     * 3. 耳机端上报的非空名称（peer.name）
+     * 4. 本会话内该 MAC 曾上报过的名称
+     * 5. 未命中返回 null（由 UI 层回退显示「未知设备」）
+     */
+    @JvmStatic
+    fun resolvePeerName(
+        peer: GaiaCommands.ConnectedPeer,
+        bondedNamesByMac: Map<String, String> = emptyMap(),
+        localBtAddress: String? = null,
+        localDeviceName: String? = null
+    ): String? {
+        val mac = peer.macString().uppercase()
+        bondedNamesByMac[mac]?.takeIf { it.isNotBlank() }?.let { return it }
+        if (!localBtAddress.isNullOrBlank() &&
+            localBtAddress.equals(mac, ignoreCase = true) &&
+            !localDeviceName.isNullOrBlank()
+        ) {
+            return localDeviceName
+        }
+        peer.name.takeIf { it.isNotBlank() }?.let { return it }
+        cachedNameFor(mac)?.takeIf { it.isNotBlank() }?.let { return it }
+        return null
     }
 
     @JvmStatic
@@ -93,5 +132,6 @@ object DualDeviceState {
         timeout = -1
         slots[0] = null
         slots[1] = null
+        knownNamesByMac.clear()
     }
 }
