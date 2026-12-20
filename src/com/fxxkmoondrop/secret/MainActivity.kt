@@ -815,10 +815,44 @@ class MainActivity : BaseFragmentActivity() {
         if (hasFocus) applyGestureExclusion()
     }
 
-    /** 全屏「从左往右划」即可唤出抽屉：不要求必须从边缘起手。 */
+    /** 全屏「从左往右划」即可唤出抽屉；悬浮底栏模式下左右滑切页。忽略滑条/横向滚动控件上的拖动。 */
     private var swipeDownX = 0f
     private var swipeDownY = 0f
     private var swipeArmed = false
+    private var swipeSuppressed = false
+    private val swipeHitLoc = IntArray(2)
+
+    fun setSwipeSuppressed(suppressed: Boolean) {
+        swipeSuppressed = suppressed
+        if (suppressed) swipeArmed = false
+    }
+
+    private fun isTouchOnHorizontalControl(root: View?, rawX: Float, rawY: Float, slopPx: Float): Boolean {
+        if (root == null || root.visibility != View.VISIBLE || !root.isShown) return false
+        root.getLocationOnScreen(swipeHitLoc)
+        val l = swipeHitLoc[0].toFloat()
+        val t = swipeHitLoc[1].toFloat()
+        val r = l + root.width
+        val b = t + root.height
+        val hitControl = root is com.google.android.material.slider.Slider ||
+            root is android.widget.AbsSeekBar ||
+            root is android.widget.HorizontalScrollView
+        if (hitControl) {
+            return rawX >= l - slopPx && rawX <= r + slopPx &&
+                rawY >= t - slopPx && rawY <= b + slopPx
+        }
+        if (rawX < l - slopPx || rawX > r + slopPx || rawY < t - slopPx || rawY > b + slopPx) {
+            return false
+        }
+        if (root is android.view.ViewGroup) {
+            for (i in root.childCount - 1 downTo 0) {
+                if (isTouchOnHorizontalControl(root.getChildAt(i), rawX, rawY, slopPx)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         val d = drawerRef
@@ -827,10 +861,13 @@ class MainActivity : BaseFragmentActivity() {
             android.view.MotionEvent.ACTION_DOWN -> {
                 swipeDownX = ev.rawX
                 swipeDownY = ev.rawY
-                swipeArmed = true
+                val slop = 12f * resources.displayMetrics.density
+                val onSlider = isTouchOnHorizontalControl(window.decorView, ev.rawX, ev.rawY, slop)
+                swipeSuppressed = onSlider
+                swipeArmed = !onSlider
             }
             android.view.MotionEvent.ACTION_MOVE -> {
-                if (!swipeArmed) return super.dispatchTouchEvent(ev)
+                if (!swipeArmed || swipeSuppressed) return super.dispatchTouchEvent(ev)
                 val dx = ev.rawX - swipeDownX
                 val dy = ev.rawY - swipeDownY
                 if (Math.abs(dy) > Math.abs(dx)) return super.dispatchTouchEvent(ev)
@@ -861,7 +898,10 @@ class MainActivity : BaseFragmentActivity() {
                 }
             }
             android.view.MotionEvent.ACTION_UP,
-            android.view.MotionEvent.ACTION_CANCEL -> swipeArmed = false
+            android.view.MotionEvent.ACTION_CANCEL -> {
+                swipeArmed = false
+                swipeSuppressed = false
+            }
         }
         return super.dispatchTouchEvent(ev)
     }

@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderEffect
@@ -333,8 +334,12 @@ object M3Blur {
 
         fun apply(crossWindowEnabled: Boolean) {
             val win = dlg.window ?: return
+            win.setFormat(PixelFormat.TRANSLUCENT)
+            win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            win.setElevation(0f)
             val active = isEnabled(ctx) && crossWindowEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
             val lp = win.attributes
+            lp.format = PixelFormat.TRANSLUCENT
             if (active) {
                 win.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
@@ -393,16 +398,21 @@ object M3Blur {
     fun applyAlertDialogBlur(dlg: AlertDialog, pal: ThemeUtil.Palette) {
         val ctx = dlg.context
         val wm = runCatching { ctx.getSystemService(WindowManager::class.java) }.getOrNull()
-        val origInsetPad = Rect()
-        runCatching { dlg.window?.decorView?.background?.getPadding(origInsetPad) }
 
         fun findIdByName(name: String): Int =
             ctx.resources.getIdentifier(name, "id", ctx.packageName)
 
         fun apply(crossWindowEnabled: Boolean) {
             val win = dlg.window ?: return
+            // Always force a translucent RGBA window surface BEFORE show() and on attach,
+            // otherwise ColorOS/Android allocates RGBX_8888 and transparent margins render solid black.
+            win.setFormat(PixelFormat.TRANSLUCENT)
+            win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            win.setElevation(0f)
+
             val active = isEnabled(ctx) && crossWindowEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
             val lp = win.attributes
+            lp.format = PixelFormat.TRANSLUCENT
             if (active) {
                 win.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
@@ -438,27 +448,16 @@ object M3Blur {
                     setStroke(strokePx, stroke)
                 }
 
-                // Clear floating window elevation/background so no rectangular shadow or double scrim shows behind corners.
-                win.setElevation(0f)
                 val decor = win.decorView
                 decor.elevation = 0f
 
+                val pad = Math.round(12f * density)
+                val content = dlg.findViewById<View>(android.R.id.content)
+                content?.background = null
+                content?.setPadding(pad, pad, pad, pad)
+
                 val parentPanel = dlg.findViewById<View>(androidx.appcompat.R.id.parentPanel)
                 if (parentPanel != null) {
-                    win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                    decor.background = null
-
-                    val content = dlg.findViewById<View>(android.R.id.content)
-                    if (content != null) {
-                        content.background = null
-                        val defaultInset = Math.round(12f * density)
-                        val padL = if (origInsetPad.left > 0) origInsetPad.left else defaultInset
-                        val padT = if (origInsetPad.top > 0) origInsetPad.top else defaultInset
-                        val padR = if (origInsetPad.right > 0) origInsetPad.right else defaultInset
-                        val padB = if (origInsetPad.bottom > 0) origInsetPad.bottom else defaultInset
-                        content.setPadding(padL, padT, padR, padB)
-                    }
-
                     val innerIds = listOf(
                         "topPanel",
                         "title_template",
@@ -493,12 +492,11 @@ object M3Blur {
                     if (parentPanel is ViewGroup) {
                         parentPanel.clipChildren = true
                     }
-                } else {
-                    val padL = if (origInsetPad.left > 0) origInsetPad.left else Math.round(10f * density)
-                    val padT = if (origInsetPad.top > 0) origInsetPad.top else Math.round(10f * density)
-                    val padR = if (origInsetPad.right > 0) origInsetPad.right else Math.round(10f * density)
-                    val padB = if (origInsetPad.bottom > 0) origInsetPad.bottom else Math.round(10f * density)
-                    win.setBackgroundDrawable(InsetDrawable(roundedBg, padL, padT, padR, padB))
+                } else if (content != null) {
+                    content.elevation = 0f
+                    content.background = roundedBg
+                    content.outlineProvider = ViewOutlineProvider.BACKGROUND
+                    content.clipToOutline = true
                 }
             }
         }

@@ -2680,16 +2680,20 @@ class OverviewFragment : Fragment() {
         slider.isTickVisible = false
         slider.contentDescription = Lang.t("提示音音量", "提示音音量", "Prompt volume")
         slider.setLabelFormatter { v -> "${v.toInt()}%" }
-        // Prevent ViewPager2 from intercepting horizontal slider drags.
+        // Prevent MainActivity full-screen swipe and parent scroll interception while dragging the slider.
         slider.setOnTouchListener { v, ev ->
+            val main = activity as? MainActivity
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    main?.setSwipeSuppressed(true)
                     v.parent?.requestDisallowInterceptTouchEvent(true)
                 }
                 MotionEvent.ACTION_UP -> {
+                    main?.setSwipeSuppressed(false)
                     v.parent?.requestDisallowInterceptTouchEvent(false)
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    main?.setSwipeSuppressed(false)
                     v.parent?.requestDisallowInterceptTouchEvent(false)
                     voiceSliderDragging = false
                 }
@@ -2711,11 +2715,13 @@ class OverviewFragment : Fragment() {
         }
         slider.addOnSliderTouchListener(object : com.google.android.material.slider.Slider.OnSliderTouchListener {
             override fun onStartTrackingTouch(s: com.google.android.material.slider.Slider) {
+                (activity as? MainActivity)?.setSwipeSuppressed(true)
                 s.parent?.requestDisallowInterceptTouchEvent(true)
                 voiceSliderDragging = true
             }
 
             override fun onStopTrackingTouch(s: com.google.android.material.slider.Slider) {
+                (activity as? MainActivity)?.setSwipeSuppressed(false)
                 s.parent?.requestDisallowInterceptTouchEvent(false)
                 voiceSliderDragging = false
                 DeviceControlBridge.setVoiceVolume(s.value.toInt())
@@ -3071,8 +3077,25 @@ class OverviewFragment : Fragment() {
                 row.setPadding(dp(6), dp(8), dp(6), dp(8))
                 row.isEnabled = gaiaReady
                 row.background = M3Ui.roundedPressRipple(ctx, pal, 12, 12)
-                row.setOnClickListener {
-                    if (gaiaReady) showTouchActionPicker(pair, ear)
+                val at = intArrayOf(0, 0)
+                var hasAt = false
+                row.setOnTouchListener { _, ev ->
+                    if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                        at[0] = ev.rawX.toInt()
+                        at[1] = ev.rawY.toInt()
+                        hasAt = true
+                    }
+                    false
+                }
+                row.setOnClickListener { v ->
+                    if (!gaiaReady) return@setOnClickListener
+                    if (!hasAt || v.width == 0) {
+                        val loc = IntArray(2)
+                        v.getLocationOnScreen(loc)
+                        at[0] = loc[0] + v.width - dp(24)
+                        at[1] = loc[1] + v.height / 2
+                    }
+                    showTouchActionPicker(v, pair, ear, at[0], at[1])
                 }
 
                 val nameTv = TextView(ctx)
@@ -3131,37 +3154,25 @@ class OverviewFragment : Fragment() {
         dialog?.dismiss()
     }
 
-    private fun showTouchActionPicker(slotPair: Int, ear: Int) {
+    private fun showTouchActionPicker(anchor: View, slotPair: Int, ear: Int, rawX: Int, rawY: Int) {
         val ctx = context ?: return
         val draft = touchDraftActions ?: return
-        if (!isResumed || view == null || touchActionDialog != null) return
+        if (!isResumed || view == null) return
         val idx = slotPair * 2 + ear
         if (idx !in draft.indices) return
         val current = draft[idx]
-        val earLabel = if (ear == 0) Lang.t("左耳", "左耳", "Left") else Lang.t("右耳", "右耳", "Right")
         val items = Array(8) { touchActionLabel(it) }
         val checked = if (current in 0..7) current else -1
-        val dialog = MaterialAlertDialogBuilder(ctx)
-            .setTitle("$earLabel · ${touchSlotLabel(slotPair)}")
-            .setSingleChoiceItems(items, checked) { d, which ->
-                if (which in 0..7 && which != current) {
-                    val updated = draft.copyOf()
-                    updated[idx] = which
-                    touchDraftActions = updated
-                    touchDraftDirty = true
-                    val ready = try { GaiaBleClient.getInstance().isGaiaReady() } catch (_: Exception) { false }
-                    renderTouchCard(ready, force = true)
-                }
-                d.dismiss()
+        M3Ui.showMenuAt(anchor, ThemeUtil.Palette(ctx), items, checked, { which ->
+            if (which in 0..7 && which != current) {
+                val updated = draft.copyOf()
+                updated[idx] = which
+                touchDraftActions = updated
+                touchDraftDirty = true
+                val ready = try { GaiaBleClient.getInstance().isGaiaReady() } catch (_: Exception) { false }
+                renderTouchCard(ready, force = true)
             }
-            .setNegativeButton(Lang.t("取消", "取消", "Cancel"), null)
-            .create()
-        touchActionDialog = dialog
-        dialog.setOnDismissListener {
-            if (touchActionDialog === dialog) touchActionDialog = null
-        }
-        M3Blur.applyAlertDialogBlur(dialog, ThemeUtil.Palette(ctx))
-        dialog.show()
+        }, rawX, rawY)
     }
 
     private fun ancSwitchOrderLabel(order: Int): String = when (order) {
@@ -3278,9 +3289,25 @@ class OverviewFragment : Fragment() {
         ancSwitchOrderVal = orderVal
         orderRow.addView(orderVal, LinearLayout.LayoutParams(-2, -2))
         orderRow.addView(md3eChevron(ctx, pal))
-        orderRow.setOnClickListener {
+        val orderAt = intArrayOf(0, 0)
+        var hasOrderAt = false
+        orderRow.setOnTouchListener { _, ev ->
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                orderAt[0] = ev.rawX.toInt()
+                orderAt[1] = ev.rawY.toInt()
+                hasOrderAt = true
+            }
+            false
+        }
+        orderRow.setOnClickListener { v ->
             if (!GaiaBleClient.getInstance().isGaiaReady()) return@setOnClickListener
-            showAncSwitchOrderDialog()
+            if (!hasOrderAt || v.width == 0) {
+                val loc = IntArray(2)
+                v.getLocationOnScreen(loc)
+                orderAt[0] = loc[0] + v.width - dp(24)
+                orderAt[1] = loc[1] + v.height / 2
+            }
+            showAncSwitchOrderMenu(v, orderAt[0], orderAt[1])
         }
         ancSwitchOrderRow = orderRow
         box.addView(orderRow, lp(false))
@@ -3335,26 +3362,17 @@ class OverviewFragment : Fragment() {
         ancSwitchOrderVal?.text = ancSwitchOrderLabel(conf.order)
     }
 
-    private fun showAncSwitchOrderDialog() {
+    private fun showAncSwitchOrderMenu(anchor: View, rawX: Int, rawY: Int) {
         val ctx = context ?: return
         val cur = DeviceControlBridge.getAncSwitchConf() ?: return
-        ancSwitchOrderDialog?.dismiss()
+        if (!isResumed || view == null) return
         val labels = Array(6) { idx -> ancSwitchOrderLabel(idx) }
-        val checked = if (cur.order in 0..5) cur.order else 0
-        val dialog = MaterialAlertDialogBuilder(ctx)
-            .setTitle(Lang.t("ANC 切换顺序", "ANC 切換順序", "ANC cycle order"))
-            .setSingleChoiceItems(labels, checked) { d, which ->
+        val checked = if (cur.order in 0..5) cur.order else -1
+        M3Ui.showMenuAt(anchor, ThemeUtil.Palette(ctx), labels, checked, { which ->
+            if (which in 0..5 && which != cur.order) {
                 DeviceControlBridge.setAncSwitchConf(cur.copy(order = which))
-                d.dismiss()
             }
-            .setNegativeButton(Lang.t("取消", "取消", "Cancel"), null)
-            .create()
-        ancSwitchOrderDialog = dialog
-        dialog.setOnDismissListener {
-            if (ancSwitchOrderDialog === dialog) ancSwitchOrderDialog = null
-        }
-        M3Blur.applyAlertDialogBlur(dialog, ThemeUtil.Palette(ctx))
-        dialog.show()
+        }, rawX, rawY)
     }
 
     private fun buildExtraFeaturesCard(root: LinearLayout, pal: ThemeUtil.Palette) {
