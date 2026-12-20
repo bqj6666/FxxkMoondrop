@@ -264,9 +264,22 @@ object GaiaCommands {
     const val ANC2_MODE_ADAPTIVE = 4
     const val ANC2_MODE_LIVE = 5
 
-    // ANC 开关配置字段（SWITCH_CONF payload 顺序）
+    // ANC 开关配置字段（SWITCH_CONF payload 顺序，核自官方 Lnd;.c / Ltd;.c）
     @JvmField
-    val ANC2_SWITCH_CONF_FIELDS = arrayOf("TP", "ORDER", "STATE", "ANC_ON", "ANC_OFF")
+    val ANC2_SWITCH_CONF_FIELDS = arrayOf("STATE", "ANC_ON", "ANC_OFF", "TP", "ORDER")
+
+    // 官方 Lw0;（byte[0..3] 开关枚举）
+    const val SWITCH_CONF_DISABLED = 0
+    const val SWITCH_CONF_ENABLED = 1
+    const val SWITCH_CONF_UNSET = 0xFF
+
+    // 官方 Ly0;（byte[4] ANC 切换顺序枚举）
+    const val SWITCH_ORDER_ON_OFF_TP = 0
+    const val SWITCH_ORDER_OFF_ON_TP = 1
+    const val SWITCH_ORDER_TP_ON_OFF = 2
+    const val SWITCH_ORDER_ON_TP_OFF = 3
+    const val SWITCH_ORDER_OFF_TP_ON = 4
+    const val SWITCH_ORDER_TP_OFF_ON = 5
 
     // ANC V1 状态
     const val ANC1_STATE_DISABLE = 0
@@ -824,6 +837,62 @@ object GaiaCommands {
     fun parseSwitchConf5(payload: ByteArray?): ByteArray? {
         val p = payload ?: return null
         return if (p.size == 5) p.copyOf() else null
+    }
+
+    /**
+     * ANC 按键设置 / 切换顺序（5 字节，核自官方 Lnd;.c / Ltd;.c / Lec;）：
+     * `[STATE, ANC_ON, ANC_OFF, TP, ORDER]`
+     * - `byte[0..3]` ∈ `{0=DISABLED, 1=ENABLED, 0xFF=UNSET}`
+     * - `byte[4]` ∈ `{0..5, 0xFF=UNSET}`
+     */
+    data class AncSwitchConf(
+        val state: Int,
+        val ancOn: Int,
+        val ancOff: Int,
+        val tp: Int,
+        val order: Int
+    ) {
+        fun normalized(): AncSwitchConf = AncSwitchConf(
+            state = if (state == SWITCH_CONF_ENABLED) SWITCH_CONF_ENABLED else SWITCH_CONF_DISABLED,
+            ancOn = if (ancOn == SWITCH_CONF_ENABLED) SWITCH_CONF_ENABLED else SWITCH_CONF_DISABLED,
+            ancOff = if (ancOff == SWITCH_CONF_ENABLED) SWITCH_CONF_ENABLED else SWITCH_CONF_DISABLED,
+            tp = if (tp == SWITCH_CONF_ENABLED) SWITCH_CONF_ENABLED else SWITCH_CONF_DISABLED,
+            order = if (order in 0..5) order else SWITCH_ORDER_ON_OFF_TP
+        )
+
+        fun toBytes(): ByteArray = byteArrayOf(
+            (state and 0xFF).toByte(),
+            (ancOn and 0xFF).toByte(),
+            (ancOff and 0xFF).toByte(),
+            (tp and 0xFF).toByte(),
+            (order and 0xFF).toByte()
+        )
+    }
+
+    @JvmStatic
+    fun parseAncSwitchConf(payload: ByteArray?): AncSwitchConf? {
+        val p = payload ?: return null
+        if (p.size != 5) return null
+        val s = p[0].toInt() and 0xFF
+        val on = p[1].toInt() and 0xFF
+        val off = p[2].toInt() and 0xFF
+        val tp = p[3].toInt() and 0xFF
+        val order = p[4].toInt() and 0xFF
+        val validFlag = { v: Int -> v == SWITCH_CONF_DISABLED || v == SWITCH_CONF_ENABLED || v == SWITCH_CONF_UNSET }
+        if (!validFlag(s) || !validFlag(on) || !validFlag(off) || !validFlag(tp)) return null
+        if (order !in 0..5 && order != SWITCH_CONF_UNSET) return null
+        return AncSwitchConf(s, on, off, tp, order)
+    }
+
+    @JvmStatic
+    fun ancSwitchConfGetPacket(feature: Int): ByteArray =
+        v3Packet(feature, C_ANC2_GET_CURRENT_ANC_SWITCH_CONF, null)
+
+    @JvmStatic
+    fun ancSwitchConfSetPacket(feature: Int, conf: AncSwitchConf): ByteArray {
+        val bytes = conf.toBytes()
+        require(parseAncSwitchConf(bytes) != null) { "Invalid ANC switch conf: ${bytes.contentToString()}" }
+        return v3Packet(feature, C_ANC2_SET_ANC_SWITCH_CONF, bytes)
     }
 
     /** 解码 TOUCHV2(5B)/TOUCHV3(7B)/TOUCHV4(5B) 手势配置（每字节高 4-bit=左耳，低 4-bit=右耳）。 */

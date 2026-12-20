@@ -135,6 +135,16 @@ class OverviewFragment : Fragment() {
     private var extraFindRightBtn: View? = null
     private var extraFindBothBtn: View? = null
     private var extraFindStopBtn: View? = null
+    private var ancSwitchCardWrapper: View? = null
+    private var ancSwitchCardSpacer: View? = null
+    private var ancSwitchSubTv: TextView? = null
+    private var ancSwitchStateSw: com.google.android.material.materialswitch.MaterialSwitch? = null
+    private var ancSwitchOnSw: com.google.android.material.materialswitch.MaterialSwitch? = null
+    private var ancSwitchOffSw: com.google.android.material.materialswitch.MaterialSwitch? = null
+    private var ancSwitchTpSw: com.google.android.material.materialswitch.MaterialSwitch? = null
+    private var ancSwitchOrderRow: View? = null
+    private var ancSwitchOrderVal: TextView? = null
+    private var ancSwitchOrderDialog: Dialog? = null
     private var devNameVal: TextView? = null
     private var devMacVal: TextView? = null
     private var devProfileVal: TextView? = null
@@ -699,6 +709,9 @@ class OverviewFragment : Fragment() {
         // 触控设置（TOUCHV4 = 31 / TOUCHV3 = 26 / TOUCHV2 = 22）：按优先级显示单张卡片
         buildTouchCard(root, pal0)
 
+        // ANC 按键设置 / 切换顺序（SWITCH_CONF 5B）：仅在收到合法 5B 配置时显示
+        buildAncSwitchConfCard(root, pal0)
+
         // 扩展 GAIA 特性（35/33/31/34）：仅在对应 Feature 被设备上报支持时显示
         buildExtraFeaturesCard(root, pal0)
 
@@ -941,6 +954,7 @@ class OverviewFragment : Fragment() {
         refreshDualDeviceCard(connected, gaiaReady)
         refreshVoiceCard(connected, gaiaReady)
         refreshTouchCard(connected, gaiaReady)
+        refreshAncSwitchConfCard(connected, gaiaReady)
         refreshExtraFeaturesCard(connected, gaiaReady)
 
         val spSwitch = card.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("dc_spatial_switch")
@@ -3030,6 +3044,187 @@ class OverviewFragment : Fragment() {
         touchActionDialog = dialog
         dialog.setOnDismissListener {
             if (touchActionDialog === dialog) touchActionDialog = null
+        }
+        M3Blur.applyAlertDialogBlur(dialog, ThemeUtil.Palette(ctx))
+        dialog.show()
+    }
+
+    private fun ancSwitchOrderLabel(order: Int): String = when (order) {
+        GaiaCommands.SWITCH_ORDER_ON_OFF_TP -> Lang.t("降噪 → 关闭 → 透传", "降噪 → 關閉 → 透傳", "ANC → Off → Transparency")
+        GaiaCommands.SWITCH_ORDER_OFF_ON_TP -> Lang.t("关闭 → 降噪 → 透传", "關閉 → 降噪 → 透傳", "Off → ANC → Transparency")
+        GaiaCommands.SWITCH_ORDER_TP_ON_OFF -> Lang.t("透传 → 降噪 → 关闭", "透傳 → 降噪 → 關閉", "Transparency → ANC → Off")
+        GaiaCommands.SWITCH_ORDER_ON_TP_OFF -> Lang.t("降噪 → 透传 → 关闭", "降噪 → 透傳 → 關閉", "ANC → Transparency → Off")
+        GaiaCommands.SWITCH_ORDER_OFF_TP_ON -> Lang.t("关闭 → 透传 → 降噪", "關閉 → 透傳 → 降噪", "Off → Transparency → ANC")
+        GaiaCommands.SWITCH_ORDER_TP_OFF_ON -> Lang.t("透传 → 关闭 → 降噪", "透傳 → 關閉 → 降噪", "Transparency → Off → ANC")
+        else -> Lang.t("未设置", "未設定", "Unset")
+    }
+
+    private fun buildAncSwitchConfCard(root: LinearLayout, pal: ThemeUtil.Palette) {
+        val ctx = requireContext()
+        val box = LinearLayout(ctx)
+        box.orientation = LinearLayout.VERTICAL
+        box.tag = "anc_switch_conf_card"
+        box.setPadding(dp(16), dp(14), dp(16), dp(10))
+
+        val title = TextView(ctx)
+        title.text = Lang.t("ANC 按键设置", "ANC 按鍵設定", "ANC button settings")
+        title.textSize = 14f
+        title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        title.setTextColor(pal.primary)
+        box.addView(title, LinearLayout.LayoutParams(-2, -2))
+
+        val sub = TextView(ctx)
+        sub.textSize = 12f
+        sub.setTextColor(pal.onVariant)
+        sub.setPadding(0, dp(2), 0, dp(6))
+        ancSwitchSubTv = sub
+        box.addView(sub, LinearLayout.LayoutParams(-1, -2))
+
+        fun addFlagRow(
+            tag: String,
+            label: String,
+            updater: (GaiaCommands.AncSwitchConf, Int) -> GaiaCommands.AncSwitchConf
+        ): com.google.android.material.materialswitch.MaterialSwitch {
+            val row = LinearLayout(ctx)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.minimumHeight = dp(48)
+            row.tag = tag
+            val tv = TextView(ctx)
+            tv.text = label
+            tv.textSize = 14f
+            tv.setTextColor(pal.onSurface)
+            row.addView(tv, LinearLayout.LayoutParams(0, -2, 1f))
+            val sw = com.google.android.material.materialswitch.MaterialSwitch(ctx)
+            sw.contentDescription = label
+            M3Ui.standardSwitch(sw, pal)
+            sw.setOnCheckedChangeListener { _, isChecked ->
+                if (!dcSwitchSyncing) {
+                    val cur = DeviceControlBridge.getAncSwitchConf() ?: return@setOnCheckedChangeListener
+                    val v = if (isChecked) GaiaCommands.SWITCH_CONF_ENABLED else GaiaCommands.SWITCH_CONF_DISABLED
+                    DeviceControlBridge.setAncSwitchConf(updater(cur, v))
+                }
+            }
+            row.addView(sw, LinearLayout.LayoutParams(-2, -2))
+            box.addView(row, lp(false))
+            return sw
+        }
+
+        ancSwitchStateSw = addFlagRow(
+            "anc_switch_state_row",
+            Lang.t("启用按键切换", "啟用按鍵切換", "Enable button switch")
+        ) { c, v -> c.copy(state = v) }
+        ancSwitchOnSw = addFlagRow(
+            "anc_switch_on_row",
+            Lang.t("包含降噪模式", "包含降噪模式", "Include ANC mode")
+        ) { c, v -> c.copy(ancOn = v) }
+        ancSwitchOffSw = addFlagRow(
+            "anc_switch_off_row",
+            Lang.t("包含关闭模式", "包含關閉模式", "Include Off mode")
+        ) { c, v -> c.copy(ancOff = v) }
+        ancSwitchTpSw = addFlagRow(
+            "anc_switch_tp_row",
+            Lang.t("包含透传模式", "包含透傳模式", "Include Transparency")
+        ) { c, v -> c.copy(tp = v) }
+
+        val div = View(ctx)
+        div.setBackgroundColor(pal.cardStroke)
+        val dlp = LinearLayout.LayoutParams(-1, M3Ui.hairline(ctx))
+        dlp.topMargin = dp(4)
+        dlp.bottomMargin = dp(4)
+        box.addView(div, dlp)
+
+        val orderRow = LinearLayout(ctx)
+        orderRow.orientation = LinearLayout.HORIZONTAL
+        orderRow.gravity = Gravity.CENTER_VERTICAL
+        orderRow.minimumHeight = dp(48)
+        orderRow.tag = "anc_switch_order_row"
+        orderRow.isClickable = true
+        orderRow.isFocusable = true
+        val orderLabel = TextView(ctx)
+        orderLabel.text = Lang.t("切换顺序", "切換順序", "Cycle order")
+        orderLabel.textSize = 14f
+        orderLabel.setTextColor(pal.onSurface)
+        orderRow.addView(orderLabel, LinearLayout.LayoutParams(0, -2, 1f))
+        val orderVal = TextView(ctx)
+        orderVal.textSize = 13f
+        orderVal.setTextColor(pal.primary)
+        ancSwitchOrderVal = orderVal
+        orderRow.addView(orderVal, LinearLayout.LayoutParams(-2, -2))
+        orderRow.setOnClickListener {
+            if (!GaiaBleClient.getInstance().isGaiaReady()) return@setOnClickListener
+            showAncSwitchOrderDialog()
+        }
+        ancSwitchOrderRow = orderRow
+        box.addView(orderRow, lp(false))
+
+        val wrap = M3Ui.wrapInCard(ctx, pal, box)
+        wrap.visibility = View.GONE
+        ancSwitchCardWrapper = wrap
+        root.addView(wrap, lp(false))
+
+        val sp = spacer(dp(8))
+        sp.visibility = View.GONE
+        ancSwitchCardSpacer = sp
+        root.addView(sp)
+    }
+
+    private fun refreshAncSwitchConfCard(connected: Boolean, gaiaReady: Boolean) {
+        val wrap = ancSwitchCardWrapper ?: return
+        val conf = if (connected) DeviceControlBridge.getAncSwitchConf() else null
+        val vis = if (conf != null) View.VISIBLE else View.GONE
+        wrap.visibility = vis
+        ancSwitchCardSpacer?.visibility = vis
+        if (conf == null) {
+            ancSwitchOrderDialog?.dismiss()
+            ancSwitchOrderDialog = null
+            return
+        }
+        val feat = DeviceControlBridge.getAncSwitchConfFeature()
+        val featTag = when (feat) {
+            GaiaConstants.FEATURE_ANC_V3 -> "ANC V3"
+            GaiaConstants.FEATURE_ANC_V2 -> "ANC V2"
+            GaiaConstants.F_AUDIO_CURATION -> "Audio Curation"
+            else -> "GAIA"
+        }
+        ancSwitchSubTv?.text = featTag
+
+        fun syncSw(sw: com.google.android.material.materialswitch.MaterialSwitch?, raw: Int) {
+            val checked = raw == GaiaCommands.SWITCH_CONF_ENABLED
+            sw?.let { s ->
+                s.isEnabled = gaiaReady
+                if (s.isChecked != checked) {
+                    dcSwitchSyncing = true
+                    try { s.isChecked = checked } finally { dcSwitchSyncing = false }
+                }
+            }
+        }
+        syncSw(ancSwitchStateSw, conf.state)
+        syncSw(ancSwitchOnSw, conf.ancOn)
+        syncSw(ancSwitchOffSw, conf.ancOff)
+        syncSw(ancSwitchTpSw, conf.tp)
+        ancSwitchOrderRow?.isEnabled = gaiaReady
+        ancSwitchOrderRow?.alpha = if (gaiaReady) 1f else 0.45f
+        ancSwitchOrderVal?.text = ancSwitchOrderLabel(conf.order)
+    }
+
+    private fun showAncSwitchOrderDialog() {
+        val ctx = context ?: return
+        val cur = DeviceControlBridge.getAncSwitchConf() ?: return
+        ancSwitchOrderDialog?.dismiss()
+        val labels = Array(6) { idx -> ancSwitchOrderLabel(idx) }
+        val checked = if (cur.order in 0..5) cur.order else 0
+        val dialog = MaterialAlertDialogBuilder(ctx)
+            .setTitle(Lang.t("ANC 切换顺序", "ANC 切換順序", "ANC cycle order"))
+            .setSingleChoiceItems(labels, checked) { d, which ->
+                DeviceControlBridge.setAncSwitchConf(cur.copy(order = which))
+                d.dismiss()
+            }
+            .setNegativeButton(Lang.t("取消", "取消", "Cancel"), null)
+            .create()
+        ancSwitchOrderDialog = dialog
+        dialog.setOnDismissListener {
+            if (ancSwitchOrderDialog === dialog) ancSwitchOrderDialog = null
         }
         M3Blur.applyAlertDialogBlur(dialog, ThemeUtil.Palette(ctx))
         dialog.show()

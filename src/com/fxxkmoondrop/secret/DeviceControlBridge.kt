@@ -128,6 +128,9 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     fun isAnc3AntiWindKnown(): Boolean = ExtendedFeaturesState.isAnc3AntiWindKnown()
     fun isAnc3AntiWindOn(): Boolean = ExtendedFeaturesState.isAnc3AntiWindOn()
     fun getAnc3SwitchConf(): ByteArray? = ExtendedFeaturesState.getAnc3SwitchConf()
+    fun getAncSwitchConf(): GaiaCommands.AncSwitchConf? =
+        GaiaCommands.parseAncSwitchConf(ExtendedFeaturesState.getAncSwitchConf())
+    fun getAncSwitchConfFeature(): Int = ExtendedFeaturesState.getAncSwitchConfFeature()
     fun getTouch2DefaultActions(): IntArray? = ExtendedFeaturesState.getTouch2DefaultActions()
     fun getTouch2CurrentActions(): IntArray? = ExtendedFeaturesState.getTouch2CurrentActions()
     fun getTouch3DefaultActions(): IntArray? = ExtendedFeaturesState.getTouch3DefaultActions()
@@ -210,6 +213,10 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
 
     override fun onAnc3SwitchConfResult(conf5: ByteArray) {
         if (ExtendedFeaturesState.onAnc3SwitchConf(conf5)) notifyStateChanged()
+    }
+
+    override fun onAncSwitchConfResult(feature: Int, conf5: ByteArray) {
+        if (ExtendedFeaturesState.onAncSwitchConf(feature, conf5)) notifyStateChanged()
     }
 
     override fun onTouch2DefaultActionsResult(actions10: IntArray) {
@@ -415,6 +422,16 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     }
 
     @JvmStatic
+    fun setAncSwitchConf(conf: GaiaCommands.AncSwitchConf) {
+        GaiaBleClient.getInstance().setAncSwitchConf(conf.toBytes())
+    }
+
+    @JvmStatic
+    fun fetchAncSwitchConf() {
+        GaiaBleClient.getInstance().fetchAncSwitchConf()
+    }
+
+    @JvmStatic
     fun setTouch4KnockEnabled(enabled: Boolean) {
         Log.d(TAG, "setTouch4KnockEnabled=" + enabled)
         GaiaBleClient.getInstance().setTouch4KnockState(enabled)
@@ -474,6 +491,8 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
             if (c.shouldQueryFeature(GaiaCommands.F_ANC_V3)) {
                 c.fetchAnc3AntiWind()
                 c.fetchAnc3SwitchConf()
+            } else if (c.resolveAncSwitchConfFeature() >= 0) {
+                c.fetchAncSwitchConf()
             }
             if (c.shouldQueryFeature(GaiaCommands.F_TOUCHV2)) {
                 c.fetchTouch2DefaultActions()

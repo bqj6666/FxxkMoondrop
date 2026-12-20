@@ -121,7 +121,7 @@ class GaiaPacketHandler(
                             modeNotification)) {
                 val switchConfig = command == GaiaConstants.CMD_AC_GET_SWITCH_CONF ||
                         command == GaiaConstants.CMD_AC_SET_SWITCH_CONF
-                if (payload.isEmpty()) return
+                if (payload.isEmpty() && !(command == GaiaConstants.CMD_AC_SET_SWITCH_CONF && type == GaiaConstants.TYPE_RESPONSE)) return
                 if (!switchConfig) {
                     if ((payload[0].toInt() and 0xFF) !in 0..5) return
                     // ANC_V2 的 GET_CURRENT_MODE 是单字节（保持原严格校验）；
@@ -132,11 +132,25 @@ class GaiaPacketHandler(
                 // A response to command 1 is not a MODE_CHANGE notification.
                 probe.handleAncProbeResponse(feature, command)
 
-                // cmd=41/42 返回的是 settledActions 字节流，与 cmd=3 的 Mode 单字节语义不同。
-                // 仅记录原始字节做证据，不调用 parseAncMode（避免用 V1 映射误判降噪状态）。
+                // cmd=41/42 返回的是 SWITCH_CONF 字节流，与 cmd=3 的 Mode 单字节语义不同。
+                // 仅当严格符合官方 5B 结构（STATE/ANC_ON/ANC_OFF/TP/ORDER）时更新状态，不调用 parseAncMode。
                 if (switchConfig) {
-                    Log.d(TAG, "ANC switch conf RX cmd=0x" + Integer.toHexString(command) +
-                            " payload=" + payload.contentToString() + " hex=" + AppLog.hex(payload))
+                    val hex = AppLog.hex(payload)
+                    Log.d(TAG, "ANC switch conf RX feat=$feature cmd=0x" + Integer.toHexString(command) +
+                            " payload=" + payload.contentToString() + " hex=" + hex)
+                    AppLog.d(TAG, "ancSwitchConf feat=$feature cmd=0x${Integer.toHexString(command)} hex=$hex")
+                    if (command == GaiaConstants.CMD_AC_GET_SWITCH_CONF) {
+                        val parsed = GaiaCommands.parseAncSwitchConf(payload)
+                        if (parsed != null) {
+                            val bytes = parsed.toBytes()
+                            ExtendedFeaturesState.onAncSwitchConf(feature, bytes)
+                            deviceControlCallbackProvider()?.let { cb ->
+                                handler.post { cb.onAncSwitchConfResult(feature, bytes) }
+                            }
+                        }
+                    } else if (type == GaiaConstants.TYPE_RESPONSE) {
+                        onExtraFeatureSetAck(feature, command)
+                    }
                 } else {
                     parseAncMode(payload)
                 }
@@ -331,8 +345,15 @@ class GaiaPacketHandler(
                             Log.d(TAG, "ANC_V3 switch conf RX=" + AppLog.hex(conf))
                             ExtendedFeaturesState.onAnc3SwitchConf(conf)
                             probe.onFeatureResponseSeen(GaiaConstants.FEATURE_ANC_V3)
+                            val parsed = GaiaCommands.parseAncSwitchConf(conf)
+                            if (parsed != null) {
+                                ExtendedFeaturesState.onAncSwitchConf(feature, conf)
+                            }
                             deviceControlCallbackProvider()?.let { cb ->
-                                handler.post { cb.onAnc3SwitchConfResult(conf) }
+                                handler.post {
+                                    cb.onAnc3SwitchConfResult(conf)
+                                    if (parsed != null) cb.onAncSwitchConfResult(feature, conf)
+                                }
                             }
                         }
                     }

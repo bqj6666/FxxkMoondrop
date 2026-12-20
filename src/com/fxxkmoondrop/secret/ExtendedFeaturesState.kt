@@ -11,6 +11,8 @@ object ExtendedFeaturesState {
     @Volatile private var dualMicEncState: Int = -1
     @Volatile private var anc3AntiWindState: Int = -1
     @Volatile private var anc3SwitchConf: ByteArray? = null
+    @Volatile private var ancSwitchConf: ByteArray? = null
+    @Volatile private var ancSwitchConfFeature: Int = -1
     @Volatile private var touch2DefaultActions: IntArray? = null
     @Volatile private var touch2CurrentActions: IntArray? = null
     @Volatile private var touch3DefaultActions: IntArray? = null
@@ -49,6 +51,15 @@ object ExtendedFeaturesState {
     fun onAnc3SwitchConf(conf: ByteArray?): Boolean {
         if (conf == null || conf.size != 5) return false
         anc3SwitchConf = conf.copyOf()
+        return true
+    }
+
+    @JvmStatic
+    @Synchronized
+    fun onAncSwitchConf(feature: Int, conf: ByteArray?): Boolean {
+        if (conf == null || GaiaCommands.parseAncSwitchConf(conf) == null) return false
+        ancSwitchConfFeature = feature
+        ancSwitchConf = conf.copyOf()
         return true
     }
 
@@ -117,6 +128,8 @@ object ExtendedFeaturesState {
     @JvmStatic @Synchronized fun isAnc3AntiWindOn(): Boolean = anc3AntiWindState == 1
 
     @JvmStatic @Synchronized fun getAnc3SwitchConf(): ByteArray? = anc3SwitchConf?.copyOf()
+    @JvmStatic @Synchronized fun getAncSwitchConf(): ByteArray? = ancSwitchConf?.copyOf()
+    @JvmStatic @Synchronized fun getAncSwitchConfFeature(): Int = ancSwitchConfFeature
 
     @JvmStatic @Synchronized fun getTouch2DefaultActions(): IntArray? = touch2DefaultActions?.copyOf()
     @JvmStatic @Synchronized fun getTouch2CurrentActions(): IntArray? = touch2CurrentActions?.copyOf()
@@ -143,6 +156,8 @@ object ExtendedFeaturesState {
         dualMicEncState = -1
         anc3AntiWindState = -1
         anc3SwitchConf = null
+        ancSwitchConf = null
+        ancSwitchConfFeature = -1
         touch2DefaultActions = null
         touch2CurrentActions = null
         touch3DefaultActions = null

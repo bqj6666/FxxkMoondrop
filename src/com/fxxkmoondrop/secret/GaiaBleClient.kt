@@ -81,6 +81,7 @@ class GaiaBleClient private constructor(
         fun onDualMicEncResult(state: Int) {}
         fun onAnc3AntiWindResult(state: Int) {}
         fun onAnc3SwitchConfResult(conf5: ByteArray) {}
+        fun onAncSwitchConfResult(feature: Int, conf5: ByteArray) {}
         fun onTouch2DefaultActionsResult(actions10: IntArray) {}
         fun onTouch2CurrentActionsResult(actions10: IntArray) {}
         fun onTouch3DefaultActionsResult(actions14: IntArray) {}
@@ -1806,6 +1807,50 @@ class GaiaBleClient private constructor(
         writeCommand(GaiaConstants.FEATURE_ANC_V3, GaiaConstants.CMD_ANC3_SET_SWITCH_CONF, conf5.copyOf())
     }
 
+    @Synchronized
+    fun resolveAncSwitchConfFeature(): Int {
+        val seen = ExtendedFeaturesState.getAncSwitchConfFeature()
+        if (seen >= 0 && (hasFeature(seen) || ExtendedFeaturesState.getAncSwitchConf() != null)) return seen
+        return when {
+            shouldQueryFeature(GaiaCommands.F_ANC_V3) && hasFeature(GaiaCommands.F_ANC_V3) -> GaiaConstants.FEATURE_ANC_V3
+            shouldQueryFeature(GaiaCommands.F_ANC_V2) && hasFeature(GaiaCommands.F_ANC_V2) -> GaiaConstants.FEATURE_ANC_V2
+            shouldQueryFeature(GaiaCommands.F_AUDIO_CURATION) && hasFeature(GaiaCommands.F_AUDIO_CURATION) -> GaiaConstants.F_AUDIO_CURATION
+            else -> -1
+        }
+    }
+
+    @Synchronized
+    fun fetchAncSwitchConf(featureOverride: Int = -1) {
+        if (simConnected) {
+            val cur = ExtendedFeaturesState.getAncSwitchConf()
+                ?: byteArrayOf(1, 1, 1, 1, 0)
+            val feat = if (featureOverride >= 0) featureOverride else GaiaConstants.F_AUDIO_CURATION
+            ExtendedFeaturesState.onAncSwitchConf(feat, cur)
+            dcBridge?.onAncSwitchConfResult(feat, cur.copyOf())
+            return
+        }
+        if (!isGaiaReady()) return
+        val feat = if (featureOverride >= 0) featureOverride else resolveAncSwitchConfFeature()
+        if (feat < 0) return
+        writeCommand(feat, GaiaConstants.CMD_AC_GET_SWITCH_CONF, ByteArray(0))
+    }
+
+    @Synchronized
+    fun setAncSwitchConf(conf5: ByteArray, featureOverride: Int = -1) {
+        val parsed = GaiaCommands.parseAncSwitchConf(conf5) ?: return
+        val bytes = parsed.toBytes()
+        val feat = if (featureOverride >= 0) featureOverride else resolveAncSwitchConfFeature()
+        if (feat < 0) return
+        if (simConnected) {
+            ExtendedFeaturesState.onAncSwitchConf(feat, bytes)
+            dcBridge?.onAncSwitchConfResult(feat, bytes.copyOf())
+            return
+        }
+        if (!isGaiaReady()) return
+        AppLog.d(GaiaConstants.TAG, "ancSwitchConfSet feat=$feat hex=${AppLog.hex(bytes)}")
+        writeCommand(feat, GaiaConstants.CMD_AC_SET_SWITCH_CONF, bytes)
+    }
+
     // ── 触控 V4（feature 31 / 0x1F，官方 Leg5; + Lr15;）──
 
     // ── 触控 V2（feature 22 / 0x16，官方 Lag5; + Lr15; + Lxi4;）──
@@ -1990,6 +2035,9 @@ class GaiaBleClient private constructor(
                 fetchAnc3AntiWind()
             feature == GaiaConstants.FEATURE_ANC_V3 && command == GaiaConstants.CMD_ANC3_SET_SWITCH_CONF ->
                 fetchAnc3SwitchConf()
+            (feature == GaiaConstants.FEATURE_ANC_V2 || feature == GaiaConstants.F_AUDIO_CURATION) &&
+                command == GaiaConstants.CMD_AC_SET_SWITCH_CONF ->
+                fetchAncSwitchConf(feature)
             feature == GaiaConstants.FEATURE_TOUCHV2 && command == GaiaConstants.CMD_TOUCH2_SET_CURRENT_ACTION ->
                 fetchTouch2CurrentActions()
             feature == GaiaConstants.FEATURE_TOUCHV3 && command == GaiaConstants.CMD_TOUCH3_SET_CURRENT_ACTION ->

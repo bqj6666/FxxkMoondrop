@@ -197,6 +197,68 @@ class ExtendedFeaturesProtocolTest {
     }
 
     @Test
+    fun ancSwitchConf_matchesOfficialFieldOrderAndValidatesBytes() {
+        assertArrayEquals(
+            arrayOf("STATE", "ANC_ON", "ANC_OFF", "TP", "ORDER"),
+            GaiaCommands.ANC2_SWITCH_CONF_FIELDS
+        )
+        assertNull(GaiaCommands.parseAncSwitchConf(byteArrayOf(1, 1, 1, 1)))
+        assertNull(GaiaCommands.parseAncSwitchConf(byteArrayOf(1, 2, 1, 1, 0)))
+        assertNull(GaiaCommands.parseAncSwitchConf(byteArrayOf(1, 1, 1, 1, 6)))
+
+        val parsed = GaiaCommands.parseAncSwitchConf(
+            byteArrayOf(1, 0, 1, 0xFF.toByte(), GaiaCommands.SWITCH_ORDER_TP_OFF_ON.toByte())
+        )!!
+        assertEquals(1, parsed.state)
+        assertEquals(0, parsed.ancOn)
+        assertEquals(1, parsed.ancOff)
+        assertEquals(0xFF, parsed.tp)
+        assertEquals(5, parsed.order)
+        val norm = parsed.normalized()
+        assertEquals(0, norm.tp)
+
+        val pkt = GaiaCommands.ancSwitchConfSetPacket(GaiaConstants.F_AUDIO_CURATION, parsed)
+        assertEquals(9, pkt.size)
+        assertArrayEquals(byteArrayOf(1, 0, 1, 0xFF.toByte(), 5), pkt.copyOfRange(4, 9))
+
+        val probe = CapabilityProbe(Handler(), { true }, { true }) { _, _, _ -> }
+        val acks = mutableListOf<Pair<Int, Int>>()
+        val handler = GaiaPacketHandler(
+            Handler(), { null }, { null }, probe,
+            { AncProfileLib.DEFAULT_MAP }, { null }, { _, _ -> }, { null },
+            onExtraFeatureSetAck = { f, c -> acks.add(f to c) }
+        )
+        handler.handlePacket(
+            GaiaCommands.v3PacketVendor(
+                GaiaConstants.GAIA_VENDOR,
+                GaiaConstants.F_AUDIO_CURATION,
+                GaiaCommands.TYPE_RESPONSE,
+                GaiaConstants.CMD_AC_GET_SWITCH_CONF,
+                byteArrayOf(1, 1, 0, 1, 3)
+            )
+        )
+        assertEquals(GaiaConstants.F_AUDIO_CURATION, ExtendedFeaturesState.getAncSwitchConfFeature())
+        assertArrayEquals(byteArrayOf(1, 1, 0, 1, 3), ExtendedFeaturesState.getAncSwitchConf())
+
+        handler.handlePacket(
+            GaiaCommands.v3PacketVendor(
+                GaiaConstants.GAIA_VENDOR,
+                GaiaConstants.F_AUDIO_CURATION,
+                GaiaCommands.TYPE_RESPONSE,
+                GaiaConstants.CMD_AC_SET_SWITCH_CONF,
+                byteArrayOf()
+            )
+        )
+        assertEquals(
+            listOf(GaiaConstants.F_AUDIO_CURATION to GaiaConstants.CMD_AC_SET_SWITCH_CONF),
+            acks
+        )
+        ExtendedFeaturesState.clear()
+        assertNull(ExtendedFeaturesState.getAncSwitchConf())
+        assertEquals(-1, ExtendedFeaturesState.getAncSwitchConfFeature())
+    }
+
+    @Test
     fun clientMethodsSendExpectedFramesAndDisconnectClearsState() {
         val actions = intArrayOf(0, 1, 2, 3, 4, 5, 6, 7, 7, 0)
         client.fetchDualMicEnc()
