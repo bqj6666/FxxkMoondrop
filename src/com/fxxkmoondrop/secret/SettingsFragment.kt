@@ -136,6 +136,14 @@ class SettingsFragment : Fragment() {
                     startActivity(android.content.Intent(requireContext(), ThemeSettingsActivity::class.java))
                 })
 
+        val cardsEntry = M3Ui.navRow(requireActivity(), pal,
+                R.drawable.ic_tune,
+                Lang.t("管理卡片", "管理卡片", "Manage cards"),
+                null,
+                Runnable {
+                    startActivity(android.content.Intent(requireContext(), OverviewCardsActivity::class.java))
+                })
+
         // 语言：区域设置与主题同类 → 与 主题 / 动态取色 / AMOLED 放进**同一张卡**（同一分组）。
         val langRow = M3Ui.dropdownRow(requireActivity(), pal,
                 Lang.t("语言 / Language", "Language"),
@@ -148,7 +156,7 @@ class SettingsFragment : Fragment() {
             scheduleRebuild(0L)
         }
         appear.addView(
-            M3Ui.groupCard(requireActivity(), pal, themeEntry, langRow),
+            M3Ui.groupCard(requireActivity(), pal, themeEntry, cardsEntry, langRow),
             LinearLayout.LayoutParams(-1, -2),
         )
         box.addView(appear, LinearLayout.LayoutParams(-1, -2))

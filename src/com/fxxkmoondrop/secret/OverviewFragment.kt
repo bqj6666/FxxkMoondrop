@@ -139,13 +139,15 @@ class OverviewFragment : Fragment() {
     private var ancSwitchCardWrapper: View? = null
     private var ancSwitchCardSpacer: View? = null
     private var ancSwitchSubTv: TextView? = null
-    private var ancSwitchStateSw: com.google.android.material.materialswitch.MaterialSwitch? = null
     private var ancSwitchOnSw: com.google.android.material.materialswitch.MaterialSwitch? = null
     private var ancSwitchOffSw: com.google.android.material.materialswitch.MaterialSwitch? = null
     private var ancSwitchTpSw: com.google.android.material.materialswitch.MaterialSwitch? = null
     private var ancSwitchOrderRow: View? = null
     private var ancSwitchOrderVal: TextView? = null
     private var ancSwitchOrderDialog: Dialog? = null
+    private var overviewCardsHost: LinearLayout? = null
+    private val overviewCardSlots = LinkedHashMap<String, LinearLayout>()
+    private var lastOverviewLayoutSig: String? = null
     private var devNameVal: TextView? = null
     private var devMacVal: TextView? = null
     private var devProfileVal: TextView? = null
@@ -342,22 +344,39 @@ class OverviewFragment : Fragment() {
         // ── alpha2.41.10: 主界面「开始/停止后台监听」按钮已移除 ──
         // 监听启停统一由 设置 → 行为 → 后台监听 总开关控制，避免两处重复入口。
 
-        // ── alpha2.4: 运行状态面板（GAIA 连接 / 耳机连接 / 左右耳电量）──
-        buildStatusPanel(root)
+        // ── 可自定义排序与显隐的卡片宿主容器（参考 Pixel Watch「管理小工具」）──
+        val cardsHost = LinearLayout(requireContext())
+        cardsHost.orientation = LinearLayout.VERTICAL
+        overviewCardsHost = cardsHost
+        overviewCardSlots.clear()
+        lastOverviewLayoutSig = null
+        root.addView(cardsHost, lp(false))
 
-        val devSp = spacer(dp(16))
-        devSp.visibility = View.GONE
-        devInfoSpacer = devSp
-        root.addView(devSp)
+        fun makeCardSlot(cardId: String): LinearLayout {
+            val slot = LinearLayout(requireContext())
+            slot.orientation = LinearLayout.VERTICAL
+            slot.tag = "overview_slot_$cardId"
+            overviewCardSlots[cardId] = slot
+            return slot
+        }
+
+        // ── alpha2.4: 运行状态面板（GAIA 连接 / 耳机连接 / 左右耳电量）──
+        val statusSlot = makeCardSlot(OverviewLayoutPrefs.CARD_STATUS_PANEL)
+        buildStatusPanel(statusSlot)
 
         // ── alpha2.52: 设备信息卡（设备名称 / 设备地址 / 型号档案）——
-        // 三个值均取自既有数据源（GAIA 连接名 / HeadsetGate / 型号档案库），未连接时隐藏
-        buildDeviceInfoCard(root, includeDeviceName = !floatingNav)
+        val devInfoSlot = makeCardSlot(OverviewLayoutPrefs.CARD_DEVICE_INFO)
+        val devSp = spacer(dp(12))
+        devSp.visibility = View.GONE
+        devInfoSpacer = devSp
+        devInfoSlot.addView(devSp)
+        buildDeviceInfoCard(devInfoSlot, includeDeviceName = !floatingNav)
 
         // ── 降噪控制（GAIA 直连，整块收入毛玻璃卡片保证背景图上文字与按钮清晰可读）──
-        val ancSp = spacer(dp(16))
+        val ancSlot = makeCardSlot(OverviewLayoutPrefs.CARD_ANC_CONTROL)
+        val ancSp = spacer(dp(12))
         ancCardSpacer = ancSp
-        root.addView(ancSp)
+        ancSlot.addView(ancSp)
 
         val ancBox = LinearLayout(requireContext())
         ancBox.orientation = LinearLayout.VERTICAL
@@ -475,14 +494,14 @@ class OverviewFragment : Fragment() {
         ancBox.addView(hintTv, lp(false))
         val ancCard = M3Ui.wrapInCard(requireContext(), pal0, ancBox)
         ancCardView = ancCard
-        root.addView(ancCard, lp(false))
+        ancSlot.addView(ancCard, lp(false))
         // alpha2.26.2: 按用户设置应用抗风按钮可见性
         val showWindInit = requireContext().getSharedPreferences("cfg", 0)
                 .getBoolean("show_wind", true)
         ancWindCol?.visibility = if (showWindInit) View.VISIBLE else View.GONE
         ancAdaptCol?.visibility = View.GONE // 3.0.5: 等能力上报再决定
 
-        root.addView(spacer(dp(16)))
+        ancSlot.addView(spacer(dp(12)))
 
         // ── 3.2.12: 均衡器入口 ──
         // 均衡器走 9ECA 私有协议，只有蓝讯 / 中科系主控的型号才提供该服务（高通 GAIA 系没有）。
@@ -499,9 +518,9 @@ class OverviewFragment : Fragment() {
                 }), LinearLayout.LayoutParams(-1, -2))
         eqBox.visibility = View.GONE
         eqRow = eqBox
-        root.addView(eqRow, lp(false))
+        ancSlot.addView(eqRow, lp(false))
 
-        root.addView(spacer(dp(8)))
+        ancSlot.addView(spacer(dp(8)))
 
         // alpha2.32: 扩展设备控制（空间音频/增益/LED）—— 圆形图标按钮 + 型号档案
         val dcCard = LinearLayout(requireContext())
@@ -691,30 +710,33 @@ class OverviewFragment : Fragment() {
             dcCard.addView(dcCodecRow, LinearLayout.LayoutParams(-1, -2))
         }
 
+        val dcSlot = makeCardSlot(OverviewLayoutPrefs.CARD_DC_CONTROL)
         val dcWrap = M3Ui.wrapInCard(requireContext(), pal0, dcCard)
         dcWrap.visibility = View.GONE
         dcControlCardWrapper = dcWrap
-        root.addView(dcWrap, lp(false))
+        dcSlot.addView(dcWrap, lp(false))
         dcControlCard = dcCard
         val dcSp = spacer(dp(8))
         dcSp.visibility = View.GONE
         dcControlSpacer = dcSp
-        root.addView(dcSp)
+        dcSlot.addView(dcSp)
 
         // 双设备连接（ONEBRINGTWO = 20）：仅在 DeviceFeatures.supports(20) 为 true 时显示
-        buildDualDeviceCard(root, pal0)
+        buildDualDeviceCard(makeCardSlot(OverviewLayoutPrefs.CARD_DUAL_DEVICE), pal0)
 
         // 提示音（VOICE = 14）：开关 + 音量滑条（仅在设备支持或有真实回包时显示）
-        buildVoiceCard(root, pal0)
+        buildVoiceCard(makeCardSlot(OverviewLayoutPrefs.CARD_VOICE_PROMPT), pal0)
 
         // 触控设置（TOUCHV4 = 31 / TOUCHV3 = 26 / TOUCHV2 = 22）：按优先级显示单张卡片
-        buildTouchCard(root, pal0)
+        buildTouchCard(makeCardSlot(OverviewLayoutPrefs.CARD_TOUCH_GESTURE), pal0)
 
         // ANC 按键设置 / 切换顺序（SWITCH_CONF 5B）：仅在收到合法 5B 配置时显示
-        buildAncSwitchConfCard(root, pal0)
+        buildAncSwitchConfCard(makeCardSlot(OverviewLayoutPrefs.CARD_ANC_SWITCH_CONF), pal0)
 
         // 扩展 GAIA 特性（35/33/31/34）：仅在对应 Feature 被设备上报支持时显示
-        buildExtraFeaturesCard(root, pal0)
+        buildExtraFeaturesCard(makeCardSlot(OverviewLayoutPrefs.CARD_EXTRA_FEATURES), pal0)
+
+        applyOverviewCardLayout(force = true)
 
         // 3.3.2: 设备被跳过时的主动提示（issue #12 教训）。
         //
@@ -764,6 +786,19 @@ class OverviewFragment : Fragment() {
         root.addView(refreshBox, LinearLayout.LayoutParams(-2, -2).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             topMargin = dp(8)
+        })
+
+        val manageCardsBtn = M3Ui.textActionButton(
+            requireContext(),
+            pal0,
+            Lang.t("管理卡片", "管理卡片", "Manage cards")
+        ) {
+            startActivity(Intent(requireContext(), OverviewCardsActivity::class.java))
+        }
+        manageCardsBtn.textSize = 13f
+        root.addView(manageCardsBtn, LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(2)
         })
 
         val guideSp = spacer(dp(16))
@@ -1406,8 +1441,25 @@ class OverviewFragment : Fragment() {
         return 0xFF000000.toInt() or (r shl 16) or (g shl 8) or b
     }
 
+    private fun applyOverviewCardLayout(force: Boolean = false) {
+        val ctx = context ?: return
+        val host = overviewCardsHost ?: return
+        val order = OverviewLayoutPrefs.loadOrder(ctx)
+        val hidden = OverviewLayoutPrefs.loadHidden(ctx)
+        val sig = OverviewLayoutPrefs.layoutSignature(order, hidden)
+        if (!force && sig == lastOverviewLayoutSig) return
+        lastOverviewLayoutSig = sig
+        host.removeAllViews()
+        for (id in order) {
+            val slot = overviewCardSlots[id] ?: continue
+            slot.visibility = if (id in hidden) View.GONE else View.VISIBLE
+            host.addView(slot, lp(false))
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        applyOverviewCardLayout()
         GaiaBleClient.getInstance().setCallback(gaiaUiCallback)
         try {
             HookIpc.registerInternal(requireContext(), macUpdReceiver,
@@ -1518,12 +1570,14 @@ class OverviewFragment : Fragment() {
         ancSwitchCardWrapper = null
         ancSwitchCardSpacer = null
         ancSwitchSubTv = null
-        ancSwitchStateSw = null
         ancSwitchOnSw = null
         ancSwitchOffSw = null
         ancSwitchTpSw = null
         ancSwitchOrderRow = null
         ancSwitchOrderVal = null
+        overviewCardsHost = null
+        overviewCardSlots.clear()
+        lastOverviewLayoutSig = null
         codecQuerying = false
         super.onDestroyView()
         DeviceControlBridge.setStateListener(null)
@@ -2264,7 +2318,7 @@ class OverviewFragment : Fragment() {
             pal,
             R.drawable.ic_devices,
             Lang.t("双设备连接", "雙裝置連線", "Dual device"),
-            Lang.t("连接状态待读取", "連線狀態待讀取", "Waiting for device state"),
+            Lang.t("读取中…", "讀取中…", "Loading…"),
             sw
         )
         dualStateSub = sub
@@ -2329,9 +2383,9 @@ class OverviewFragment : Fragment() {
         val stateKnown = DeviceControlBridge.isDualDeviceStateKnown()
         val enabled = DeviceControlBridge.isDualDeviceEnabled()
         dualStateSub?.text = when {
-            !stateKnown -> Lang.t("正在读取双设备状态…", "正在讀取雙裝置狀態…", "Reading dual-device state…")
-            enabled -> Lang.t("已开启，可同时连接两台设备", "已開啟，可同時連線兩台裝置", "Enabled for two devices")
-            else -> Lang.t("已关闭", "已關閉", "Disabled")
+            !stateKnown -> Lang.t("读取中…", "讀取中…", "Loading…")
+            enabled -> Lang.t("已开启", "已開啟", "On")
+            else -> Lang.t("已关闭", "已關閉", "Off")
         }
         dualSwitch?.let { sw ->
             sw.isEnabled = gaiaReady && stateKnown
@@ -2563,7 +2617,7 @@ class OverviewFragment : Fragment() {
             act,
             pal,
             Lang.t("断连超时", "斷線逾時", "Disconnect timeout"),
-            Lang.t("超时未连接第二台设备时自动关闭", "逾時未連線第二台裝置時自動關閉", "Auto-disable when no second device connects"),
+            null,
             items,
             selected
         ) { pick ->
@@ -2633,7 +2687,7 @@ class OverviewFragment : Fragment() {
             pal,
             R.drawable.ic_headphones,
             Lang.t("提示音", "提示音", "Prompt tone"),
-            Lang.t("正在读取提示音状态…", "正在讀取提示音狀態…", "Reading prompt tone…"),
+            Lang.t("读取中…", "讀取中…", "Loading…"),
             sw
         )
         voiceStateSub = sub
@@ -2650,7 +2704,7 @@ class OverviewFragment : Fragment() {
         volHeader.orientation = LinearLayout.HORIZONTAL
         volHeader.gravity = Gravity.CENTER_VERTICAL
         val volTitle = TextView(ctx)
-        volTitle.text = Lang.t("提示音音量", "提示音音量", "Prompt volume")
+        volTitle.text = Lang.t("音量", "音量", "Volume")
         volTitle.textSize = 14f
         volTitle.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         volTitle.setTextColor(pal.onSurface)
@@ -2678,7 +2732,7 @@ class OverviewFragment : Fragment() {
         slider.stepSize = 1f
         slider.value = 50f
         slider.isTickVisible = false
-        slider.contentDescription = Lang.t("提示音音量", "提示音音量", "Prompt volume")
+        slider.contentDescription = Lang.t("音量", "音量", "Volume")
         slider.setLabelFormatter { v -> "${v.toInt()}%" }
         // Prevent MainActivity full-screen swipe and parent scroll interception while dragging the slider.
         slider.setOnTouchListener { v, ev ->
@@ -2702,15 +2756,7 @@ class OverviewFragment : Fragment() {
         }
         slider.addOnChangeListener { _, v, fromUser ->
             if (fromUser) {
-                val pct = v.toInt()
-                voiceVolumeVal?.text = "$pct%"
-                if (voiceSwitch?.isChecked == true) {
-                    voiceStateSub?.text = Lang.t(
-                        "已开启 · 音量 $pct%",
-                        "已開啟 · 音量 $pct%",
-                        "Enabled · $pct%"
-                    )
-                }
+                voiceVolumeVal?.text = "${v.toInt()}%"
             }
         }
         slider.addOnSliderTouchListener(object : com.google.android.material.slider.Slider.OnSliderTouchListener {
@@ -2766,10 +2812,9 @@ class OverviewFragment : Fragment() {
         val known = conf != null
         val enabled = conf?.enabled == true
         voiceStateSub?.text = when {
-            !known -> Lang.t("正在读取提示音状态…", "正在讀取提示音狀態…", "Reading prompt tone…")
-            enabled && conf.hasVolume -> Lang.t("已开启 · 音量 ${conf.volume}%", "已開啟 · 音量 ${conf.volume}%", "Enabled · ${conf.volume}%")
-            enabled -> Lang.t("已开启", "已開啟", "Enabled")
-            else -> Lang.t("已关闭", "已關閉", "Disabled")
+            !known -> Lang.t("读取中…", "讀取中…", "Loading…")
+            enabled -> Lang.t("已开启", "已開啟", "On")
+            else -> Lang.t("已关闭", "已關閉", "Off")
         }
         voiceSwitch?.let { sw ->
             sw.isEnabled = gaiaReady && known
@@ -2806,7 +2851,7 @@ class OverviewFragment : Fragment() {
             pal,
             R.drawable.ic_sensors,
             Lang.t("触控设置", "觸控設定", "Touch controls"),
-            Lang.t("正在读取触控配置…", "正在讀取觸控設定…", "Reading touch config…")
+            Lang.t("读取中…", "讀取中…", "Loading…")
         )
         touchSubTv = sub
         box.addView(header, lp(false))
@@ -2893,7 +2938,7 @@ class OverviewFragment : Fragment() {
             renderTouchCard(ready, force = true)
             Toast.makeText(
                 ctx,
-                Lang.t("已载入默认配置，点击“应用”写入耳机", "已載入預設設定，點擊「套用」寫入耳機", "Defaults loaded. Tap Apply to write."),
+                Lang.t("已载入默认，点击应用生效", "已載入預設，點擊套用生效", "Defaults loaded"),
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -3025,11 +3070,10 @@ class OverviewFragment : Fragment() {
         if (!force && key == lastTouchRenderKey) return
         lastTouchRenderKey = key
 
-        val protoTag = "TOUCHV$version"
         touchSubTv?.text = when {
-            draft == null -> Lang.t("$protoTag · 正在读取触控配置…", "$protoTag · 正在讀取觸控設定…", "$protoTag · Reading touch config…")
-            touchDraftDirty -> Lang.t("$protoTag · 有未保存的修改", "$protoTag · 有未儲存的變更", "$protoTag · Unsaved changes")
-            else -> Lang.t("$protoTag · 点按项以修改，完成后点“应用”", "$protoTag · 點按項目修改，完成後點「套用」", "$protoTag · Tap a gesture to edit, then Apply")
+            draft == null -> Lang.t("读取中…", "讀取中…", "Loading…")
+            touchDraftDirty -> Lang.t("未保存", "未儲存", "Unsaved")
+            else -> Lang.t("点击修改", "點擊修改", "Tap to edit")
         }
 
         fun styleEarBtn(btn: TextView?, isLeft: Boolean, selected: Boolean) {
@@ -3128,9 +3172,9 @@ class OverviewFragment : Fragment() {
             if (lp1s != 0 && lp3s != 0) {
                 touchConflictTv?.visibility = View.VISIBLE
                 touchConflictTv?.text = Lang.t(
-                    "提示：同侧耳机的“长按 1 秒”和“长按 3 秒”均已配置，实际触发以固件判定为准。",
-                    "提示：同側耳機的「長按 1 秒」與「長按 3 秒」皆已設定，實際觸發以韌體判定為準。",
-                    "Note: Both 1s and 3s long press are set on this earbud; firmware decides priority."
+                    "长按 1s/3s 均已设置，以固件为准",
+                    "長按 1s/3s 皆已設定，以韌體為準",
+                    "Both 1s/3s set; firmware decides"
                 )
             } else {
                 touchConflictTv?.visibility = View.GONE
@@ -3197,7 +3241,7 @@ class OverviewFragment : Fragment() {
             pal,
             R.drawable.ic_tune,
             Lang.t("ANC 按键设置", "ANC 按鍵設定", "ANC button settings"),
-            "GAIA"
+            null
         )
         ancSwitchSubTv = sub
         box.addView(header, lp(false))
@@ -3243,21 +3287,18 @@ class OverviewFragment : Fragment() {
             return sw
         }
 
-        ancSwitchStateSw = addFlagRow(
-            "anc_switch_state_row",
-            Lang.t("启用按键切换", "啟用按鍵切換", "Enable button switch")
-        ) { c, v -> c.copy(state = v) }
+        // Note: byte[0] (STATE) is kept verbatim on writes, but omitted from UI because firmware reverts 0->1.
         ancSwitchOnSw = addFlagRow(
             "anc_switch_on_row",
-            Lang.t("包含降噪模式", "包含降噪模式", "Include ANC mode")
+            Lang.t("降噪", "降噪", "ANC")
         ) { c, v -> c.copy(ancOn = v) }
         ancSwitchOffSw = addFlagRow(
             "anc_switch_off_row",
-            Lang.t("包含关闭模式", "包含關閉模式", "Include Off mode")
+            Lang.t("关闭", "關閉", "Off")
         ) { c, v -> c.copy(ancOff = v) }
         ancSwitchTpSw = addFlagRow(
             "anc_switch_tp_row",
-            Lang.t("包含透传模式", "包含透傳模式", "Include Transparency")
+            Lang.t("透传", "透傳", "Transparency")
         ) { c, v -> c.copy(tp = v) }
 
         box.addView(md3eDivider(ctx, pal, topDp = 4, bottomDp = 4))
@@ -3334,14 +3375,7 @@ class OverviewFragment : Fragment() {
             ancSwitchOrderDialog = null
             return
         }
-        val feat = DeviceControlBridge.getAncSwitchConfFeature()
-        val featTag = when (feat) {
-            GaiaConstants.FEATURE_ANC_V3 -> "ANC V3"
-            GaiaConstants.FEATURE_ANC_V2 -> "ANC V2"
-            GaiaConstants.F_AUDIO_CURATION -> "Audio Curation"
-            else -> "GAIA"
-        }
-        ancSwitchSubTv?.text = featTag
+        ancSwitchSubTv?.visibility = View.GONE
 
         fun syncSw(sw: com.google.android.material.materialswitch.MaterialSwitch?, raw: Int) {
             val checked = raw == GaiaCommands.SWITCH_CONF_ENABLED
@@ -3353,7 +3387,6 @@ class OverviewFragment : Fragment() {
                 }
             }
         }
-        syncSw(ancSwitchStateSw, conf.state)
         syncSw(ancSwitchOnSw, conf.ancOn)
         syncSw(ancSwitchOffSw, conf.ancOff)
         syncSw(ancSwitchTpSw, conf.tp)
@@ -3433,7 +3466,7 @@ class OverviewFragment : Fragment() {
 
         val (awRow, awSw) = addSwitchRow(
             "extra_anc3_wind_row",
-            Lang.t("ANC V3 抗风噪", "ANC V3 抗風噪", "ANC V3 anti-wind")
+            Lang.t("抗风噪", "抗風噪", "Anti-wind")
         ) { on -> DeviceControlBridge.setAnc3AntiWindEnabled(on) }
         extraAnc3WindRow = awRow
         extraAnc3WindSwitch = awSw
