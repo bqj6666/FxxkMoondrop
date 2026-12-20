@@ -21,14 +21,73 @@ object ExtendedFeaturesState {
     @Volatile private var touch4DefaultActions: IntArray? = null
     @Volatile private var touch4CurrentActions: IntArray? = null
     @Volatile private var voiceConf: GaiaCommands.VoiceConf? = null
+    private var voicePendingCount: Int = 0
+    private var voicePendingUntilMs: Long = 0L
+
+    private fun isValidVoiceConf(conf: GaiaCommands.VoiceConf?): Boolean =
+        conf != null && conf.volume in 0..GaiaCommands.VOICE_VOLUME_MAX && conf.index in 0..0xFF
 
     @JvmStatic
     @Synchronized
     fun onVoiceConf(conf: GaiaCommands.VoiceConf?): Boolean {
-        if (conf == null || conf.volume !in 0..GaiaCommands.VOICE_VOLUME_MAX || conf.index !in 0..0xFF) return false
+        if (!isValidVoiceConf(conf)) return false
         voiceConf = conf
         return true
     }
+
+    @JvmStatic
+    @Synchronized
+    @JvmOverloads
+    fun markVoiceSetPending(
+        conf: GaiaCommands.VoiceConf,
+        nowMs: Long = System.currentTimeMillis(),
+        ttlMs: Long = 2000L
+    ): Boolean {
+        if (!isValidVoiceConf(conf)) return false
+        if (nowMs >= voicePendingUntilMs) {
+            voicePendingCount = 0
+        }
+        voicePendingCount++
+        voicePendingUntilMs = nowMs + ttlMs
+        voiceConf = conf
+        return true
+    }
+
+    @JvmStatic
+    @Synchronized
+    fun onVoiceSetAck(): Boolean {
+        if (voicePendingCount > 0) {
+            voicePendingCount--
+        }
+        if (voicePendingCount == 0) {
+            voicePendingUntilMs = 0L
+            return true
+        }
+        return false
+    }
+
+    @JvmStatic
+    @Synchronized
+    @JvmOverloads
+    fun onVoiceConfFromDevice(
+        conf: GaiaCommands.VoiceConf?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!isValidVoiceConf(conf)) return false
+        if (voicePendingCount > 0 && nowMs < voicePendingUntilMs) {
+            return false
+        }
+        voicePendingCount = 0
+        voicePendingUntilMs = 0L
+        voiceConf = conf
+        return true
+    }
+
+    @JvmStatic
+    @Synchronized
+    @JvmOverloads
+    fun isVoiceSetPending(nowMs: Long = System.currentTimeMillis()): Boolean =
+        voicePendingCount > 0 && nowMs < voicePendingUntilMs
 
     @JvmStatic
     @Synchronized
@@ -166,5 +225,7 @@ object ExtendedFeaturesState {
         touch4DefaultActions = null
         touch4CurrentActions = null
         voiceConf = null
+        voicePendingCount = 0
+        voicePendingUntilMs = 0L
     }
 }

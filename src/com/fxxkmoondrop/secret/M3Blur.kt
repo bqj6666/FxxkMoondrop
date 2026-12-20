@@ -3,13 +3,17 @@ package com.fxxkmoondrop.secret
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.Shader
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.Build
 import android.os.SystemClock
@@ -19,6 +23,7 @@ import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.ListView
 import androidx.appcompat.app.AlertDialog
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -388,6 +393,11 @@ object M3Blur {
     fun applyAlertDialogBlur(dlg: AlertDialog, pal: ThemeUtil.Palette) {
         val ctx = dlg.context
         val wm = runCatching { ctx.getSystemService(WindowManager::class.java) }.getOrNull()
+        val origInsetPad = Rect()
+        runCatching { dlg.window?.decorView?.background?.getPadding(origInsetPad) }
+
+        fun findIdByName(name: String): Int =
+            ctx.resources.getIdentifier(name, "id", ctx.packageName)
 
         fun apply(crossWindowEnabled: Boolean) {
             val win = dlg.window ?: return
@@ -406,23 +416,89 @@ object M3Blur {
                 win.attributes = lp
                 win.setDimAmount(dialogDimAmount(false, pal.dark))
             }
+
             runCatching {
-                val bg = win.decorView.background
-                val shape = if (bg is InsetDrawable) bg.drawable else bg
-                if (shape is MaterialShapeDrawable) {
-                    val alpha = if (active) {
-                        frostedAlpha(
-                            SurfaceRole.DIALOG,
-                            pal.dark,
-                            pal.amoledOn,
-                            ThemeUtil.contrastLevel(ctx),
-                            transparencyPercent(ctx)
-                        )
-                    } else {
-                        255
+                val density = ctx.resources.displayMetrics.density
+                val radiusPx = M3Ui.RADIUS_DIALOG * density
+                val strokePx = Math.max(1, (1f * density).toInt())
+                val fill = resolveTintColor(
+                    pal.surfaceContainerHigh,
+                    SurfaceRole.DIALOG,
+                    pal.dark,
+                    pal.amoledOn,
+                    ThemeUtil.contrastLevel(ctx),
+                    blurred = active,
+                    transparencyPercent = transparencyPercent(ctx)
+                )
+                val stroke = borderColor(pal, active)
+                val roundedBg = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = radiusPx
+                    setColor(fill)
+                    setStroke(strokePx, stroke)
+                }
+
+                // Clear floating window elevation/background so no rectangular shadow or double scrim shows behind corners.
+                win.setElevation(0f)
+                val decor = win.decorView
+                decor.elevation = 0f
+
+                val parentPanel = dlg.findViewById<View>(androidx.appcompat.R.id.parentPanel)
+                if (parentPanel != null) {
+                    win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                    decor.background = null
+
+                    val content = dlg.findViewById<View>(android.R.id.content)
+                    if (content != null) {
+                        content.background = null
+                        val defaultInset = Math.round(12f * density)
+                        val padL = if (origInsetPad.left > 0) origInsetPad.left else defaultInset
+                        val padT = if (origInsetPad.top > 0) origInsetPad.top else defaultInset
+                        val padR = if (origInsetPad.right > 0) origInsetPad.right else defaultInset
+                        val padB = if (origInsetPad.bottom > 0) origInsetPad.bottom else defaultInset
+                        content.setPadding(padL, padT, padR, padB)
                     }
-                    shape.alpha = alpha
-                    shape.invalidateSelf()
+
+                    val innerIds = listOf(
+                        "topPanel",
+                        "title_template",
+                        "contentPanel",
+                        "scrollView",
+                        "customPanel",
+                        "custom",
+                        "buttonPanel",
+                        "select_dialog_listview"
+                    )
+                    for (name in innerIds) {
+                        val id = findIdByName(name)
+                        if (id != 0) {
+                            val v = dlg.findViewById<View>(id)
+                            v?.background = null
+                            if (v is ListView) {
+                                v.cacheColorHint = Color.TRANSPARENT
+                            }
+                        }
+                    }
+                    // Also clear parentPanel's immediate children backgrounds in case theme inflated custom wrappers.
+                    if (parentPanel is ViewGroup) {
+                        for (i in 0 until parentPanel.childCount) {
+                            parentPanel.getChildAt(i)?.background = null
+                        }
+                    }
+
+                    parentPanel.elevation = 0f
+                    parentPanel.background = roundedBg
+                    parentPanel.outlineProvider = ViewOutlineProvider.BACKGROUND
+                    parentPanel.clipToOutline = true
+                    if (parentPanel is ViewGroup) {
+                        parentPanel.clipChildren = true
+                    }
+                } else {
+                    val padL = if (origInsetPad.left > 0) origInsetPad.left else Math.round(10f * density)
+                    val padT = if (origInsetPad.top > 0) origInsetPad.top else Math.round(10f * density)
+                    val padR = if (origInsetPad.right > 0) origInsetPad.right else Math.round(10f * density)
+                    val padB = if (origInsetPad.bottom > 0) origInsetPad.bottom else Math.round(10f * density)
+                    win.setBackgroundDrawable(InsetDrawable(roundedBg, padL, padT, padR, padB))
                 }
             }
         }

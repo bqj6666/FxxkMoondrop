@@ -248,7 +248,7 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     }
 
     override fun onVoiceConfResult(conf: GaiaCommands.VoiceConf) {
-        if (ExtendedFeaturesState.onVoiceConf(conf)) notifyStateChanged()
+        if (ExtendedFeaturesState.onVoiceConfFromDevice(conf)) notifyStateChanged()
     }
 
     override fun onDeviceControlError(message: String) {
@@ -456,12 +456,14 @@ object DeviceControlBridge : GaiaBleClient.DeviceControlCallback {
     fun setVoiceEnabled(enabled: Boolean) {
         Log.d(TAG, "setVoiceEnabled=" + enabled)
         GaiaBleClient.getInstance().setVoiceEnabled(enabled)
+        if (ExtendedFeaturesState.isVoiceSetPending()) notifyStateChanged()
     }
 
     @JvmStatic
     fun setVoiceVolume(volume: Int) {
         Log.d(TAG, "setVoiceVolume=" + volume)
         GaiaBleClient.getInstance().setVoiceVolume(volume)
+        if (ExtendedFeaturesState.isVoiceSetPending()) notifyStateChanged()
     }
 
     @JvmStatic

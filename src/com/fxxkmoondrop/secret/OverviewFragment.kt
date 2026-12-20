@@ -20,6 +20,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -1512,6 +1513,17 @@ class OverviewFragment : Fragment() {
         extraFindRightBtn = null
         extraFindBothBtn = null
         extraFindStopBtn = null
+        ancSwitchOrderDialog?.dismiss()
+        ancSwitchOrderDialog = null
+        ancSwitchCardWrapper = null
+        ancSwitchCardSpacer = null
+        ancSwitchSubTv = null
+        ancSwitchStateSw = null
+        ancSwitchOnSw = null
+        ancSwitchOffSw = null
+        ancSwitchTpSw = null
+        ancSwitchOrderRow = null
+        ancSwitchOrderVal = null
         codecQuerying = false
         super.onDestroyView()
         DeviceControlBridge.setStateListener(null)
@@ -2158,34 +2170,84 @@ class OverviewFragment : Fragment() {
         dialog.show()
     }
 
+    private fun md3eDivider(ctx: Context, pal: ThemeUtil.Palette, topDp: Int = 0, bottomDp: Int = 0): View {
+        val d = View(ctx)
+        d.setBackgroundColor(M3Blur.dividerColor(pal, 0.75f))
+        val dlp = LinearLayout.LayoutParams(-1, M3Ui.hairline(ctx))
+        dlp.topMargin = dp(topDp)
+        dlp.bottomMargin = dp(bottomDp)
+        d.layoutParams = dlp
+        return d
+    }
+
+    private fun md3eCardHeader(
+        ctx: Context,
+        pal: ThemeUtil.Palette,
+        iconRes: Int,
+        titleText: String,
+        subText: String?,
+        trailing: View? = null
+    ): Pair<LinearLayout, TextView> {
+        val header = LinearLayout(ctx)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+
+        val (chipBg, chipFg) = M3Ui.iconChipColors(pal, iconRes)
+        val iconChip = FrameLayout(ctx)
+        iconChip.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(chipBg)
+        }
+        val ic = ImageView(ctx)
+        ic.setImageResource(iconRes)
+        ic.imageTintList = ColorStateList.valueOf(chipFg)
+        iconChip.addView(ic, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+        val ilp = LinearLayout.LayoutParams(dp(40), dp(40))
+        ilp.marginEnd = dp(14)
+        header.addView(iconChip, ilp)
+
+        val titleCol = LinearLayout(ctx)
+        titleCol.orientation = LinearLayout.VERTICAL
+        val title = TextView(ctx)
+        title.text = titleText
+        title.textSize = 16f
+        title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        title.setTextColor(pal.onSurface)
+        titleCol.addView(title, LinearLayout.LayoutParams(-2, -2))
+
+        val sub = TextView(ctx)
+        sub.text = subText.orEmpty()
+        sub.textSize = 12f
+        sub.setTextColor(pal.onVariant)
+        sub.setPadding(0, dp(2), 0, 0)
+        sub.visibility = if (subText.isNullOrEmpty()) View.GONE else View.VISIBLE
+        titleCol.addView(sub, LinearLayout.LayoutParams(-1, -2))
+        header.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
+
+        if (trailing != null) {
+            val tlp = LinearLayout.LayoutParams(-2, -2)
+            tlp.marginStart = dp(12)
+            header.addView(trailing, tlp)
+        }
+        return header to sub
+    }
+
+    private fun md3eChevron(ctx: Context, pal: ThemeUtil.Palette): TextView {
+        return TextView(ctx).apply {
+            text = "›"
+            textSize = 20f
+            setTextColor(pal.onVariant)
+            setPadding(dp(8), 0, 0, dp(2))
+            includeFontPadding = false
+        }
+    }
+
     private fun buildDualDeviceCard(root: LinearLayout, pal: ThemeUtil.Palette) {
         val ctx = requireContext()
         val box = LinearLayout(ctx)
         box.orientation = LinearLayout.VERTICAL
         box.tag = "dual_device_card"
         box.setPadding(dp(16), dp(16), dp(16), dp(12))
-
-        val header = LinearLayout(ctx)
-        header.orientation = LinearLayout.HORIZONTAL
-        header.gravity = Gravity.CENTER_VERTICAL
-
-        val titleCol = LinearLayout(ctx)
-        titleCol.orientation = LinearLayout.VERTICAL
-        val title = TextView(ctx)
-        title.text = Lang.t("双设备连接", "雙裝置連線", "Dual device")
-        title.textSize = 14f
-        title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        title.setTextColor(pal.primary)
-        titleCol.addView(title, LinearLayout.LayoutParams(-2, -2))
-
-        val sub = TextView(ctx)
-        sub.text = Lang.t("连接状态待读取", "連線狀態待讀取", "Waiting for device state")
-        sub.textSize = 12f
-        sub.setTextColor(pal.onVariant)
-        sub.setPadding(0, dp(2), 0, 0)
-        dualStateSub = sub
-        titleCol.addView(sub, LinearLayout.LayoutParams(-2, -2))
-        header.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
 
         val sw = com.google.android.material.materialswitch.MaterialSwitch(ctx)
         sw.tag = "dual_device_switch"
@@ -2197,21 +2259,25 @@ class OverviewFragment : Fragment() {
             }
         }
         dualSwitch = sw
-        header.addView(sw, LinearLayout.LayoutParams(-2, -2))
+        val (header, sub) = md3eCardHeader(
+            ctx,
+            pal,
+            R.drawable.ic_devices,
+            Lang.t("双设备连接", "雙裝置連線", "Dual device"),
+            Lang.t("连接状态待读取", "連線狀態待讀取", "Waiting for device state"),
+            sw
+        )
+        dualStateSub = sub
         box.addView(header, lp(false))
 
-        val divider1 = View(ctx)
-        divider1.setBackgroundColor(pal.cardStroke)
-        val d1Lp = LinearLayout.LayoutParams(-1, M3Ui.hairline(ctx))
-        d1Lp.topMargin = dp(12)
-        d1Lp.bottomMargin = dp(8)
-        box.addView(divider1, d1Lp)
+        box.addView(md3eDivider(ctx, pal, topDp = 14, bottomDp = 10))
 
         val peersTitle = TextView(ctx)
         peersTitle.text = Lang.t("已连接设备", "已連線裝置", "Connected devices")
         peersTitle.textSize = 12f
         peersTitle.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        peersTitle.setTextColor(pal.onVariant)
+        peersTitle.setTextColor(pal.primary)
+        peersTitle.setPadding(dp(2), 0, 0, dp(2))
         box.addView(peersTitle, lp(false))
 
         val peerBox = LinearLayout(ctx)
@@ -2221,11 +2287,7 @@ class OverviewFragment : Fragment() {
         dualPeerBox = peerBox
         box.addView(peerBox, lp(false))
 
-        val divider2 = View(ctx)
-        divider2.setBackgroundColor(pal.cardStroke)
-        val d2Lp = LinearLayout.LayoutParams(-1, M3Ui.hairline(ctx))
-        d2Lp.topMargin = dp(4)
-        box.addView(divider2, d2Lp)
+        box.addView(md3eDivider(ctx, pal, topDp = 4, bottomDp = 2))
 
         val timeoutSlot = LinearLayout(ctx)
         timeoutSlot.orientation = LinearLayout.VERTICAL
@@ -2398,7 +2460,8 @@ class OverviewFragment : Fragment() {
 
     private fun rebuildDualPeers(peers: List<GaiaCommands.ConnectedPeer>, gaiaReady: Boolean) {
         val box = dualPeerBox ?: return
-        val ctx = context ?: return
+        val act = activity ?: return
+        val ctx = act
         val pal = ThemeUtil.Palette(ctx)
         box.removeAllViews()
         if (peers.isEmpty()) {
@@ -2406,18 +2469,21 @@ class OverviewFragment : Fragment() {
             empty.text = Lang.t("暂无已连接设备", "暫無已連線裝置", "No connected devices")
             empty.textSize = 13f
             empty.setTextColor(pal.onVariant)
-            empty.setPadding(0, dp(6), 0, dp(6))
+            empty.setPadding(dp(2), dp(8), 0, dp(8))
             box.addView(empty, lp(false))
             return
         }
         val bonded = lookupBondedNamesByMac(ctx)
         var hasUnresolved = false
-        for (peer in peers) {
+        for ((index, peer) in peers.withIndex()) {
+            if (index > 0) {
+                box.addView(md3eDivider(ctx, pal, topDp = 2, bottomDp = 2))
+            }
             val row = LinearLayout(ctx)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
-            row.minimumHeight = dp(52)
-            row.setPadding(0, dp(4), 0, dp(4))
+            row.minimumHeight = dp(56)
+            row.setPadding(dp(2), dp(6), dp(2), dp(6))
 
             val (chipBg, chipFg) = M3Ui.iconChipColors(pal, R.drawable.ic_devices)
             val iconChip = FrameLayout(ctx)
@@ -2428,7 +2494,7 @@ class OverviewFragment : Fragment() {
             val ic = ImageView(ctx)
             ic.setImageResource(R.drawable.ic_devices)
             ic.imageTintList = ColorStateList.valueOf(chipFg)
-            iconChip.addView(ic, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            iconChip.addView(ic, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
             val ilp = LinearLayout.LayoutParams(dp(36), dp(36))
             ilp.marginEnd = dp(12)
             row.addView(iconChip, ilp)
@@ -2455,17 +2521,24 @@ class OverviewFragment : Fragment() {
             textCol.addView(macTv, LinearLayout.LayoutParams(-1, -2))
             row.addView(textCol, LinearLayout.LayoutParams(0, -2, 1f))
 
-            val disconnectBtn = M3Ui.textButton(
-                ctx,
+            val disconnectBtn = M3Ui.tonalButton(
+                act,
                 pal,
                 Lang.t("断开", "中斷", "Disconnect")
             ) {
                 confirmDisconnectPeer(peer)
             }
             disconnectBtn.tag = "dual_peer_disconnect"
+            disconnectBtn.textSize = 12f
+            disconnectBtn.setPadding(dp(14), 0, dp(14), 0)
+            disconnectBtn.minimumWidth = 0
+            disconnectBtn.insetTop = dp(4)
+            disconnectBtn.insetBottom = dp(4)
             disconnectBtn.isEnabled = gaiaReady
             disconnectBtn.alpha = if (gaiaReady) 1f else 0.45f
-            row.addView(disconnectBtn, LinearLayout.LayoutParams(-2, -2))
+            val blp = LinearLayout.LayoutParams(-2, dp(40))
+            blp.marginStart = dp(8)
+            row.addView(disconnectBtn, blp)
             box.addView(row, lp(false))
         }
         if (hasUnresolved) {
@@ -2499,7 +2572,7 @@ class OverviewFragment : Fragment() {
         if (selected < 0) {
             M3Ui.setDropdownValue(row, if (timeout >= 0) timeout.toString() else DASH)
         }
-        row.setPadding(0, dp(4), 0, 0)
+        row.setPadding(dp(2), dp(6), dp(2), dp(2))
         row.isEnabled = gaiaReady
         row.alpha = if (gaiaReady) 1f else 0.45f
         slot.addView(row, lp(false))
@@ -2545,28 +2618,6 @@ class OverviewFragment : Fragment() {
         box.tag = "voice_prompt_card"
         box.setPadding(dp(16), dp(16), dp(16), dp(12))
 
-        val header = LinearLayout(ctx)
-        header.orientation = LinearLayout.HORIZONTAL
-        header.gravity = Gravity.CENTER_VERTICAL
-
-        val titleCol = LinearLayout(ctx)
-        titleCol.orientation = LinearLayout.VERTICAL
-        val title = TextView(ctx)
-        title.text = Lang.t("提示音", "提示音", "Prompt tone")
-        title.textSize = 14f
-        title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        title.setTextColor(pal.primary)
-        titleCol.addView(title, LinearLayout.LayoutParams(-2, -2))
-
-        val sub = TextView(ctx)
-        sub.text = Lang.t("正在读取提示音状态…", "正在讀取提示音狀態…", "Reading prompt tone…")
-        sub.textSize = 12f
-        sub.setTextColor(pal.onVariant)
-        sub.setPadding(0, dp(2), 0, 0)
-        voiceStateSub = sub
-        titleCol.addView(sub, LinearLayout.LayoutParams(-2, -2))
-        header.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
-
         val sw = com.google.android.material.materialswitch.MaterialSwitch(ctx)
         sw.tag = "voice_prompt_switch"
         sw.contentDescription = Lang.t("提示音开关", "提示音開關", "Prompt tone switch")
@@ -2577,7 +2628,15 @@ class OverviewFragment : Fragment() {
             }
         }
         voiceSwitch = sw
-        header.addView(sw, LinearLayout.LayoutParams(-2, -2))
+        val (header, sub) = md3eCardHeader(
+            ctx,
+            pal,
+            R.drawable.ic_headphones,
+            Lang.t("提示音", "提示音", "Prompt tone"),
+            Lang.t("正在读取提示音状态…", "正在讀取提示音狀態…", "Reading prompt tone…"),
+            sw
+        )
+        voiceStateSub = sub
         box.addView(header, lp(false))
 
         val volWrap = LinearLayout(ctx)
@@ -2585,26 +2644,29 @@ class OverviewFragment : Fragment() {
         volWrap.tag = "voice_volume_row"
         volWrap.visibility = View.GONE
 
-        val volDivider = View(ctx)
-        volDivider.setBackgroundColor(pal.cardStroke)
-        val vdLp = LinearLayout.LayoutParams(-1, M3Ui.hairline(ctx))
-        vdLp.topMargin = dp(12)
-        vdLp.bottomMargin = dp(8)
-        volWrap.addView(volDivider, vdLp)
+        volWrap.addView(md3eDivider(ctx, pal, topDp = 14, bottomDp = 10))
 
         val volHeader = LinearLayout(ctx)
         volHeader.orientation = LinearLayout.HORIZONTAL
         volHeader.gravity = Gravity.CENTER_VERTICAL
         val volTitle = TextView(ctx)
         volTitle.text = Lang.t("提示音音量", "提示音音量", "Prompt volume")
-        volTitle.textSize = 13f
+        volTitle.textSize = 14f
+        volTitle.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         volTitle.setTextColor(pal.onSurface)
         volHeader.addView(volTitle, LinearLayout.LayoutParams(0, -2, 1f))
 
         val volVal = TextView(ctx)
         volVal.text = "—"
-        volVal.textSize = 13f
-        volVal.setTextColor(pal.onVariant)
+        volVal.textSize = 12f
+        volVal.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        volVal.setTextColor(pal.onSecondaryContainer)
+        volVal.fontFeatureSettings = "tnum"
+        volVal.setPadding(dp(10), dp(3), dp(10), dp(3))
+        volVal.background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(pal.secondaryContainer)
+        }
         voiceVolumeVal = volVal
         volHeader.addView(volVal, LinearLayout.LayoutParams(-2, -2))
         volWrap.addView(volHeader, lp(false))
@@ -2615,25 +2677,54 @@ class OverviewFragment : Fragment() {
         slider.valueTo = GaiaCommands.VOICE_VOLUME_MAX.toFloat()
         slider.stepSize = 1f
         slider.value = 50f
+        slider.isTickVisible = false
         slider.contentDescription = Lang.t("提示音音量", "提示音音量", "Prompt volume")
         slider.setLabelFormatter { v -> "${v.toInt()}%" }
+        // Prevent ViewPager2 from intercepting horizontal slider drags.
+        slider.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_UP -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    voiceSliderDragging = false
+                }
+            }
+            false
+        }
         slider.addOnChangeListener { _, v, fromUser ->
             if (fromUser) {
-                voiceVolumeVal?.text = "${v.toInt()}%"
+                val pct = v.toInt()
+                voiceVolumeVal?.text = "$pct%"
+                if (voiceSwitch?.isChecked == true) {
+                    voiceStateSub?.text = Lang.t(
+                        "已开启 · 音量 $pct%",
+                        "已開啟 · 音量 $pct%",
+                        "Enabled · $pct%"
+                    )
+                }
             }
         }
         slider.addOnSliderTouchListener(object : com.google.android.material.slider.Slider.OnSliderTouchListener {
             override fun onStartTrackingTouch(s: com.google.android.material.slider.Slider) {
+                s.parent?.requestDisallowInterceptTouchEvent(true)
                 voiceSliderDragging = true
             }
 
             override fun onStopTrackingTouch(s: com.google.android.material.slider.Slider) {
+                s.parent?.requestDisallowInterceptTouchEvent(false)
                 voiceSliderDragging = false
                 DeviceControlBridge.setVoiceVolume(s.value.toInt())
             }
         })
         voiceVolumeSlider = slider
-        volWrap.addView(slider, LinearLayout.LayoutParams(-1, -2))
+        val slLp = LinearLayout.LayoutParams(-1, -2)
+        slLp.topMargin = dp(4)
+        volWrap.addView(slider, slLp)
 
         voiceVolumeRow = volWrap
         box.addView(volWrap, lp(false))
@@ -2697,40 +2788,37 @@ class OverviewFragment : Fragment() {
     }
 
     private fun buildTouchCard(root: LinearLayout, pal: ThemeUtil.Palette) {
-        val ctx = requireContext()
+        val act = requireActivity()
+        val ctx = act
         val box = LinearLayout(ctx)
         box.orientation = LinearLayout.VERTICAL
         box.tag = "touch_gesture_card"
         box.setPadding(dp(16), dp(16), dp(16), dp(12))
 
-        val title = TextView(ctx)
-        title.text = Lang.t("触控设置", "觸控設定", "Touch controls")
-        title.textSize = 14f
-        title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        title.setTextColor(pal.primary)
-        box.addView(title, LinearLayout.LayoutParams(-2, -2))
-
-        val sub = TextView(ctx)
-        sub.text = Lang.t("正在读取触控配置…", "正在讀取觸控設定…", "Reading touch config…")
-        sub.textSize = 12f
-        sub.setTextColor(pal.onVariant)
-        sub.setPadding(0, dp(2), 0, dp(8))
+        val (header, sub) = md3eCardHeader(
+            ctx,
+            pal,
+            R.drawable.ic_sensors,
+            Lang.t("触控设置", "觸控設定", "Touch controls"),
+            Lang.t("正在读取触控配置…", "正在讀取觸控設定…", "Reading touch config…")
+        )
         touchSubTv = sub
-        box.addView(sub, LinearLayout.LayoutParams(-1, -2))
+        box.addView(header, lp(false))
 
         val earRow = LinearLayout(ctx)
         earRow.orientation = LinearLayout.HORIZONTAL
         earRow.gravity = Gravity.CENTER_VERTICAL
         val earLp = LinearLayout.LayoutParams(-1, -2)
-        earLp.bottomMargin = dp(4)
+        earLp.topMargin = dp(14)
+        earLp.bottomMargin = dp(8)
 
         val leftBtn = TextView(ctx)
         leftBtn.tag = "touch_ear_left"
         leftBtn.text = Lang.t("左耳", "左耳", "Left")
-        leftBtn.textSize = 13f
+        leftBtn.textSize = 14f
         leftBtn.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         leftBtn.gravity = Gravity.CENTER
-        leftBtn.minimumHeight = dp(38)
+        leftBtn.minimumHeight = dp(42)
         leftBtn.setOnClickListener {
             if (touchSelectedEar != 0) {
                 touchSelectedEar = 0
@@ -2741,10 +2829,10 @@ class OverviewFragment : Fragment() {
         val rightBtn = TextView(ctx)
         rightBtn.tag = "touch_ear_right"
         rightBtn.text = Lang.t("右耳", "右耳", "Right")
-        rightBtn.textSize = 13f
+        rightBtn.textSize = 14f
         rightBtn.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         rightBtn.gravity = Gravity.CENTER
-        rightBtn.minimumHeight = dp(38)
+        rightBtn.minimumHeight = dp(42)
         rightBtn.setOnClickListener {
             if (touchSelectedEar != 1) {
                 touchSelectedEar = 1
@@ -2755,9 +2843,9 @@ class OverviewFragment : Fragment() {
         touchEarLeftBtn = leftBtn
         touchEarRightBtn = rightBtn
         val leftLp = LinearLayout.LayoutParams(0, -2, 1f)
-        leftLp.marginEnd = dp(6)
+        leftLp.marginEnd = dp(2)
         val rightLp = LinearLayout.LayoutParams(0, -2, 1f)
-        rightLp.marginStart = dp(6)
+        rightLp.marginStart = dp(2)
         earRow.addView(leftBtn, leftLp)
         earRow.addView(rightBtn, rightLp)
         box.addView(earRow, earLp)
@@ -2770,26 +2858,28 @@ class OverviewFragment : Fragment() {
 
         val conflict = TextView(ctx)
         conflict.textSize = 12f
-        conflict.setTextColor(pal.onVariant)
-        conflict.setPadding(0, dp(6), 0, dp(4))
+        conflict.setTextColor(pal.onTertiaryContainer)
+        conflict.setPadding(dp(12), dp(8), dp(12), dp(8))
+        conflict.background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor((pal.tertiaryContainer and 0x00FFFFFF) or 0xB8000000.toInt())
+        }
         conflict.visibility = View.GONE
+        val cfLp = LinearLayout.LayoutParams(-1, -2)
+        cfLp.topMargin = dp(8)
+        cfLp.bottomMargin = dp(4)
         touchConflictTv = conflict
-        box.addView(conflict, lp(false))
+        box.addView(conflict, cfLp)
 
-        val btnDivider = View(ctx)
-        btnDivider.setBackgroundColor(pal.cardStroke)
-        val bdLp = LinearLayout.LayoutParams(-1, M3Ui.hairline(ctx))
-        bdLp.topMargin = dp(6)
-        bdLp.bottomMargin = dp(4)
-        box.addView(btnDivider, bdLp)
+        box.addView(md3eDivider(ctx, pal, topDp = 10, bottomDp = 8))
 
         val btnRow = LinearLayout(ctx)
         btnRow.orientation = LinearLayout.HORIZONTAL
         btnRow.gravity = Gravity.END or Gravity.CENTER_VERTICAL
 
-        val resetBtn = M3Ui.textButton(ctx, pal, Lang.t("重置", "重置", "Reset")) {
+        val resetBtn = M3Ui.textActionButton(ctx, pal, Lang.t("重置", "重置", "Reset")) {
             val ver = touchDraftVersion
-            val defaults = touchDefaultActionsFor(ver) ?: return@textButton
+            val defaults = touchDefaultActionsFor(ver) ?: return@textActionButton
             val cur = touchCurrentActionsFor(ver)
             touchDraftActions = defaults.copyOf()
             touchDraftDirty = cur == null || !defaults.contentEquals(cur)
@@ -2804,15 +2894,15 @@ class OverviewFragment : Fragment() {
         resetBtn.tag = "touch_reset_btn"
         touchResetBtn = resetBtn
 
-        val applyBtn = M3Ui.textButton(ctx, pal, Lang.t("应用", "套用", "Apply")) {
+        val applyBtn = M3Ui.filledButton(act, pal, Lang.t("应用", "套用", "Apply")) {
             val ver = touchDraftVersion
-            val draft = touchDraftActions ?: return@textButton
-            if (!GaiaBleClient.getInstance().isGaiaReady()) return@textButton
+            val draft = touchDraftActions ?: return@filledButton
+            if (!GaiaBleClient.getInstance().isGaiaReady()) return@filledButton
             when (ver) {
                 2 -> DeviceControlBridge.setTouch2CurrentActions(draft.copyOf())
                 3 -> DeviceControlBridge.setTouch3CurrentActions(draft.copyOf())
                 4 -> DeviceControlBridge.setTouch4CurrentActions(draft.copyOf())
-                else -> return@textButton
+                else -> return@filledButton
             }
             touchDraftDirty = false
             renderTouchCard(true, force = true)
@@ -2820,7 +2910,9 @@ class OverviewFragment : Fragment() {
         applyBtn.tag = "touch_apply_btn"
         touchApplyBtn = applyBtn
 
-        btnRow.addView(resetBtn, LinearLayout.LayoutParams(-2, -2))
+        val resetLp = LinearLayout.LayoutParams(-2, -2)
+        resetLp.marginEnd = dp(8)
+        btnRow.addView(resetBtn, resetLp)
         btnRow.addView(applyBtn, LinearLayout.LayoutParams(-2, -2))
         box.addView(btnRow, lp(false))
 
@@ -2875,8 +2967,8 @@ class OverviewFragment : Fragment() {
         1 -> Lang.t("播放/暂停", "播放/暫停", "Play/Pause")
         2 -> Lang.t("上一曲", "上一曲", "Previous track")
         3 -> Lang.t("下一曲", "下一曲", "Next track")
-        4 -> Lang.t("音量+（待确认）", "音量+（待確認）", "Volume+ (unverified)")
-        5 -> Lang.t("音量-（待确认）", "音量-（待確認）", "Volume- (unverified)")
+        4 -> Lang.t("音量+", "音量+", "Volume+")
+        5 -> Lang.t("音量-", "音量-", "Volume-")
         6 -> Lang.t("语音助手", "語音助手", "Voice assistant")
         7 -> Lang.t("降噪切换", "降噪切換", "ANC toggle")
         else -> Lang.t(
@@ -2934,35 +3026,49 @@ class OverviewFragment : Fragment() {
             else -> Lang.t("$protoTag · 点按项以修改，完成后点“应用”", "$protoTag · 點按項目修改，完成後點「套用」", "$protoTag · Tap a gesture to edit, then Apply")
         }
 
-        fun styleEarBtn(btn: TextView?, selected: Boolean) {
+        fun styleEarBtn(btn: TextView?, isLeft: Boolean, selected: Boolean) {
             btn ?: return
-            btn.background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                if (selected) {
-                    setColor(pal.secondaryContainer)
-                } else {
-                    setColor(0)
-                    setStroke(M3Ui.hairline(ctx), pal.cardStroke)
-                }
+            val outer = dp(21).toFloat()
+            val inner = if (selected) outer else dp(6).toFloat()
+            val radii = if (isLeft) {
+                floatArrayOf(outer, outer, inner, inner, inner, inner, outer, outer)
+            } else {
+                floatArrayOf(inner, inner, outer, outer, outer, outer, inner, inner)
             }
+            val bg = GradientDrawable().apply {
+                cornerRadii = radii
+                setColor(if (selected) pal.secondaryContainer else pal.surfaceContainerHighest)
+            }
+            val mask = GradientDrawable().apply {
+                cornerRadii = radii
+                setColor(0xFFFFFFFF.toInt())
+            }
+            btn.background = RippleDrawable(
+                ColorStateList.valueOf((pal.primary and 0x00FFFFFF) or 0x1F000000),
+                bg,
+                mask
+            )
             btn.setTextColor(if (selected) pal.onSecondaryContainer else pal.onVariant)
             btn.alpha = if (draft != null) 1f else 0.55f
         }
-        styleEarBtn(touchEarLeftBtn, touchSelectedEar == 0)
-        styleEarBtn(touchEarRightBtn, touchSelectedEar == 1)
+        styleEarBtn(touchEarLeftBtn, isLeft = true, selected = touchSelectedEar == 0)
+        styleEarBtn(touchEarRightBtn, isLeft = false, selected = touchSelectedEar == 1)
 
         slotsBox.removeAllViews()
         if (draft != null) {
             val pairCount = draft.size / 2
             val ear = touchSelectedEar
             for (pair in 0 until pairCount) {
+                if (pair > 0) {
+                    slotsBox.addView(md3eDivider(ctx, pal))
+                }
                 val idx = pair * 2 + ear
                 val actionCode = draft[idx]
                 val row = LinearLayout(ctx)
                 row.orientation = LinearLayout.HORIZONTAL
                 row.gravity = Gravity.CENTER_VERTICAL
-                row.minimumHeight = dp(48)
-                row.setPadding(dp(4), dp(6), dp(4), dp(6))
+                row.minimumHeight = dp(52)
+                row.setPadding(dp(6), dp(8), dp(6), dp(8))
                 row.isEnabled = gaiaReady
                 row.background = M3Ui.roundedPressRipple(ctx, pal, 12, 12)
                 row.setOnClickListener {
@@ -2972,15 +3078,24 @@ class OverviewFragment : Fragment() {
                 val nameTv = TextView(ctx)
                 nameTv.text = touchSlotLabel(pair)
                 nameTv.textSize = 14f
+                nameTv.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 nameTv.setTextColor(pal.onSurface)
                 row.addView(nameTv, LinearLayout.LayoutParams(0, -2, 1f))
 
                 val valTv = TextView(ctx)
                 valTv.text = touchActionLabel(actionCode)
-                valTv.textSize = 13f
-                valTv.setTextColor(if (actionCode == 0) pal.onVariant else pal.primary)
+                valTv.textSize = 12f
+                valTv.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                valTv.setPadding(dp(10), dp(4), dp(10), dp(4))
+                val active = actionCode != 0
+                valTv.setTextColor(if (active) pal.onContainer else pal.onVariant)
+                valTv.background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(if (active) pal.container else pal.surfaceContainerHighest)
+                }
                 valTv.alpha = if (gaiaReady) 1f else 0.55f
                 row.addView(valTv, LinearLayout.LayoutParams(-2, -2))
+                row.addView(md3eChevron(ctx, pal))
 
                 slotsBox.addView(row, lp(false))
             }
@@ -3064,35 +3179,41 @@ class OverviewFragment : Fragment() {
         val box = LinearLayout(ctx)
         box.orientation = LinearLayout.VERTICAL
         box.tag = "anc_switch_conf_card"
-        box.setPadding(dp(16), dp(14), dp(16), dp(10))
+        box.setPadding(dp(16), dp(16), dp(16), dp(12))
 
-        val title = TextView(ctx)
-        title.text = Lang.t("ANC 按键设置", "ANC 按鍵設定", "ANC button settings")
-        title.textSize = 14f
-        title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        title.setTextColor(pal.primary)
-        box.addView(title, LinearLayout.LayoutParams(-2, -2))
-
-        val sub = TextView(ctx)
-        sub.textSize = 12f
-        sub.setTextColor(pal.onVariant)
-        sub.setPadding(0, dp(2), 0, dp(6))
+        val (header, sub) = md3eCardHeader(
+            ctx,
+            pal,
+            R.drawable.ic_tune,
+            Lang.t("ANC 按键设置", "ANC 按鍵設定", "ANC button settings"),
+            "GAIA"
+        )
         ancSwitchSubTv = sub
-        box.addView(sub, LinearLayout.LayoutParams(-1, -2))
+        box.addView(header, lp(false))
 
+        box.addView(md3eDivider(ctx, pal, topDp = 14, bottomDp = 4))
+
+        var firstFlag = true
         fun addFlagRow(
             tag: String,
             label: String,
             updater: (GaiaCommands.AncSwitchConf, Int) -> GaiaCommands.AncSwitchConf
         ): com.google.android.material.materialswitch.MaterialSwitch {
+            if (!firstFlag) {
+                box.addView(md3eDivider(ctx, pal))
+            }
+            firstFlag = false
             val row = LinearLayout(ctx)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
-            row.minimumHeight = dp(48)
+            row.minimumHeight = dp(52)
+            row.setPadding(dp(6), dp(4), dp(2), dp(4))
+            row.background = M3Ui.roundedPressRipple(ctx, pal, 12, 12)
             row.tag = tag
             val tv = TextView(ctx)
             tv.text = label
             tv.textSize = 14f
+            tv.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             tv.setTextColor(pal.onSurface)
             row.addView(tv, LinearLayout.LayoutParams(0, -2, 1f))
             val sw = com.google.android.material.materialswitch.MaterialSwitch(ctx)
@@ -3105,6 +3226,7 @@ class OverviewFragment : Fragment() {
                     DeviceControlBridge.setAncSwitchConf(updater(cur, v))
                 }
             }
+            row.setOnClickListener { if (sw.isEnabled) sw.toggle() }
             row.addView(sw, LinearLayout.LayoutParams(-2, -2))
             box.addView(row, lp(false))
             return sw
@@ -3127,30 +3249,35 @@ class OverviewFragment : Fragment() {
             Lang.t("包含透传模式", "包含透傳模式", "Include Transparency")
         ) { c, v -> c.copy(tp = v) }
 
-        val div = View(ctx)
-        div.setBackgroundColor(pal.cardStroke)
-        val dlp = LinearLayout.LayoutParams(-1, M3Ui.hairline(ctx))
-        dlp.topMargin = dp(4)
-        dlp.bottomMargin = dp(4)
-        box.addView(div, dlp)
+        box.addView(md3eDivider(ctx, pal, topDp = 4, bottomDp = 4))
 
         val orderRow = LinearLayout(ctx)
         orderRow.orientation = LinearLayout.HORIZONTAL
         orderRow.gravity = Gravity.CENTER_VERTICAL
-        orderRow.minimumHeight = dp(48)
+        orderRow.minimumHeight = dp(52)
+        orderRow.setPadding(dp(6), dp(6), dp(4), dp(6))
+        orderRow.background = M3Ui.roundedPressRipple(ctx, pal, 12, 12)
         orderRow.tag = "anc_switch_order_row"
         orderRow.isClickable = true
         orderRow.isFocusable = true
         val orderLabel = TextView(ctx)
         orderLabel.text = Lang.t("切换顺序", "切換順序", "Cycle order")
         orderLabel.textSize = 14f
+        orderLabel.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         orderLabel.setTextColor(pal.onSurface)
         orderRow.addView(orderLabel, LinearLayout.LayoutParams(0, -2, 1f))
         val orderVal = TextView(ctx)
-        orderVal.textSize = 13f
-        orderVal.setTextColor(pal.primary)
+        orderVal.textSize = 12f
+        orderVal.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        orderVal.setTextColor(pal.onSecondaryContainer)
+        orderVal.setPadding(dp(10), dp(4), dp(10), dp(4))
+        orderVal.background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(pal.secondaryContainer)
+        }
         ancSwitchOrderVal = orderVal
         orderRow.addView(orderVal, LinearLayout.LayoutParams(-2, -2))
+        orderRow.addView(md3eChevron(ctx, pal))
         orderRow.setOnClickListener {
             if (!GaiaBleClient.getInstance().isGaiaReady()) return@setOnClickListener
             showAncSwitchOrderDialog()
@@ -3231,11 +3358,22 @@ class OverviewFragment : Fragment() {
     }
 
     private fun buildExtraFeaturesCard(root: LinearLayout, pal: ThemeUtil.Palette) {
-        val ctx = requireContext()
+        val act = requireActivity()
+        val ctx = act
         val box = LinearLayout(ctx)
         box.orientation = LinearLayout.VERTICAL
         box.tag = "extra_features_card"
-        box.setPadding(dp(16), dp(8), dp(16), dp(8))
+        box.setPadding(dp(16), dp(16), dp(16), dp(12))
+
+        val (header, _) = md3eCardHeader(
+            ctx,
+            pal,
+            R.drawable.ic_bolt,
+            Lang.t("更多功能", "更多功能", "More controls"),
+            null
+        )
+        box.addView(header, lp(false))
+        box.addView(md3eDivider(ctx, pal, topDp = 14, bottomDp = 4))
 
         fun addSwitchRow(
             tag: String,
@@ -3246,6 +3384,8 @@ class OverviewFragment : Fragment() {
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
             row.minimumHeight = dp(52)
+            row.setPadding(dp(6), dp(4), dp(2), dp(4))
+            row.background = M3Ui.roundedPressRipple(ctx, pal, 12, 12)
             row.tag = tag
             val tv = TextView(ctx)
             tv.text = label
@@ -3259,6 +3399,7 @@ class OverviewFragment : Fragment() {
             sw.setOnCheckedChangeListener { _, isChecked ->
                 if (!dcSwitchSyncing) onToggle(isChecked)
             }
+            row.setOnClickListener { if (sw.isEnabled) sw.toggle() }
             row.addView(sw, LinearLayout.LayoutParams(-2, -2))
             row.visibility = View.GONE
             box.addView(row, lp(false))
@@ -3288,28 +3429,39 @@ class OverviewFragment : Fragment() {
 
         val findRow = LinearLayout(ctx)
         findRow.orientation = LinearLayout.VERTICAL
-        findRow.setPadding(0, dp(8), 0, dp(4))
+        findRow.setPadding(dp(2), dp(8), dp(2), dp(2))
         findRow.tag = "extra_find_earbud_row"
         val findTv = TextView(ctx)
         findTv.text = Lang.t("查找耳机", "尋找耳機", "Find earbud")
         findTv.textSize = 14f
         findTv.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         findTv.setTextColor(pal.onSurface)
+        findTv.setPadding(dp(4), 0, 0, dp(8))
         findRow.addView(findTv, LinearLayout.LayoutParams(-2, -2))
 
         val findBtns = LinearLayout(ctx)
         findBtns.orientation = LinearLayout.HORIZONTAL
         findBtns.gravity = Gravity.CENTER_VERTICAL
-        val leftBtn = M3Ui.textButton(ctx, pal, Lang.t("左耳", "左耳", "Left")) {
+        fun styleFindBtn(b: MaterialButton, gapEndDp: Int) {
+            b.textSize = 12f
+            b.minimumWidth = 0
+            b.setPadding(dp(8), 0, dp(8), 0)
+            b.insetTop = dp(2)
+            b.insetBottom = dp(2)
+            val blp = LinearLayout.LayoutParams(0, dp(42), 1f)
+            if (gapEndDp > 0) blp.marginEnd = dp(gapEndDp)
+            findBtns.addView(b, blp)
+        }
+        val leftBtn = M3Ui.tonalButton(act, pal, Lang.t("左耳", "左耳", "Left")) {
             DeviceControlBridge.findEarbudRing(GaiaConstants.FIND_TARGET_LEFT)
         }
-        val rightBtn = M3Ui.textButton(ctx, pal, Lang.t("右耳", "右耳", "Right")) {
+        val rightBtn = M3Ui.tonalButton(act, pal, Lang.t("右耳", "右耳", "Right")) {
             DeviceControlBridge.findEarbudRing(GaiaConstants.FIND_TARGET_RIGHT)
         }
-        val bothBtn = M3Ui.textButton(ctx, pal, Lang.t("双耳", "雙耳", "Both")) {
+        val bothBtn = M3Ui.tonalButton(act, pal, Lang.t("双耳", "雙耳", "Both")) {
             DeviceControlBridge.findEarbudRing(GaiaConstants.FIND_TARGET_BOTH)
         }
-        val stopBtn = M3Ui.textButton(ctx, pal, Lang.t("停止", "停止", "Stop")) {
+        val stopBtn = M3Ui.textActionButton(ctx, pal, Lang.t("停止", "停止", "Stop")) {
             DeviceControlBridge.findEarbudStop()
         }
         leftBtn.tag = "extra_find_left_btn"
@@ -3320,10 +3472,10 @@ class OverviewFragment : Fragment() {
         extraFindRightBtn = rightBtn
         extraFindBothBtn = bothBtn
         extraFindStopBtn = stopBtn
-        findBtns.addView(leftBtn, LinearLayout.LayoutParams(0, -2, 1f))
-        findBtns.addView(rightBtn, LinearLayout.LayoutParams(0, -2, 1f))
-        findBtns.addView(bothBtn, LinearLayout.LayoutParams(0, -2, 1f))
-        findBtns.addView(stopBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        styleFindBtn(leftBtn, 6)
+        styleFindBtn(rightBtn, 6)
+        styleFindBtn(bothBtn, 6)
+        styleFindBtn(stopBtn, 0)
         findRow.addView(findBtns, lp(false))
         findRow.visibility = View.GONE
         extraFindRow = findRow

@@ -482,10 +482,13 @@ class GaiaPacketHandler(
                         if (conf != null) {
                             Log.d(TAG, "VOICE conf RX enabled=${conf.enabled} vol=${conf.volume} idx=${conf.index}")
                             AppLog.d(TAG, "voiceConf RX enabled=${conf.enabled} vol=${conf.volume} idx=${conf.index} raw=${AppLog.hex(payload)}")
-                            ExtendedFeaturesState.onVoiceConf(conf)
                             probe.onFeatureResponseSeen(GaiaConstants.FEATURE_VOICE)
-                            deviceControlCallbackProvider()?.let { cb ->
-                                handler.post { cb.onVoiceConfResult(conf) }
+                            if (ExtendedFeaturesState.onVoiceConfFromDevice(conf)) {
+                                deviceControlCallbackProvider()?.let { cb ->
+                                    handler.post { cb.onVoiceConfResult(conf) }
+                                }
+                            } else {
+                                AppLog.d(TAG, "voiceConf GET suppressed (SET pending) vol=${conf.volume}")
                             }
                         } else {
                             // 官方 V3VoicePlugin(Lhg5;.B): size <= 2 为旧版 voiceIndex，不可当作 enabled/volume 覆盖状态

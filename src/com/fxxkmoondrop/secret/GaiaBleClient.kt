@@ -2002,6 +2002,7 @@ class GaiaBleClient private constructor(
         }
         if (!isGaiaReady()) return
         val payload = byteArrayOf(if (next.enabled) 1 else 0, next.volume.toByte(), next.index.toByte())
+        ExtendedFeaturesState.markVoiceSetPending(next)
         AppLog.d(GaiaConstants.TAG, "voiceSetEnabled en=${next.enabled} vol=${next.volume} idx=${next.index}")
         writeCommand(GaiaConstants.FEATURE_VOICE, GaiaConstants.CMD_VOICE_SET_CONF, payload)
     }
@@ -2019,6 +2020,7 @@ class GaiaBleClient private constructor(
         }
         if (!isGaiaReady()) return
         val payload = byteArrayOf(if (next.enabled) 1 else 0, next.volume.toByte(), next.index.toByte())
+        ExtendedFeaturesState.markVoiceSetPending(next)
         AppLog.d(GaiaConstants.TAG, "voiceSetVolume en=${next.enabled} vol=${next.volume} idx=${next.index}")
         writeCommand(GaiaConstants.FEATURE_VOICE, GaiaConstants.CMD_VOICE_SET_CONF, payload)
     }
@@ -2027,8 +2029,11 @@ class GaiaBleClient private constructor(
     private fun onExtraFeatureSetAck(feature: Int, command: Int) {
         if (!isGaiaReady()) return
         when {
-            feature == GaiaConstants.FEATURE_VOICE && command == GaiaConstants.CMD_VOICE_SET_CONF ->
-                fetchVoiceConf()
+            feature == GaiaConstants.FEATURE_VOICE && command == GaiaConstants.CMD_VOICE_SET_CONF -> {
+                if (ExtendedFeaturesState.onVoiceSetAck()) {
+                    fetchVoiceConf()
+                }
+            }
             feature == GaiaConstants.FEATURE_DUAL_MIC_ENC && command == GaiaConstants.CMD_DMIC_SET_STATE ->
                 fetchDualMicEnc()
             feature == GaiaConstants.FEATURE_ANC_V3 && command == GaiaConstants.CMD_ANC3_SET_ANTI_WIND ->

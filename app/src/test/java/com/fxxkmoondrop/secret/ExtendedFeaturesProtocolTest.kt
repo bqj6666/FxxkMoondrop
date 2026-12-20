@@ -388,14 +388,42 @@ class ExtendedFeaturesProtocolTest {
         client.setVoiceVolume(70)
         assertTrue(sentPackets().isEmpty())
 
-        // Known conf preserves untouched fields on both switch toggle and volume change
+        // Known conf preserves untouched fields on both switch toggle and volume change;
+        // optimistic SET state is kept immediately so rapid slider/switch actions don't snap back or lose toggles
         ExtendedFeaturesState.onVoiceConf(GaiaCommands.VoiceConf(enabled = true, volume = 20, index = 1, format = 3))
         client.setVoiceEnabled(false)
-        client.setVoiceVolume(150) // clamped to 100
+        client.setVoiceVolume(150) // clamped to 100, preserves enabled=false
         val pkts = sentPackets()
         assertEquals(2, pkts.size)
         assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x1C, 0x02, 0x00, 0x14, 0x01), pkts[0])
-        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x1C, 0x02, 0x01, 0x64, 0x01), pkts[1])
+        assertArrayEquals(byteArrayOf(0x00, 0x1D, 0x1C, 0x02, 0x00, 0x64, 0x01), pkts[1])
+        assertEquals(GaiaCommands.VoiceConf(enabled = false, volume = 100, index = 1, format = 3), ExtendedFeaturesState.getVoiceConf())
+        assertTrue(ExtendedFeaturesState.isVoiceSetPending())
+
+        // First ACK leaves one write pending; stale GET must still be suppressed
+        assertFalse(ExtendedFeaturesState.onVoiceSetAck())
+        handler.handlePacket(
+            GaiaCommands.v3PacketVendor(GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_VOICE, GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_VOICE_GET_CONF, byteArrayOf(1, 20, 1))
+        )
+        assertEquals(100, ExtendedFeaturesState.getVoiceVolume())
+        assertFalse(ExtendedFeaturesState.isVoiceEnabled())
+
+        // Final ACK releases pending guard so device readback settles to quantized firmware value
+        assertTrue(ExtendedFeaturesState.onVoiceSetAck())
+        assertFalse(ExtendedFeaturesState.isVoiceSetPending())
+        handler.handlePacket(
+            GaiaCommands.v3PacketVendor(GaiaConstants.GAIA_VENDOR, GaiaConstants.FEATURE_VOICE, GaiaCommands.TYPE_RESPONSE, GaiaConstants.CMD_VOICE_GET_CONF, byteArrayOf(0, 93, 1))
+        )
+        assertEquals(93, ExtendedFeaturesState.getVoiceVolume())
+        assertFalse(ExtendedFeaturesState.isVoiceEnabled())
+
+        // If ACK is dropped, pending guard expires automatically after TTL
+        val optimistic = GaiaCommands.VoiceConf(enabled = true, volume = 40, index = 1, format = 3)
+        assertTrue(ExtendedFeaturesState.markVoiceSetPending(optimistic, nowMs = 1000L, ttlMs = 2000L))
+        assertFalse(ExtendedFeaturesState.onVoiceConfFromDevice(v2, nowMs = 2500L))
+        assertEquals(40, ExtendedFeaturesState.getVoiceVolume())
+        assertTrue(ExtendedFeaturesState.onVoiceConfFromDevice(v2, nowMs = 3001L))
+        assertEquals(20, ExtendedFeaturesState.getVoiceVolume())
     }
 
     @Test
