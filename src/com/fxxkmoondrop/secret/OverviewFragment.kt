@@ -344,7 +344,7 @@ class OverviewFragment : Fragment() {
         // ── alpha2.41.10: 主界面「开始/停止后台监听」按钮已移除 ──
         // 监听启停统一由 设置 → 行为 → 后台监听 总开关控制，避免两处重复入口。
 
-        // ── 可自定义排序与显隐的卡片宿主容器（参考 Pixel Watch「管理小工具」）──
+        // ── 可自定义排序与显隐的卡片宿主容器 ──
         val cardsHost = LinearLayout(requireContext())
         cardsHost.orientation = LinearLayout.VERTICAL
         overviewCardsHost = cardsHost
@@ -2685,7 +2685,7 @@ class OverviewFragment : Fragment() {
         val (header, sub) = md3eCardHeader(
             ctx,
             pal,
-            R.drawable.ic_headphones,
+            R.drawable.ic_volume_up,
             Lang.t("提示音", "提示音", "Prompt tone"),
             Lang.t("读取中…", "讀取中…", "Loading…"),
             sw
@@ -2849,7 +2849,7 @@ class OverviewFragment : Fragment() {
         val (header, sub) = md3eCardHeader(
             ctx,
             pal,
-            R.drawable.ic_sensors,
+            R.drawable.ic_touch_app,
             Lang.t("触控设置", "觸控設定", "Touch controls"),
             Lang.t("读取中…", "讀取中…", "Loading…")
         )
@@ -3239,7 +3239,7 @@ class OverviewFragment : Fragment() {
         val (header, sub) = md3eCardHeader(
             ctx,
             pal,
-            R.drawable.ic_tune,
+            R.drawable.ic_toggle_on,
             Lang.t("ANC 按键设置", "ANC 按鍵設定", "ANC button settings"),
             null
         )

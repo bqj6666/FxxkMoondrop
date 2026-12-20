@@ -10,16 +10,19 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.button.MaterialButton
 
 /**
- * 概览卡片管理（参考 Pixel Watch「管理小工具」：左侧 `=` 拖拽排序 + 圆形缩略预览 + 右侧隐藏/恢复）。
+ * 概览卡片管理：左侧拖拽手柄实时排序、右侧隐藏/恢复，外观与全应用 M3 Expressive 分段毛玻璃卡片同源。
  */
 class OverviewCardsActivity : BaseActivity() {
 
@@ -27,8 +30,7 @@ class OverviewCardsActivity : BaseActivity() {
         val id: String,
         val iconRes: Int,
         val title: () -> String,
-        val category: () -> String,
-        val previewAccent: (ThemeUtil.Palette) -> Int
+        val category: () -> String
     )
 
     private lateinit var pal: ThemeUtil.Palette
@@ -45,64 +47,55 @@ class OverviewCardsActivity : BaseActivity() {
             OverviewLayoutPrefs.CARD_STATUS_PANEL,
             R.drawable.ic_battery_full,
             { Lang.t("状态与电量", "狀態與電量", "Status & battery") },
-            { Lang.t("状态", "狀態", "Status") },
-            { it.green }
+            { Lang.t("状态", "狀態", "Status") }
         ),
         CardMeta(
             OverviewLayoutPrefs.CARD_DEVICE_INFO,
             R.drawable.ic_info,
             { Lang.t("设备信息", "裝置資訊", "Device info") },
-            { Lang.t("设备", "裝置", "Device") },
-            { it.primary }
+            { Lang.t("设备", "裝置", "Device") }
         ),
         CardMeta(
             OverviewLayoutPrefs.CARD_ANC_CONTROL,
             R.drawable.ic_anc_on,
             { Lang.t("降噪控制", "降噪控制", "Noise control") },
-            { Lang.t("降噪", "降噪", "ANC") },
-            { it.primary }
+            { Lang.t("降噪", "降噪", "ANC") }
         ),
         CardMeta(
             OverviewLayoutPrefs.CARD_DC_CONTROL,
             R.drawable.ic_tune,
             { Lang.t("设备控制", "裝置控制", "Device controls") },
-            { Lang.t("控制", "控制", "Controls") },
-            { it.secondary }
+            { Lang.t("控制", "控制", "Controls") }
         ),
         CardMeta(
             OverviewLayoutPrefs.CARD_DUAL_DEVICE,
             R.drawable.ic_devices,
             { Lang.t("双设备连接", "雙裝置連線", "Dual device") },
-            { Lang.t("连接", "連線", "Link") },
-            { it.tertiary }
+            { Lang.t("连接", "連線", "Link") }
         ),
         CardMeta(
             OverviewLayoutPrefs.CARD_VOICE_PROMPT,
-            R.drawable.ic_headphones,
+            R.drawable.ic_volume_up,
             { Lang.t("提示音", "提示音", "Prompt tone") },
-            { Lang.t("音频", "音訊", "Audio") },
-            { it.secondary }
+            { Lang.t("音频", "音訊", "Audio") }
         ),
         CardMeta(
             OverviewLayoutPrefs.CARD_TOUCH_GESTURE,
-            R.drawable.ic_sensors,
+            R.drawable.ic_touch_app,
             { Lang.t("触控设置", "觸控設定", "Touch controls") },
-            { Lang.t("交互", "互動", "Gesture") },
-            { it.primary }
+            { Lang.t("交互", "互動", "Gesture") }
         ),
         CardMeta(
             OverviewLayoutPrefs.CARD_ANC_SWITCH_CONF,
-            R.drawable.ic_settings_ethernet,
+            R.drawable.ic_toggle_on,
             { Lang.t("ANC 按键设置", "ANC 按鍵設定", "ANC button") },
-            { Lang.t("按键", "按鍵", "Button") },
-            { it.tertiary }
+            { Lang.t("按键", "按鍵", "Button") }
         ),
         CardMeta(
             OverviewLayoutPrefs.CARD_EXTRA_FEATURES,
             R.drawable.ic_bolt,
             { Lang.t("更多功能", "更多功能", "More controls") },
-            { Lang.t("扩展", "擴展", "Extra") },
-            { it.secondary }
+            { Lang.t("扩展", "擴展", "Extra") }
         )
     ).associateBy { it.id }
 
@@ -120,23 +113,30 @@ class OverviewCardsActivity : BaseActivity() {
             Lang.t("管理卡片", "管理卡片", "Manage cards")
         ) { finish() }
         scrollView = page.sv
+        scrollView.clipToPadding = false
 
         body = LinearLayout(this)
         body.orientation = LinearLayout.VERTICAL
-        body.setPadding(dp(12), dp(8), dp(12), dp(28))
+        val basePadB = dp(28)
+        body.setPadding(dp(12), dp(8), dp(12), basePadB)
+        ViewCompat.setOnApplyWindowInsetsListener(body) { v, insets ->
+            val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            v.setPadding(dp(12), dp(8), dp(12), basePadB + navBottom)
+            insets
+        }
 
         val topBar = LinearLayout(this)
         topBar.orientation = LinearLayout.HORIZONTAL
         topBar.gravity = Gravity.CENTER_VERTICAL
-        topBar.setPadding(dp(6), dp(4), dp(2), dp(6))
-        val visLabel = TextView(this)
-        visLabel.text = Lang.t("已显示", "已顯示", "Shown")
-        visLabel.textSize = 13f
-        visLabel.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        visLabel.setTextColor(pal.primary)
-        topBar.addView(visLabel, LinearLayout.LayoutParams(0, -2, 1f))
+        topBar.setPadding(dp(4), dp(2), dp(4), dp(10))
 
-        val resetBtn = M3Ui.textActionButton(this, pal, Lang.t("重置", "重置", "Reset")) {
+        topBar.addView(
+            sectionPill(Lang.t("已显示", "已顯示", "Shown"), primary = true),
+            LinearLayout.LayoutParams(-2, -2)
+        )
+        topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+
+        val resetBtn: MaterialButton = M3Ui.tonalButton(this, pal, Lang.t("重置", "重置", "Reset")) {
             OverviewLayoutPrefs.reset(this)
             order = OverviewLayoutPrefs.DEFAULT_ORDER.toMutableList()
             hidden.clear()
@@ -147,7 +147,12 @@ class OverviewCardsActivity : BaseActivity() {
                 Toast.LENGTH_SHORT
             ).show()
         }
-        topBar.addView(resetBtn, LinearLayout.LayoutParams(-2, -2))
+        resetBtn.textSize = 12f
+        resetBtn.minimumWidth = 0
+        resetBtn.setPadding(dp(14), 0, dp(14), 0)
+        resetBtn.insetTop = dp(2)
+        resetBtn.insetBottom = dp(2)
+        topBar.addView(resetBtn, LinearLayout.LayoutParams(-2, dp(36)))
         body.addView(topBar, LinearLayout.LayoutParams(-1, -2))
 
         visibleHost = LinearLayout(this)
@@ -156,13 +161,15 @@ class OverviewCardsActivity : BaseActivity() {
 
         hiddenSection = LinearLayout(this)
         hiddenSection.orientation = LinearLayout.VERTICAL
-        val hLabel = TextView(this)
-        hLabel.text = Lang.t("已隐藏", "已隱藏", "Hidden")
-        hLabel.textSize = 13f
-        hLabel.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        hLabel.setTextColor(pal.onVariant)
-        hLabel.setPadding(dp(6), dp(20), dp(6), dp(8))
-        hiddenSection.addView(hLabel, LinearLayout.LayoutParams(-1, -2))
+        val hiddenBar = LinearLayout(this)
+        hiddenBar.orientation = LinearLayout.HORIZONTAL
+        hiddenBar.gravity = Gravity.CENTER_VERTICAL
+        hiddenBar.setPadding(dp(4), dp(20), dp(4), dp(10))
+        hiddenBar.addView(
+            sectionPill(Lang.t("已隐藏", "已隱藏", "Hidden"), primary = false),
+            LinearLayout.LayoutParams(-2, -2)
+        )
+        hiddenSection.addView(hiddenBar, LinearLayout.LayoutParams(-1, -2))
 
         hiddenHost = LinearLayout(this)
         hiddenHost.orientation = LinearLayout.VERTICAL
@@ -175,69 +182,66 @@ class OverviewCardsActivity : BaseActivity() {
         M3Ui.fitSystemBars(this, pal)
     }
 
+    private fun sectionPill(text: String, primary: Boolean): TextView {
+        val blurOn = M3Blur.isEnabled(this)
+        val base = pal.surfaceContainerHigh
+        val fill = if (blurOn) {
+            M3Blur.resolveTintColorWithMinAlpha(
+                base,
+                M3Blur.SurfaceRole.CARD,
+                pal.dark,
+                pal.amoledOn,
+                ThemeUtil.contrastLevel(this),
+                blurred = true,
+                transparencyPercent = M3Blur.transparencyPercent(this),
+                minAlpha = 180
+            )
+        } else {
+            base
+        }
+        return TextView(this).apply {
+            this.text = text
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(if (primary) pal.primary else pal.onSurface)
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(fill)
+                if (blurOn || pal.amoledOn) {
+                    setStroke(M3Ui.hairline(this@OverviewCardsActivity), M3Blur.borderColor(pal, blurOn))
+                }
+            }
+        }
+    }
+
     private fun saveCurrentState() {
         OverviewLayoutPrefs.saveOrder(this, order)
         OverviewLayoutPrefs.saveHidden(this, hidden)
     }
 
-    private fun segmentBg(index: Int, count: Int, dimmed: Boolean): GradientDrawable {
-        val outer = dp(24).toFloat()
-        val inner = dp(6).toFloat()
-        val top = if (count <= 1 || index == 0) outer else inner
-        val bottom = if (count <= 1 || index == count - 1) outer else inner
-        val base = if (dimmed) pal.surfaceContainer else pal.surfaceContainerHigh
-        val fill = if (M3Blur.isEnabled(this)) {
-            M3Blur.resolveTintColor(this, base, M3Blur.SurfaceRole.CARD, pal, blurred = true)
-        } else {
-            base
-        }
-        return GradientDrawable().apply {
-            cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
-            setColor(fill)
-            if (pal.amoledOn || M3Blur.isEnabled(this@OverviewCardsActivity)) {
-                setStroke(M3Ui.hairline(this@OverviewCardsActivity), M3Blur.borderColor(pal, M3Blur.isEnabled(this@OverviewCardsActivity)))
-            }
-        }
-    }
-
-    private fun buildPreviewCircle(meta: CardMeta, dimmed: Boolean): FrameLayout {
-        val accent = meta.previewAccent(pal)
-        val circle = FrameLayout(this)
-        circle.background = GradientDrawable().apply {
+    private fun buildIconChip(meta: CardMeta, dimmed: Boolean): FrameLayout {
+        val (chipBg, chipFg) = M3Ui.iconChipColors(pal, meta.iconRes)
+        val chip = FrameLayout(this)
+        chip.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(if (pal.dark) Color.parseColor("#111318") else Color.parseColor("#171A21"))
-            setStroke(Math.max(1, dp(1)), (accent and 0x00FFFFFF) or (if (dimmed) 0x33000000 else 0x80000000.toInt()))
-        }
-        val pill = FrameLayout(this)
-        pill.background = GradientDrawable().apply {
-            cornerRadius = dp(10).toFloat()
-            setColor((accent and 0x00FFFFFF) or 0x33000000)
+            setColor(chipBg)
         }
         val iv = ImageView(this)
         iv.setImageResource(meta.iconRes)
-        iv.imageTintList = ColorStateList.valueOf(accent)
-        pill.addView(iv, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
-        circle.addView(pill, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER))
-        circle.alpha = if (dimmed) 0.55f else 1f
-        return circle
+        iv.imageTintList = ColorStateList.valueOf(chipFg)
+        chip.addView(iv, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+        chip.alpha = if (dimmed) 0.55f else 1f
+        return chip
     }
 
-    private fun buildDragHandle(): LinearLayout {
-        val handle = LinearLayout(this)
-        handle.orientation = LinearLayout.VERTICAL
-        handle.gravity = Gravity.CENTER
+    private fun buildDragHandle(): FrameLayout {
+        val handle = FrameLayout(this)
         handle.contentDescription = Lang.t("拖动排序", "拖動排序", "Drag to reorder")
-        val barColor = (pal.onVariant and 0x00FFFFFF) or 0xB8000000.toInt()
-        for (i in 0..1) {
-            val bar = View(this)
-            bar.background = GradientDrawable().apply {
-                cornerRadius = dp(2).toFloat()
-                setColor(barColor)
-            }
-            val blp = LinearLayout.LayoutParams(dp(18), dp(2))
-            if (i == 1) blp.topMargin = dp(5)
-            handle.addView(bar, blp)
-        }
+        val iv = ImageView(this)
+        iv.setImageResource(R.drawable.ic_drag_handle)
+        iv.imageTintList = ColorStateList.valueOf(pal.onVariant)
+        handle.addView(iv, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
         return handle
     }
 
@@ -250,55 +254,64 @@ class OverviewCardsActivity : BaseActivity() {
 
         for ((index, id) in visibleIds.withIndex()) {
             val meta = cardMetas[id] ?: continue
-            val row = buildTileRow(meta, index, visibleIds.size, isVisible = true)
-            val rlp = LinearLayout.LayoutParams(-1, -2)
-            if (index > 0) rlp.topMargin = dp(3)
-            visibleHost.addView(row, rlp)
+            val card = buildTileCard(meta, index, visibleIds.size, isVisible = true)
+            val clp = LinearLayout.LayoutParams(-1, -2)
+            if (index > 0) clp.topMargin = dp(2)
+            visibleHost.addView(card, clp)
         }
 
         if (visibleIds.isEmpty()) {
+            val emptyCard = M3Ui.buildCardContainer(this, pal, M3Ui.RADIUS_CARD, M3Ui.RADIUS_CARD)
             val empty = TextView(this)
             empty.text = Lang.t("暂无显示中的卡片", "暫無顯示中的卡片", "No visible cards")
-            empty.textSize = 13f
+            empty.textSize = 14f
             empty.setTextColor(pal.onVariant)
             empty.gravity = Gravity.CENTER
             empty.setPadding(dp(16), dp(24), dp(16), dp(24))
-            visibleHost.addView(empty, LinearLayout.LayoutParams(-1, -2))
+            emptyCard.addView(empty, ViewGroup.LayoutParams(-1, -2))
+            visibleHost.addView(emptyCard, LinearLayout.LayoutParams(-1, -2))
         }
 
         hiddenSection.visibility = if (hiddenIds.isEmpty()) View.GONE else View.VISIBLE
         for ((index, id) in hiddenIds.withIndex()) {
             val meta = cardMetas[id] ?: continue
-            val row = buildTileRow(meta, index, hiddenIds.size, isVisible = false)
-            val rlp = LinearLayout.LayoutParams(-1, -2)
-            if (index > 0) rlp.topMargin = dp(3)
-            hiddenHost.addView(row, rlp)
+            val card = buildTileCard(meta, index, hiddenIds.size, isVisible = false)
+            val clp = LinearLayout.LayoutParams(-1, -2)
+            if (index > 0) clp.topMargin = dp(2)
+            hiddenHost.addView(card, clp)
         }
     }
 
-    private fun buildTileRow(meta: CardMeta, index: Int, count: Int, isVisible: Boolean): LinearLayout {
+    private fun buildTileCard(
+        meta: CardMeta,
+        index: Int,
+        count: Int,
+        isVisible: Boolean
+    ): BackdropBlurFrameLayout {
+        val (topDp, bottomDp) = M3Ui.segmentedCornerRadiiDp(index, count)
+        val baseColor = if (isVisible) pal.card else pal.surfaceContainer
+        val card = M3Ui.buildCardContainer(this, pal, topDp, bottomDp, baseColor = baseColor)
+        card.tag = meta.id
+
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
-        row.tag = meta.id
-        row.minimumHeight = dp(76)
-        row.setPadding(dp(8), dp(10), dp(10), dp(10))
-        row.background = segmentBg(index, count, dimmed = !isVisible)
+        row.minimumHeight = dp(72)
+        row.setPadding(dp(8), dp(10), dp(12), dp(10))
 
         if (isVisible) {
             val handle = buildDragHandle()
-            val hlp = LinearLayout.LayoutParams(dp(42), dp(52))
-            attachDragListener(handle, row)
-            row.addView(handle, hlp)
+            attachDragListener(handle, card)
+            row.addView(handle, LinearLayout.LayoutParams(dp(40), dp(48)))
         } else {
-            val spacer = View(this)
-            row.addView(spacer, LinearLayout.LayoutParams(dp(10), dp(1)))
+            row.addView(View(this), LinearLayout.LayoutParams(dp(8), dp(1)))
         }
 
-        val preview = buildPreviewCircle(meta, dimmed = !isVisible)
-        val plp = LinearLayout.LayoutParams(dp(50), dp(50))
-        plp.marginEnd = dp(14)
-        row.addView(preview, plp)
+        val chip = buildIconChip(meta, dimmed = !isVisible)
+        val clp = LinearLayout.LayoutParams(dp(40), dp(40))
+        clp.marginStart = dp(4)
+        clp.marginEnd = dp(14)
+        row.addView(chip, clp)
 
         val textCol = LinearLayout(this)
         textCol.orientation = LinearLayout.VERTICAL
@@ -311,7 +324,7 @@ class OverviewCardsActivity : BaseActivity() {
 
         val catTv = TextView(this)
         catTv.text = meta.category()
-        catTv.textSize = 12f
+        catTv.textSize = 13f
         catTv.setTextColor(pal.onVariant)
         catTv.setPadding(0, dp(2), 0, 0)
         textCol.addView(catTv, LinearLayout.LayoutParams(-1, -2))
@@ -355,17 +368,23 @@ class OverviewCardsActivity : BaseActivity() {
             addBtn.insetBottom = dp(4)
             row.addView(addBtn, LinearLayout.LayoutParams(-2, dp(40)))
         }
-        return row
+
+        card.addView(row, ViewGroup.LayoutParams(-1, -2))
+        return card
     }
 
-    private fun refreshVisibleSegmentBackgrounds() {
+    private fun refreshVisibleSegmentRadii() {
         val n = visibleHost.childCount
+        val d = resources.displayMetrics.density
         for (i in 0 until n) {
-            visibleHost.getChildAt(i)?.background = segmentBg(i, n, dimmed = false)
+            val card = visibleHost.getChildAt(i) as? BackdropBlurFrameLayout ?: continue
+            val (topDp, bottomDp) = M3Ui.segmentedCornerRadiiDp(i, n)
+            card.setCornerRadiiPx(M3Ui.cornerRadiiPx(d, topDp, bottomDp))
+            card.refreshFrostedLook(pal)
         }
     }
 
-    private fun attachDragListener(handle: View, row: LinearLayout) {
+    private fun attachDragListener(handle: View, card: BackdropBlurFrameLayout) {
         var dragging = false
         var startY = 0f
         var startIndex = -1
@@ -374,23 +393,23 @@ class OverviewCardsActivity : BaseActivity() {
         handle.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    curIndex = visibleHost.indexOfChild(row)
+                    curIndex = visibleHost.indexOfChild(card)
                     if (curIndex < 0) return@setOnTouchListener false
                     dragging = true
                     startY = ev.rawY
                     startIndex = curIndex
                     scrollView.requestDisallowInterceptTouchEvent(true)
-                    row.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    row.elevation = dp(8).toFloat()
-                    row.animate().scaleX(1.02f).scaleY(1.02f).setDuration(100).start()
+                    card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    card.elevation = dp(8).toFloat()
+                    card.animate().scaleX(1.02f).scaleY(1.02f).setDuration(100).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (!dragging) return@setOnTouchListener false
                     val dy = ev.rawY - startY
-                    row.translationY = dy
+                    card.translationY = dy
 
-                    val myCenterY = row.top + row.height / 2f + dy
+                    val myCenterY = card.top + card.height / 2f + dy
                     val count = visibleHost.childCount
                     var target = curIndex
                     if (curIndex > 0) {
@@ -408,12 +427,12 @@ class OverviewCardsActivity : BaseActivity() {
 
                     if (target != curIndex) {
                         val swappedView = visibleHost.getChildAt(target)
-                        val neighborH = (swappedView?.height ?: row.height) + dp(3)
-                        val dragId = row.tag as String
+                        val neighborH = (swappedView?.height ?: card.height) + dp(2)
+                        val dragId = card.tag as String
                         val targetId = swappedView.tag as String
                         visibleHost.removeViewAt(curIndex)
-                        visibleHost.addView(row, target)
-                        refreshVisibleSegmentBackgrounds()
+                        visibleHost.addView(card, target)
+                        refreshVisibleSegmentRadii()
 
                         val fromPos = order.indexOf(dragId)
                         val toPos = order.indexOf(targetId)
@@ -421,11 +440,10 @@ class OverviewCardsActivity : BaseActivity() {
                             order = OverviewLayoutPrefs.moveItem(order, fromPos, toPos).toMutableList()
                         }
 
-                        // Compensate startY after re-parent layout shift so the card stays glued to the finger.
                         startY += if (target > curIndex) neighborH else -neighborH
-                        row.translationY = ev.rawY - startY
+                        card.translationY = ev.rawY - startY
                         curIndex = target
-                        row.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     }
                     true
                 }
@@ -433,8 +451,8 @@ class OverviewCardsActivity : BaseActivity() {
                     if (!dragging) return@setOnTouchListener false
                     dragging = false
                     scrollView.requestDisallowInterceptTouchEvent(false)
-                    row.elevation = 0f
-                    row.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(140).start()
+                    card.elevation = 0f
+                    card.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(140).start()
                     if (curIndex != startIndex) {
                         saveCurrentState()
                     }
