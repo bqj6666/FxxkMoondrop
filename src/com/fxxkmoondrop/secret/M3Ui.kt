@@ -706,10 +706,11 @@ class M3Ui {
             }
         }
 
-        private fun buildCardContainer(c: Context, pal: ThemeUtil.Palette,
-                                       topDp: Int, bottomDp: Int,
-                                       baseColor: Int = pal.card,
-                                       minBlurAlpha: Int = 0): BackdropBlurFrameLayout {
+        @JvmStatic
+        fun buildCardContainer(c: Context, pal: ThemeUtil.Palette,
+                               topDp: Int, bottomDp: Int,
+                               baseColor: Int = pal.card,
+                               minBlurAlpha: Int = 0): BackdropBlurFrameLayout {
             val card = BackdropBlurFrameLayout(c)
             card.setTag(R.id.m3_card_pal, pal)
             card.setCornerRadiiPx(cornerRadiiPx(c.resources.displayMetrics.density, topDp, bottomDp))
@@ -1636,6 +1637,7 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
         @JvmStatic
         fun iconChipRole(iconRes: Int): Int = when (iconRes) {
             R.drawable.ic_headphones,
+            R.drawable.ic_volume_up,
             R.drawable.ic_bluetooth,
             R.drawable.ic_anc_on,
             R.drawable.ic_anc_off,
@@ -1645,6 +1647,7 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
             R.drawable.ic_devices,
             R.drawable.ic_home,
             R.drawable.ic_sensors,
+            R.drawable.ic_touch_app,
             R.drawable.ic_refresh,
             R.drawable.ic_restart_alt -> 0
 
@@ -1664,6 +1667,7 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
             R.drawable.ic_group,
             R.drawable.ic_image,
             R.drawable.ic_tune,
+            R.drawable.ic_toggle_on,
             R.drawable.ic_bolt,
             R.drawable.ic_ac_unit -> 2
 
