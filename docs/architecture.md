@@ -1,3 +1,5 @@
+[文档首页](README.md) ｜ [English docs](en/README.md) ｜ [返回项目主页](../README.md)
+
 # FxxkMoondrop 架构文档
 
 > 版本：3.2.10（versionCode 330） ｜ 更新日期：2026-09-27
@@ -71,22 +73,23 @@ FxxkMoondrop 是一个 **LSPosed/Xposed 模块 + 独立应用** 的双形态项�
 
 ### 无 Root 模式
 
-控制耳机的能力（GAIA BLE 直连读电量、切降噪）走标准 `BluetoothGatt`，**不依赖 Root**。
-未检测到 Root 时进入无 Root 模式，只停用 Root 依赖项，不影响上述主链路：
+控制耳机的能力（GAIA BLE / SPP 直连读电量、切降噪）走标准蓝牙接口，**不依赖 Root**。
 
-| Root 依赖项 | 无 Root 模式下的行为 |
+自 3.0.5 起，「App 是否拥有 Root」与「LSPosed 模块是否激活」解耦：只要模块在 GMS / Settings 进程已激活，官方集成与详情页面板无需给 App 授 Root 即可正常使用；仅当**既无 Root 且模块未激活**时进入无 Root 模式，停用依赖 Hook 或 Root 的项目，不影响直连主链路：
+
+| 依赖项 | 模块未激活 / 无 Root 时的行为 |
 |---|---|
-| GMS Hook（LSPosed） | 不注入；设置页「官方集成」开关置灰 |
-| 弹窗图标自定义（由 GMS 进程内 `readIconBytes()` 读取） | 置灰并说明 |
-| `su` 拉起官方 App（`MoondropBooter`） | 直接跳过，不重试、不刷日志 |
+| GMS / Settings Hook（LSPosed 模块依赖） | 仅在模块确定未激活时停用，设置页「官方集成」开关置灰；模块已激活时无需 Root 即可使用 |
+| 弹窗图标自定义 | 模块已激活时经 `PrefsProvider` 跨进程读取（无需 Root）；写入 GMS 私有目录需要 Root；模块未激活时置灰 |
+| `su` 拉起官方 App（`MoondropBooter`）与 dumpsys 编解码器读取（Root 增强） | 无 Root 时直接跳过，不重试、不刷日志 |
 | 后台监听（开机 / 蓝牙连接广播 + 非唤醒看门狗） | 由后台监听开关控制；无耳机时停止服务及看门狗，电池优化白名单只由用户授权，不再通过 Root 自动恢复 |
 | LE 地址发现 | 不在服务冷启动时盲扫；发现已连接的候选耳机或用户显式请求连接后，才按需扫描 |
 
-`BootReceiver` 接收开机和系统 ACL / A2DP / HEADSET 连接广播，无需启用蓝牙进程 Hook。服务无耳机 30s 后停止并取消看门狗；连接时再恢复。`AliveReceiver` 仅用非唤醒 `ELAPSED_REALTIME` 兜底进程回收，不会每 30s 唤醒 CPU，也不反复启动已运行的服务。通知按钮仍可显式请求连接。后台启动仍受 Android / OEM 限制，恢复可能延迟到下一次系统唤醒；详见 [后台监听与验证](docs/BACKGROUND_MONITORING.md)。
+`BootReceiver` 接收开机和系统 ACL / A2DP / HEADSET 连接广播，无需启用蓝牙进程 Hook。服务无耳机 30s 后停止并取消看门狗；连接时再恢复。`AliveReceiver` 仅用非唤醒 `ELAPSED_REALTIME` 兜底进程回收，不会每 30s 唤醒 CPU，也不反复启动已运行的服务。通知按钮仍可显式请求连接。后台启动仍受 Android / OEM 限制，恢复可能延迟到下一次系统唤醒；详见 [后台监听与验证](background-monitoring.md)。
 
 ### 权限
 
-清单只保留真正在用的权限，共 6 项：`BLUETOOTH_CONNECT`、`BLUETOOTH_SCAN`、`BLUETOOTH`、`POST_NOTIFICATIONS`、`RECEIVE_BOOT_COMPLETED`、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`（请求电池优化白名单，保活链使用）。
+清单只保留真正在用的权限，共 8 项：`BLUETOOTH_CONNECT`、`BLUETOOTH_SCAN`、`BLUETOOTH`、`POST_NOTIFICATIONS`、`RECEIVE_BOOT_COMPLETED`、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`（请求电池优化白名单，保活链使用）、`INTERNET`（可选检查更新与拉取 GitHub 发布说明），以及签名级自定义权限 `com.fxxkmoondrop.secret.permission.HOOK_IPC`（跨进程 Hook 鉴权）。
 
 - 不声明 `SYSTEM_ALERT_WINDOW`：本模块不创建悬浮窗；弹窗是 GMS 进程内的既有窗口，受 GMS 自身权限约束，与本应用无关。
 - 不声明 `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_CONNECTED_DEVICE`：`HeadsetDetectService` 从不调用 `startForeground()`，实为普通后台服务。

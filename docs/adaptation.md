@@ -1,3 +1,5 @@
+[文档首页](README.md) ｜ [English docs](en/README.md) ｜ [返回项目主页](../README.md)
+
 # FxxkMoondrop 适配说明
 
 > 版本：3.3.1（versionCode 351） ｜ 更新日期：2026-10-27
@@ -367,7 +369,7 @@ LSPosed 模块 Hook `com.google.android.gms` 进程，注入 BroadcastReceiver �
 
 - GA2 无充电盒电量读取（GAIA 回包仅含左右耳）
 - 无增益控制和指示灯控制（GA2 固件未暴露相关 feature）
-- 9ECA 协议客户端已实现但未经实机验证
+- 9ECA 协议客户端已在太空漫游2（BT8932F）上完成实机验证，其余中科蓝讯型号待逐一实机验证
 - Fast Pair 弹窗依赖完整 GMS，ColorOS 需额外模块
 
 ---

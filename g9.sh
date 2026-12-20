@@ -16,7 +16,7 @@
 #
 # ARM64 的 AAPT2 包装器路径放在 ~/.gradle/gradle.properties；本脚本会同步这份本机配置。
 # 也可传入 -Pandroid.aapt2FromMavenOverride=/absolute/path/to/aapt2，不要写入仓库配置。
-# 包装器版本必须与 AGP 同步，详见 DEVELOPMENT.md 的本机 AAPT2 覆盖说明。
+# 包装器版本必须与 AGP 同步，详见 docs/development.md 的本机 AAPT2 覆盖说明。
 #
 # 用法：./g9.sh assembleDebug
 #      ./g9.sh testDebugUnitTest
