@@ -97,7 +97,7 @@ object OverviewLayoutPrefs {
         ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
             .edit()
             .putString(PREF_ORDER, serializeOrder(order))
-            .apply()
+            .commit()
     }
 
     @JvmStatic
@@ -111,7 +111,7 @@ object OverviewLayoutPrefs {
         ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
             .edit()
             .putString(PREF_HIDDEN, serializeHidden(hidden))
-            .apply()
+            .commit()
     }
 
     @JvmStatic
@@ -120,6 +120,6 @@ object OverviewLayoutPrefs {
             .edit()
             .remove(PREF_ORDER)
             .remove(PREF_HIDDEN)
-            .apply()
+            .commit()
     }
 }

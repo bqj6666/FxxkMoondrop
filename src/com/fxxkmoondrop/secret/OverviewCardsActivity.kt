@@ -117,6 +117,8 @@ class OverviewCardsActivity : BaseActivity() {
 
         body = LinearLayout(this)
         body.orientation = LinearLayout.VERTICAL
+        body.clipChildren = false
+        body.clipToPadding = false
         val basePadB = dp(28)
         body.setPadding(dp(12), dp(8), dp(12), basePadB)
         ViewCompat.setOnApplyWindowInsetsListener(body) { v, insets ->
@@ -157,6 +159,8 @@ class OverviewCardsActivity : BaseActivity() {
 
         visibleHost = LinearLayout(this)
         visibleHost.orientation = LinearLayout.VERTICAL
+        visibleHost.clipChildren = false
+        visibleHost.clipToPadding = false
         body.addView(visibleHost, LinearLayout.LayoutParams(-1, -2))
 
         hiddenSection = LinearLayout(this)
@@ -373,88 +377,147 @@ class OverviewCardsActivity : BaseActivity() {
         return card
     }
 
-    private fun refreshVisibleSegmentRadii() {
-        val n = visibleHost.childCount
-        val d = resources.displayMetrics.density
-        for (i in 0 until n) {
-            val card = visibleHost.getChildAt(i) as? BackdropBlurFrameLayout ?: continue
-            val (topDp, bottomDp) = M3Ui.segmentedCornerRadiiDp(i, n)
-            card.setCornerRadiiPx(M3Ui.cornerRadiiPx(d, topDp, bottomDp))
-            card.refreshFrostedLook(pal)
-        }
-    }
-
     private fun attachDragListener(handle: View, card: BackdropBlurFrameLayout) {
         var dragging = false
-        var startY = 0f
+        var startRawY = 0f
+        var lastRawY = 0f
+        var startScrollY = 0
         var startIndex = -1
         var curIndex = -1
+        var startCenterY = 0f
+        var slotCenters = FloatArray(0)
+        var dragStep = 0f
+        val svLoc = IntArray(2)
+        var svTop = 0
+        var svBottom = 0
+        var scrollDir = 0
+
+        fun updateNeighborOffsets(target: Int) {
+            val count = visibleHost.childCount
+            for (i in 0 until count) {
+                if (i == startIndex) continue
+                val child = visibleHost.getChildAt(i) ?: continue
+                val targetY = when {
+                    target > startIndex && i in (startIndex + 1)..target -> -dragStep
+                    target < startIndex && i in target until startIndex -> dragStep
+                    else -> 0f
+                }
+                if (child.translationY != targetY) {
+                    child.animate().translationY(targetY).setDuration(120).start()
+                }
+            }
+        }
+
+        fun updateDragPosition() {
+            val dy = (lastRawY - startRawY) + (scrollView.scrollY - startScrollY)
+            card.translationY = dy
+            val dragCenterY = startCenterY + dy
+            val count = slotCenters.size
+            var target = startIndex
+            if (dragCenterY > startCenterY) {
+                for (j in (startIndex + 1) until count) {
+                    if (dragCenterY > slotCenters[j]) target = j else break
+                }
+            } else if (dragCenterY < startCenterY) {
+                for (j in (startIndex - 1) downTo 0) {
+                    if (dragCenterY < slotCenters[j]) target = j else break
+                }
+            }
+            if (target != curIndex) {
+                curIndex = target
+                updateNeighborOffsets(target)
+                card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            }
+        }
+
+        val autoScrollRunnable = object : Runnable {
+            override fun run() {
+                if (!dragging || scrollDir == 0) return
+                val step = dp(8) * scrollDir
+                val before = scrollView.scrollY
+                scrollView.scrollBy(0, step)
+                if (scrollView.scrollY != before) {
+                    updateDragPosition()
+                    scrollView.postOnAnimation(this)
+                }
+            }
+        }
 
         handle.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    curIndex = visibleHost.indexOfChild(card)
-                    if (curIndex < 0) return@setOnTouchListener false
+                    val count = visibleHost.childCount
+                    startIndex = visibleHost.indexOfChild(card)
+                    if (startIndex < 0 || count <= 1) return@setOnTouchListener false
                     dragging = true
-                    startY = ev.rawY
-                    startIndex = curIndex
+                    curIndex = startIndex
+                    startRawY = ev.rawY
+                    lastRawY = ev.rawY
+                    startScrollY = scrollView.scrollY
+                    dragStep = (card.height + dp(2)).toFloat()
+                    slotCenters = FloatArray(count) { i ->
+                        val c = visibleHost.getChildAt(i)
+                        c.top + c.height / 2f
+                    }
+                    startCenterY = slotCenters[startIndex]
+                    scrollView.getLocationOnScreen(svLoc)
+                    svTop = svLoc[1]
+                    svBottom = svTop + scrollView.height
                     scrollView.requestDisallowInterceptTouchEvent(true)
-                    card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    // Bring above siblings via translationZ (no removeView/addView, so touch stream never cancels).
+                    card.translationZ = dp(12).toFloat()
                     card.elevation = dp(8).toFloat()
                     card.animate().scaleX(1.02f).scaleY(1.02f).setDuration(100).start()
+                    card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (!dragging) return@setOnTouchListener false
-                    val dy = ev.rawY - startY
-                    card.translationY = dy
+                    lastRawY = ev.rawY
+                    updateDragPosition()
 
-                    val myCenterY = card.top + card.height / 2f + dy
-                    val count = visibleHost.childCount
-                    var target = curIndex
-                    if (curIndex > 0) {
-                        val prev = visibleHost.getChildAt(curIndex - 1)
-                        if (myCenterY < prev.top + prev.height / 2f) {
-                            target = curIndex - 1
-                        }
+                    val edgeZone = dp(56)
+                    val newScrollDir = when {
+                        ev.rawY < svTop + edgeZone -> -1
+                        ev.rawY > svBottom - edgeZone -> 1
+                        else -> 0
                     }
-                    if (target == curIndex && curIndex < count - 1) {
-                        val next = visibleHost.getChildAt(curIndex + 1)
-                        if (myCenterY > next.top + next.height / 2f) {
-                            target = curIndex + 1
-                        }
-                    }
-
-                    if (target != curIndex) {
-                        val swappedView = visibleHost.getChildAt(target)
-                        val neighborH = (swappedView?.height ?: card.height) + dp(2)
-                        val dragId = card.tag as String
-                        val targetId = swappedView.tag as String
-                        visibleHost.removeViewAt(curIndex)
-                        visibleHost.addView(card, target)
-                        refreshVisibleSegmentRadii()
-
-                        val fromPos = order.indexOf(dragId)
-                        val toPos = order.indexOf(targetId)
-                        if (fromPos >= 0 && toPos >= 0) {
-                            order = OverviewLayoutPrefs.moveItem(order, fromPos, toPos).toMutableList()
-                        }
-
-                        startY += if (target > curIndex) neighborH else -neighborH
-                        card.translationY = ev.rawY - startY
-                        curIndex = target
-                        card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    if (newScrollDir != scrollDir) {
+                        scrollDir = newScrollDir
+                        scrollView.removeCallbacks(autoScrollRunnable)
+                        if (scrollDir != 0) scrollView.postOnAnimation(autoScrollRunnable)
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (!dragging) return@setOnTouchListener false
                     dragging = false
+                    scrollDir = 0
+                    scrollView.removeCallbacks(autoScrollRunnable)
                     scrollView.requestDisallowInterceptTouchEvent(false)
-                    card.elevation = 0f
-                    card.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(140).start()
-                    if (curIndex != startIndex) {
-                        saveCurrentState()
+
+                    if (curIndex != startIndex &&
+                        startIndex in 0 until visibleHost.childCount &&
+                        curIndex in 0 until visibleHost.childCount
+                    ) {
+                        val dragId = visibleHost.getChildAt(startIndex).tag as String
+                        val targetId = visibleHost.getChildAt(curIndex).tag as String
+                        val fromPos = order.indexOf(dragId)
+                        val toPos = order.indexOf(targetId)
+                        if (fromPos >= 0 && toPos >= 0 && fromPos != toPos) {
+                            order = OverviewLayoutPrefs.moveItem(order, fromPos, toPos).toMutableList()
+                            saveCurrentState()
+                        }
+                    }
+                    for (i in 0 until visibleHost.childCount) {
+                        visibleHost.getChildAt(i)?.let { v ->
+                            v.animate().cancel()
+                            v.translationY = 0f
+                            v.translationZ = 0f
+                            v.elevation = 0f
+                            v.scaleX = 1f
+                            v.scaleY = 1f
+                        }
                     }
                     rebuildLists()
                     true
