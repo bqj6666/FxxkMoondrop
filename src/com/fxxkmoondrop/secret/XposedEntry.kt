@@ -1,11 +1,7 @@
 package com.fxxkmoondrop.secret
 
-import android.app.Activity
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import com.fxxkmoondrop.secret.hook.FastPairHookEntry
@@ -16,31 +12,17 @@ import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 
 /**
- * libxposed API 102 入口：设置页注入 + Moondrop App silent launch + ANC 命令路由 + 蓝牙 A2DP 感知 + FastPair 弹窗。
+ * libxposed API 102 入口：设置页注入 + 蓝牙设备详情控制面板 + FastPair 弹窗与 Hearable Controls 桥接。
  */
 class XposedEntry : XposedModule() {
 
     companion object {
         const val TAG = "FxxkMoondrop"
-        const val ACTION_ANC_MODE = "com.fxxkmoondrop.ACTION_ANC_MODE"
-        const val ACTION_CMD = "com.fxxkmoondrop.ACTION_CMD"
-        const val CMD_GET_ANC_V1 = "get_anc_v1_mode"
-        const val CMD_GET_ANC_V2 = "get_anc_v2_mode"
-        const val CMD_SET_ANC_V1 = "set_anc_v1_mode"
-        const val CMD_SET_ANC_V2 = "set_anc_v2_mode"
-        const val CMD_DC_SPATIAL = "set_spatial"
-        const val CMD_DC_TRACKING = "set_tracking"
-        const val CMD_DC_GAIN = "set_gain"
-        const val CMD_DC_LED = "set_led"
         const val KEY_ENTRY = "fxxk_moondrop_entry"
         const val PKG_APP = "com.fxxkmoondrop.secret"
-        const val PKG_MOONDROP = "com.moondroplab.moondrop.moondrop_app"
         const val PKG_SETTINGS = "com.android.settings"
-        const val PKG_BLUETOOTH = "com.android.bluetooth"
         const val PKG_GMS = "com.google.android.gms"
 
-        private const val CLS_ACINFO = "com.qualcomm.qti.gaiaclient.core.data.ACInfo"
-        private const val CLS_ANCV2_SUB = "com.moondroplab.moondrop.moondrop_app.native.handlers.AncV2Handler\$ancV2Subscriber\$1"
         private const val CLS_CONN_PREFS = "com.android.settings.connecteddevice.AdvancedConnectedDeviceDashboardFragment"
         private const val CLS_BT_DEVICE_DETAILS = "com.android.settings.bluetooth.BluetoothDeviceDetailsFragment"
 
@@ -52,57 +34,13 @@ class XposedEntry : XposedModule() {
 
         /** 官方「操作按钮」那一行的 key（蓝牙详情页官方控件自己的键，用它当排序锚点）。 */
         private const val KEY_ANCHOR_ROWS = "action_buttons"
-        private const val CLS_GAIA_APP = "com.moondroplab.moondrop.moondrop_app.GaiaClientApplication"
-        private const val CLS_GAIA_SERVICE = "com.qualcomm.qti.gaiaclient.core.GaiaClientService"
-
-        @JvmField
-        var moondropCtx: Context? = null
 
         /** alpha2.39: 设备详情页注入时缓存 Preference 实例 -> 设备名（WeakHashMap，随 Preference GC 自动释放）。 */
         private val deviceNameByPref =
                 java.util.Collections.synchronizedMap(java.util.WeakHashMap<Any, String>())
-
-        /** 模式映射（用户实测 AncV2Plugin 枚举：1=关闭, 2=降噪, 4=透传）
-         * App 按钮语义：0=关闭, 1=降噪, 2=透传, 3=抗风, 4=自适应, 5=直播
-         * AncV1 映射：关闭→1, 降噪→2, 透传→4, 抗风/自适应→3 */
-        @JvmStatic
-        private fun mapToAncV1(ui: Int): Int = when (ui) {
-            0 -> 1
-            1 -> 2
-            2 -> 4
-            3 -> 3
-            4 -> 3
-            else -> -1
-        }
-
-        /** ANC_V2 协议值 = App UI 值（用户实测确认直通正确）：
-         * 0=关闭, 1=降噪, 2=透传；抗风/自适应/直播(3/4/5) 不支持 -> 忽略 */
-        @JvmStatic
-        private fun uiToAncV2(ui: Int): Int = if (ui in 0..2) ui else -1
     }
 
     private val fastPairHook = FastPairHookEntry()
-
-    /** 3.2.10: 本进程注册过的动态接收器，热重载前统一注销（同 FastPairHookEntry 的理由）。 */
-    private val regReceivers =
-            java.util.Collections.synchronizedList(ArrayList<Pair<Context, BroadcastReceiver>>())
-
-    private fun reg(ctx: Context, r: BroadcastReceiver, f: IntentFilter, flag: Int) {
-        val appCtx = ctx.applicationContext ?: ctx
-        // flag < 0 = 不带标志的旧式注册（API 33 以下），保持与原行为一致
-        if (flag >= 0) appCtx.registerReceiver(r, f, flag)
-        else @Suppress("UnspecifiedRegisterReceiverFlag") appCtx.registerReceiver(r, f)
-        regReceivers.add(appCtx to r)
-    }
-
-    fun unregisterAllReceivers() {
-        synchronized(regReceivers) {
-            for ((c, r) in regReceivers) {
-                try { c.unregisterReceiver(r) } catch (_: Throwable) { }
-            }
-            regReceivers.clear()
-        }
-    }
 
     /** 3.2.10: 模块自证日志 —— 同时写 logcat 与 LSPosed 模块日志。
      *
@@ -140,7 +78,6 @@ class XposedEntry : XposedModule() {
     override fun onHotReloading(param: HotReloadingParam): Boolean {
         // 注意 HotReloadingParam 不含 processName（只有 HotReloadedParam 继承 ModuleLoadedParam）
         xlog("onHotReloading: cleanup receivers & allow")
-        try { unregisterAllReceivers() } catch (th: Throwable) { xlog("hot reload unregister fail: " + th) }
         try { clearBtWatch() } catch (_: Throwable) { }
         try { clearDetailWatch() } catch (_: Throwable) { }
         try { fastPairHook.unregisterAllReceivers() } catch (th: Throwable) { xlog("hot reload gms unregister fail: " + th) }
@@ -183,15 +120,10 @@ class XposedEntry : XposedModule() {
     /** 按进程/包名分发注入。onPackageReady 与 onHotReloaded 共用同一份逻辑。 */
     private fun installFor(name: String, cl: ClassLoader) {
         if (name == "com.android.settings") runCatching { hookSliceManager() }
-        // 官方 App 的 BLE 报文旁路日志：用于逆向它那套 EQ 协议（FF10/FF12），
-        // 只在官方包里启用，不影响任何其它应用。
-        if (name.startsWith("com.moondroplab.moondrop")) runCatching { hookOfficialGatt(cl) }
         when {
             name.startsWith(PKG_SETTINGS) -> {
                 hookSettings(cl); hookDeviceDetailsPanel(cl); hookDetailProfileVisibility(cl)
             }
-            name.startsWith(PKG_MOONDROP) -> hookMoondrop(cl)
-            name.startsWith(PKG_BLUETOOTH) -> hookBluetooth(cl)
             name.startsWith(PKG_GMS) -> fastPairHook.onGmsLoaded(this, cl)
             else -> xlog("installFor: no target for " + name)
         }
@@ -203,78 +135,6 @@ class XposedEntry : XposedModule() {
                 Class.forName("android.app.ActivityThread"), "currentApplication")
         (app as? Context)?.classLoader
     } catch (_: Throwable) { null }
-
-    // ==================== Bluetooth A2DP ====================
-
-    /** v3.17: hook 系统蓝牙 A2DP 连接状态：连接->静默拉起 Moondrop，断开->停止进程。 */
-    private fun hookBluetooth(cl: ClassLoader) {
-        try {
-            val deviceCls = Class.forName("com.android.bluetooth.a2dp.A2dpService\$A2dpDevice", true, cl)
-            val serviceCls = Class.forName("com.android.bluetooth.a2dp.A2dpService", true, cl)
-            // 3-arg variant
-            try {
-                val m = serviceCls.getDeclaredMethod("onProfileConnectionStateChanged",
-                        deviceCls, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-                hook(m).intercept { chain ->
-                    handleA2dpState(chain.thisObject, chain.args)
-                    chain.proceed()
-                }
-                xlog("bluetooth A2dpService hooked (3-arg)")
-            } catch (th: Throwable) {
-                xlog("bluetooth hook 3-arg failed: $th")
-            }
-            // 4-arg variant
-            try {
-                val m = serviceCls.getDeclaredMethod("onProfileConnectionStateChanged",
-                        deviceCls, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
-                        Int::class.javaPrimitiveType)
-                hook(m).intercept { chain ->
-                    handleA2dpState(chain.thisObject, chain.args)
-                    chain.proceed()
-                }
-                xlog("bluetooth A2dpService hooked (4-arg)")
-            } catch (th: Throwable) {
-                xlog("bluetooth hook 4-arg failed: $th")
-            }
-        } catch (th: Throwable) {
-            xlog("bluetooth hook init failed: $th")
-        }
-    }
-
-    private fun handleA2dpState(thisObj: Any?, args: List<Any?>) {
-        try {
-            val device = args[0] ?: return
-            val to = args[2] as? Int ?: return
-            var name: String? = null
-            try { name = HookHelper.callMethod(device, "getName") as String? } catch (_: Throwable) { }
-            if (name == null) {
-                try { name = HookHelper.getObjectField(device, "mName") as String? } catch (_: Throwable) { }
-            }
-            if (name == null) return
-            if (!DeviceMatcher.isMoondrop(name)) return
-            if (to == 2) {
-                Log.d(TAG, "A2DP connected: $name -> silent launch + wake service")
-                execSilent("am start -n $PKG_MOONDROP/.MainActivity --ez fxxk_silent true --exclude-from-recents")
-                execSilent("am broadcast -a com.fxxkmoondrop.secret.BT_EVENT --es evt connected")
-            } else if (to == 0) {
-                Log.d(TAG, "A2DP disconnected: $name -> stop app + wake service")
-                execSilent("am force-stop $PKG_MOONDROP")
-                execSilent("am broadcast -a com.fxxkmoondrop.secret.BT_EVENT --es evt disconnected")
-            }
-        } catch (th: Throwable) {
-            Log.e(TAG, "handleA2dpState error", th)
-        }
-    }
-
-    private fun execSilent(cmd: String) {
-        try {
-            Log.d(TAG, "exec: $cmd")
-            val p = Runtime.getRuntime().exec(arrayOf("sh", "-c", cmd))
-            p.waitFor()
-        } catch (th: Throwable) {
-            Log.e(TAG, "execSilent error", th)
-        }
-    }
 
     // ==================== Settings injection ====================
 
@@ -1257,57 +1117,6 @@ class XposedEntry : XposedModule() {
     private var sourceSliceAttached = false
 
     /**
-     * 官方 App 的 GATT 旁路日志：print 每次 write/notify 的 UUID 与完整 payload。
-     * 目的：搞清它把「场景预设 / 在线交互 DSP」发到 FF10(FFF1) 还是 FF12(FF13/FF15)，
-     * 以及报文格式。只读、不修改任何行为（proceed 原样放行）。
-     */
-    private fun hookOfficialGatt(cl: ClassLoader) {
-        runCatching {
-            val gattCls = Class.forName("android.bluetooth.BluetoothGatt", false, cl)
-            for (m in gattCls.declaredMethods) {
-                val n = m.name
-                if (n != "writeCharacteristic" && n != "readCharacteristic") continue
-                runCatching {
-                    hook(m).intercept { chain ->
-                        try {
-                            val ch = chain.args.getOrNull(0)
-                            val uuid = HookHelper.callMethod(ch, "getUuid")?.toString() ?: "?"
-                            val valArg = chain.args.firstOrNull { it is ByteArray } as? ByteArray
-                            Log.i("FxxkMoondropGatt", n + " " + uuid + " " +
-                                    (valArg?.joinToString("") { String.format("%02x", it) } ?: ""))
-                        } catch (_: Throwable) { }
-                        chain.proceed()
-                    }
-                    Log.i(TAG, "official gatt hooked: " + m.name)
-                }
-            }
-            // SPP/RFCOMM 通道：官方 EQ 走经典蓝牙 Socket，这里 hook OutputStream.write
-            // 只打印「看起来像 Moondrop 帧」的数据（含 00 1D 或 0B FF 起始），避免刷屏。
-            val osCls = Class.forName("java.io.OutputStream")
-            for (m in osCls.declaredMethods) {
-                if (m.name != "write") continue
-                val ps = m.parameterTypes
-                if (ps.isEmpty() || ps[0] != ByteArray::class.java) continue
-                runCatching {
-                    hook(m).intercept { chain ->
-                        try {
-                            val buf = chain.args.getOrNull(0) as? ByteArray
-                            if (buf != null && buf.size in 4..200) {
-                                val hx = buf.joinToString("") { String.format("%02x", it) }
-                                if (hx.contains("001d") || hx.startsWith("0bff") || hx.startsWith("09ef")) {
-                                    Log.i("FxxkMoondropSpp", "write " + hx)
-                                }
-                            }
-                        } catch (_: Throwable) { }
-                        chain.proceed()
-                    }
-                    Log.i(TAG, "official spp hooked: " + m.name + "/" + m.parameterCount)
-                }
-            }
-        }.onFailure { Log.d(TAG, "hookOfficialGatt fail: " + it) }
-    }
-
-    /**
      * 直接 hook Settings 进程里的 SliceManager.bindSlice：
      * GMS 的 provider 不肯为这台设备返回 hearable_control 内容（实测只响应 /scan），
      * 与其绕 provider，不如在「取切片」这一步就地替换成我们构建的 Slice。
@@ -1470,9 +1279,8 @@ class XposedEntry : XposedModule() {
     }
 
     /**
-     * alpha2.39: 设备详情页控件命令下发（占位）。Settings 进程无法直接调用模块进程的
-     * AncBridge/DeviceControlBridge，故通过 ACTION_CMD 广播发到模块进程处理；具体 DC
-     * 命令分支由后续增量扩展（保留原 ANC 命令路径）。
+     * alpha2.39: 设备详情页控件命令下发。Settings 进程无法直接调用模块进程的
+     * AncBridge/DeviceControlBridge，故通过 PrefsProvider (`dc_cmd`) 桥接到模块进程处理。
      */
     private fun sendDeviceCommand(ctx: Context, cmd: DeviceDetailsPanel.Command) {
         try {
@@ -1608,250 +1416,4 @@ class XposedEntry : XposedModule() {
         }
     }
 
-    // ==================== Moondrop App hooks ====================
-
-    private fun hookMoondrop(cl: ClassLoader) {
-        // v3.16: silent launch -- fxxk_silent=true 时抑制 UI
-        try {
-            val cls = Class.forName("com.moondroplab.moondrop.moondrop_app.MainActivity", true, cl)
-            val m = cls.getDeclaredMethod("onCreate", Bundle::class.java)
-            hook(m).intercept { chain ->
-                try {
-                    val activity = chain.thisObject as Activity
-                    val intent = activity.intent
-                    if (intent != null && intent.getBooleanExtra("fxxk_silent", false)) {
-                        activity.setTheme(android.R.style.Theme_Translucent_NoTitleBar)
-                        activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
-                        try {
-                            activity.finishAndRemoveTask()
-                        } catch (_: Throwable) {
-                            activity.finish()
-                        }
-                        Log.d(TAG, "silent launch: UI suppressed, GAIA service initializing")
-                    }
-                } catch (th: Throwable) {
-                    Log.e(TAG, "silent launch hook err", th)
-                }
-                chain.proceed()
-            }
-            xlog("MainActivity.onCreate hooked (silent launch)")
-        } catch (th: Throwable) {
-            xlog("silent launch hook failed: $th")
-        }
-
-        // Application.onCreate -> register cmd receiver
-        try {
-            val m = Class.forName("android.app.Application", true, cl).getDeclaredMethod("onCreate")
-            hook(m).intercept { chain ->
-                chain.proceed()
-                try {
-                    val context = chain.thisObject as? Context ?: return@intercept HookGuard.nullSafe(chain)
-                    registerCmdReceiver(context.applicationContext, cl)
-                } catch (th: Throwable) {
-                    Log.e(TAG, "Application.onCreate hook err", th)
-                }
-            }
-            xlog("Application.onCreate hooked")
-        } catch (th: Throwable) {
-            xlog("Application hook failed: $th")
-        }
-
-        // onAncMode -> broadcast
-        try {
-            val cls = Class.forName(CLS_ANCV2_SUB, true, cl)
-            val m = cls.getDeclaredMethod("onAncMode", Int::class.javaPrimitiveType)
-            hook(m).intercept { chain ->
-                chain.proceed()
-                try {
-                    broadcastAncMode(2, chain.args[0] as Int)
-                } catch (th: Throwable) {
-                    Log.e(TAG, "onAncMode hook err", th)
-                }
-            }
-            xlog("onAncMode hooked")
-        } catch (th: Throwable) {
-            xlog("onAncMode hook failed: $th")
-        }
-
-        // setCurrentMode -> UI to ANC_V2 mapping
-        try {
-            val cls = Class.forName("com.qualcomm.qti.gaiaclient.core.gaia.qtil.plugins.v3.V3AncV2Plugin", true, cl)
-            val m = cls.getDeclaredMethod("setCurrentMode", Int::class.javaPrimitiveType)
-            hook(m).intercept { chain ->
-                try {
-                    val ui = chain.args[0] as Int
-                    val v2 = uiToAncV2(ui)
-                    if (v2 < 0) {
-                        Log.d(TAG, "setCurrentMode ignore ui=$ui")
-                        return@intercept HookGuard.nullSafe(chain)  // short-circuit: don't call original
-                    }
-                    chain.args[0] = v2
-                    Log.d(TAG, "setCurrentMode ui=$ui -> ancV2=$v2")
-                } catch (th: Throwable) {
-                    Log.e(TAG, "setCurrentMode hook err", th)
-                }
-                chain.proceed()
-            }
-            xlog("setCurrentMode hooked")
-        } catch (th: Throwable) {
-            xlog("setCurrentMode hook failed: $th")
-        }
-
-        // AudioCuration onInfo -> broadcast
-        try {
-            val acInfoCls = Class.forName(CLS_ACINFO, true, cl)
-            val cls = Class.forName("com.qualcomm.qti.gaiaclient.repository.audiocuration.AudioCurationRepositoryImpl\$1", true, cl)
-            val m = cls.getDeclaredMethod("onInfo", acInfoCls, Any::class.java)
-            hook(m).intercept { chain ->
-                chain.proceed()
-                try {
-                    val objAC = chain.args[0] ?: return@intercept HookGuard.nullSafe(chain)
-                    val objValue = chain.args[1] ?: return@intercept HookGuard.nullSafe(chain)
-                    if ((objAC as Enum<*>).name != "MODE") return@intercept HookGuard.nullSafe(chain)
-                    val iValue = HookHelper.callMethod(objValue, "getValue") as Int
-                    Log.d(TAG, "AC onInfo MODE value=$iValue")
-                    broadcastAncMode(1, iValue)
-                } catch (th: Throwable) {
-                    Log.e(TAG, "AudioCuration onInfo hook err", th)
-                }
-            }
-            xlog("AudioCuration onInfo hooked")
-        } catch (th: Throwable) {
-            xlog("AudioCuration onInfo hook failed: $th")
-        }
-    }
-
-    // ==================== ANC command routing ====================
-
-    fun registerCmdReceiver(context: Context, cl: ClassLoader) {
-        moondropCtx = context
-        val broadcastReceiver = object : BroadcastReceiver() {
-            override fun onReceive(context2: Context, intent: Intent) {
-                val stringExtra = intent.getStringExtra("cmd")
-                val intExtra = intent.getIntExtra("mode", -1)
-                val boolExtra = intent.getBooleanExtra("enabled", false)
-                val levelExtra = intent.getIntExtra("level", -1)
-                val stateExtra = intent.getIntExtra("state", -1)
-                val codecExtra = intent.getIntExtra("codec", -1)
-                try {
-                    when (stringExtra) {
-                        "set_anc_v2_mode" -> setAncV2Mode(cl, intExtra)
-                        "get_anc_v2_mode" -> fetchAncV2Mode(cl)
-                        "set_anc_v1_mode" -> setAncV1Mode(cl, intExtra)
-                        "get_anc_v1_mode" -> fetchAncV1Mode(cl)
-                        "set_spatial" -> {
-                            Log.d(TAG, "set_spatial enabled=" + boolExtra)
-                            DeviceControlBridge.setSpatialEnabled(boolExtra)
-                            DeviceControlBridge.fetchSpatial()
-                        }
-                        "set_tracking" -> {
-                            Log.d(TAG, "set_tracking mode=" + intExtra)
-                            DeviceControlBridge.setTrackingMode(intExtra)
-                            DeviceControlBridge.fetchHeadTracking()
-                        }
-                        "set_gain" -> {
-                            Log.d(TAG, "set_gain level=" + levelExtra)
-                            DeviceControlBridge.setGain(levelExtra)
-                            DeviceControlBridge.fetchGain()
-                        }
-                        "set_led" -> {
-                            Log.d(TAG, "set_led state=" + stateExtra)
-                            DeviceControlBridge.setLed(stateExtra)
-                            DeviceControlBridge.fetchLed()
-                        }
-                        "set_ldac" -> {
-                            Log.d(TAG, "set_ldac enabled=" + boolExtra)
-                            DeviceControlBridge.setLdacEnabled(boolExtra)
-                        }
-                        "set_codec" -> {
-                            Log.d(TAG, "set_codec codec=" + codecExtra + " enabled=" + boolExtra)
-                            if (codecExtra >= 0) DeviceControlBridge.setCodecEnabled(codecExtra, boolExtra)
-                        }
-                        "ping" -> {
-                            Log.d(TAG, "ping received")
-                            try {
-                                context2.sendBroadcast(Intent("com.fxxkmoondrop.PONG"))
-                            } catch (thp: Throwable) {
-                                Log.e(TAG, "pong fail", thp)
-                            }
-                        }
-                    }
-                } catch (th: Throwable) {
-                    Log.e(TAG, "cmd receiver error", th)
-                }
-            }
-        }
-        val intentFilter = IntentFilter("com.fxxkmoondrop.ACTION_CMD")
-        try {
-            if (Build.VERSION.SDK_INT >= 33) {
-                reg(context, broadcastReceiver, intentFilter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                reg(context, broadcastReceiver, intentFilter, -1)
-            }
-            xlog("cmd receiver registered")
-        } catch (th: Throwable) {
-            xlog("registerReceiver failed: $th")
-        }
-    }
-
-    fun setAncV2Mode(cl: ClassLoader, i: Int) {
-        if (i < 0 || i >= 6) return
-        val gaiaSvcCls = Class.forName(CLS_GAIA_SERVICE, true, cl)
-        val qtil = HookHelper.callStaticMethod(gaiaSvcCls, "getQtilManager") ?: run {
-            xlog("QtilManager null, fallback to AncV1")
-            setAncV1Mode(cl, i)
-            return
-        }
-        val plugin = HookHelper.callMethod(qtil, "getAncV2Plugin") ?: run {
-            xlog("AncV2Plugin null, fallback to AncV1")
-            setAncV1Mode(cl, i)
-            return
-        }
-        HookHelper.callMethod(plugin, "setCurrentMode", i)
-        Log.d(TAG, "setAncV2Mode ui=$i (mapped in plugin hook)")
-    }
-
-    fun fetchAncV2Mode(cl: ClassLoader) {
-        val gaiaSvcCls = Class.forName(CLS_GAIA_SERVICE, true, cl)
-        val qtil = HookHelper.callStaticMethod(gaiaSvcCls, "getQtilManager") ?: return
-        val plugin = HookHelper.callMethod(qtil, "getAncV2Plugin") ?: return
-        HookHelper.callMethod(plugin, "fetchCurrentMode")
-    }
-
-    fun setAncV1Mode(cl: ClassLoader, i: Int) {
-        val v1 = mapToAncV1(i)
-        if (v1 < 0) {
-            Log.d(TAG, "setAncV1Mode ignore mode $i")
-            return
-        }
-        val gaiaAppCls = Class.forName(CLS_GAIA_APP, true, cl)
-        val app = HookHelper.callStaticMethod(gaiaAppCls, "getInstance") ?: return
-        val repo = HookHelper.getObjectField(app, "audioCurationRepository") ?: return
-        HookHelper.callMethod(repo, "setMode", moondropCtx, v1)
-        Log.d(TAG, "setAncV1Mode ui=$i v1=$v1")
-    }
-
-    fun fetchAncV1Mode(cl: ClassLoader) {
-        val gaiaAppCls = Class.forName(CLS_GAIA_APP, true, cl)
-        val app = HookHelper.callStaticMethod(gaiaAppCls, "getInstance") ?: return
-        val repo = HookHelper.getObjectField(app, "audioCurationRepository") ?: return
-        val acInfoCls = Class.forName(CLS_ACINFO, true, cl)
-        val acModeEnum = acInfoCls.enumConstants?.first { (it as Enum<*>).name == "MODE" } ?: return
-        HookHelper.callMethod(repo, "fetchACInfo", moondropCtx, acModeEnum)
-    }
-
-    fun broadcastAncMode(version: Int, mode: Int) {
-        try {
-            val ctx = moondropCtx ?: return
-            val intent = Intent("com.fxxkmoondrop.ACTION_ANC_MODE")
-            intent.setPackage(PKG_APP)
-            intent.putExtra("version", version)
-            intent.putExtra("mode", mode)
-            ctx.sendBroadcast(intent)
-            Log.d(TAG, "ANC mode broadcast v$version mode=$mode")
-        } catch (th: Throwable) {
-            Log.e(TAG, "broadcastAncMode error", th)
-        }
-    }
 }

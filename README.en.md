@@ -137,16 +137,9 @@ The module's LSPosed **scope only needs two entries**: `com.android.settings` an
 | Bluetooth device details panel | `com.android.settings` | Enabled |
 | Fast Pair popup (card / connected state) | `com.google.android.gms` | Enabled |
 
-Two further chains are kept in the source but are **outside the scope and therefore never injected or executed**:
-
-| Dormant chain | Target package | Status |
-|---|---|---|
-| `hookMoondrop` | `com.moondroplab.moondrop.moondrop_app` | Disabled (**not** a scope) |
-| `hookBluetooth` | `com.android.bluetooth` | Disabled (**not** a scope) |
-
-- These two packages **are not** LSPosed scopes of this module; LSPosed never injects the module into those processes, so **that code never runs**;
-- **The code is kept intact, not deleted**, ready to be enabled for future multi-device adaptation;
-- The module **does not hook the official Moondrop app** (to avoid conflicting with its own logic).
+> Notes:
+> - The module's LSPosed scope only includes `com.android.settings` and `com.google.android.gms`;
+> - The module **does not hook the official Moondrop app** (to avoid conflicting with its own logic) and does not inject into `com.android.bluetooth`.
 
 > The Fast Pair obfuscated class names (`dtes` / `dthi` / `dtok`) may be renamed by any upstream rebuild; this is now covered by DexKit signature-based fallback (see version history 2.50). It only engages when the original names fail to load and still falls back to them, so **none of the behaviour above is affected**.
 

@@ -132,9 +132,7 @@ FxxkMoondrop 是一个 **LSPosed/Xposed 模块 + 独立应用** 的双形态项�
 XposedEntry (META-INF/xposed/java_init.list)
 ├── onPackageReady("com.google.android.gms") → FastPairHookEntry.onGmsLoaded()
 │                                               + HearableControlHook 官方耳机控制面板（Hearable Controls）桥接
-├── onPackageReady("com.android.settings")  → hookSettings() 注入耳机入口 + 蓝牙设备详情页降噪/功能控制面板
-├── onPackageReady("com.android.bluetooth") → hookBluetooth() A2DP 状态监听
-└── onPackageReady("com.moondroplab...")     → hookMoondrop() 逆向参考
+└── onPackageReady("com.android.settings")  → hookSettings() 注入耳机入口 + 蓝牙设备详情页降噪/功能控制面板
 ```
 
 ## 非目标设备零介入（门禁总表）
@@ -153,8 +151,6 @@ XposedEntry (META-INF/xposed/java_init.list)
 | 蓝牙详情页面板注入 | Preference key 专属（该 key 只在 `isMoondrop` 的设备页被添加） |
 | 详情页行可见性 / profile 列表 | `AncProfileLib.isMoondrop(deviceName)` |
 | 官方空间音频 / 头部追踪两行 | `officialTakeoverAddr`（仅在本模块耳机页被赋值）；系统 `Spatializer` 的 7 个方法各自校验 `oursSpatialDevice(dev)` 地址 |
-| A2DP 状态监听 / 弹窗触发 | `DeviceMatcher.isMoondrop(name)` |
-| 水月雨官方 App 逆向参考 Hook | 只作用于 `com.moondroplab.moondrop.moondrop_app` 自身进程 |
 
 注：**音量面板 / 提示音和振动面板不是独立的 Hook 点** —— 它们是 GMS 的 Hearable Controls 面板由本模块（`feat_official_panel` 开关）启用后交给官方渲染的，档位点击落在 `dvzo` 意图入口，由本模块接住转成 GAIA。因此它与其他耳机的关系同样是「我们的耳机才接管」：别名集不含目标地址时，`forwardEntryIntent` 与 `forwardOfficialSend` 都会直接返回，官方原有行为不变。
 

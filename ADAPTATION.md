@@ -305,13 +305,6 @@ LSPosed 模块 Hook `com.google.android.gms` 进程，注入 BroadcastReceiver �
 | `com.google.android.gms` | Fast Pair 弹窗注入 + BLE 扫描能力借道 |
 | `com.android.settings` | 设置页注入耳机入口 + 蓝牙设备详情页控制面板 |
 
-下面两个包**不是作用域**，模块不会被注入其中，对应代码为预留（当前不执行）：
-
-| 包名 | 预留用途 | 状态 |
-|---|---|---|
-| `com.android.bluetooth` | A2DP 连接状态监听（连接拉起 / 断开停止） | 未启用 |
-| `com.moondroplab.moondrop.moondrop_app` | 逆向参考官方 App 的 ANC 控制路径 | 未启用 |
-
 ### 模块功能
 
 | Hook 目标 | 功能 |
@@ -320,8 +313,6 @@ LSPosed 模块 Hook `com.google.android.gms` 进程，注入 BroadcastReceiver �
 | GMS `dthi.O` | 注入弹窗设备图标 |
 | GMS `HalfSheetActivity` | 弹窗内注入 ANC 按钮 |
 | Settings `AdvancedConnectedDeviceDashboardFragment` | 设置页注入耳机入口 |
-| Bluetooth A2DP 状态 | 连接时静默拉起 App / 断开时停止进程 |
-| Moondrop App `AncV2Handler` | 逆向参考官方 ANC 控制路径 |
 
 ## 问题记录
 
