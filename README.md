@@ -11,9 +11,9 @@
 
 > [![最新正式版](https://img.shields.io/github/v/release/bqj6666/FxxkMoondrop?style=flat-square&labelColor=555555&color=2ea44f&label=%E6%9C%80%E6%96%B0%E6%AD%A3%E5%BC%8F%E7%89%88)](https://github.com/bqj6666/FxxkMoondrop/releases/latest) ｜ [更新日志](CHANGELOG.md)
 
-**MoonEar**（前身 FxxkMoondrop，仓库名沿用）：Moondrop 蓝牙耳机助手。耳机连接时自动弹出 **Fast Pair 卡片**，并通过 **GAIA BLE 协议直连**耳机读取状态、控制降噪。项目本体是一个 **LSPosed / Xposed 模块**。
+**MoonEar**（前身 FxxkMoondrop）：Moondrop 蓝牙耳机助手。耳机连接时自动弹出 **Fast Pair 卡片**，并通过 **GAIA BLE 协议直连**耳机读取状态、控制降噪。项目本体是一个 **LSPosed / Xposed 模块**。
 
-> **AI vibe coding声明**：本项目应用代码**部分使用 AI 辅助生成**，代码已经开发者人工审查与实机验证，但仍可能存在逻辑错误、安全缺陷或兼容性问题。**请仔细核对代码后再使用**，使用风险自负。
+> 本项目应用代码**部分使用 AI 辅助生成**，代码已经开发者人工审查与实机验证，但仍可能存在逻辑错误、安全缺陷或兼容性问题。**请仔细核对代码后再使用**，使用风险自负。
 >
 > **逆向声明**：本项目借助利用 Moondrop App（`com.moondroplab.moondrop.moondrop_app`）的私有接口实现耳机控制与状态读取，**仅供学习研究使用**。项目**不包含 Moondrop App 的任何代码、资源或反编译产物**；所有 hook 目标类名仅以字符串形式引用。请勿用于商业用途，使用后果自负。
 
@@ -143,15 +143,6 @@
 | 蓝牙设备详情面板 | `com.android.settings` | 启用 |
 | Fast Pair 弹窗（卡片 \/ 连接态） | `com.google.android.gms` | 启用 |
 
-除此之外，源码里还保留两条**不在作用域内、因此永远不会被注入执行**的链：
-
-| 预留链 | 目标包 | 状态 |
-|---|---|---|
-| `hookMoondrop` | `com.moondroplab.moondrop.moondrop_app` | 未启用（**不是**作用域） |
-| `hookBluetooth` | `com.android.bluetooth` | 未启用（**不是**作用域） |
-
-- 这两个包**不是**本模块的 LSPosed 作用域，LSPosed 不会把模块注入这两个进程，其中的代码**不会执行**；
-- 代码**完整保留、未被删除**，以备后续多设备适配时启用；
 - 模块**不 hook 官方水月雨 App**（避免与其自身逻辑冲突）；
 - 耳机连接的识别由应用自身进程完成（`HeadsetReceiver` 收到蓝牙状态变化后发 `BT_EVENT` 广播），**不依赖** `com.android.bluetooth` 注入。
 
