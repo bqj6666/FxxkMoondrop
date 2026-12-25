@@ -197,17 +197,19 @@ class FastPairHookEntry {
                         sHalfSheetActivity = act
                         Log.d(TAG, "[FastPairHook] HalfSheet 已认领为本模块弹窗: " + cname)
                     }
-                                // 从 Intent 同步模拟电量（渲染进程与触发进程静态字段不共享）
+                                // 从 Intent 同步模拟电量与设备名（渲染进程与触发进程静态字段不共享）
                                 try {
                                     val it = act.intent
                                     if (it != null) {
+                                        val dn = it.getStringExtra(EXTRA_DEVICE_NAME)
+                                        if (!dn.isNullOrEmpty()) sLastDeviceName = dn
                                         val bl = it.getIntExtra(EXTRA_BATTERY_LEFT, -1)
                                         val br = it.getIntExtra(EXTRA_BATTERY_RIGHT, -1)
                                         // alpha2.26.6: 无条件覆盖（含 -1），防止上次弹窗(如模拟连接 86/72)
                                         // 的渲染进程静态字段残留，导致真实弹窗显示旧模拟电量
                                         if (it.hasExtra(EXTRA_BATTERY_LEFT)) sBatteryLeft = bl
                                         if (it.hasExtra(EXTRA_BATTERY_RIGHT)) sBatteryRight = br
-                                        Log.d(TAG, "[FastPairHook] battery from intent: L=" + sBatteryLeft + " R=" + sBatteryRight)
+                                        Log.d(TAG, "[FastPairHook] battery from intent: L=" + sBatteryLeft + " R=" + sBatteryRight + " name=" + sLastDeviceName)
                                     }
                                 } catch (t: Throwable) {
                                     Log.d(TAG, "[FastPairHook] intent battery fail: " + t)
@@ -249,13 +251,17 @@ class FastPairHookEntry {
                     // alpha2.41.6: 用户关闭弹窗后把最近显示时间刷新，让 postShow 的 12s 防重窗口生效，
                     // 并随广播带出设备名，供应用侧 PopupGate.markUserClosed 登记（本连接不再自动重弹）
                     sLastShowMs = System.currentTimeMillis()
+                    val closedName = resolveSheetDeviceName(
+                        act.intent?.getStringExtra(EXTRA_DEVICE_NAME),
+                        sLastDeviceName
+                    )
                     val ctx = sAppContext
                     if (ctx != null) {
                         val i = Intent(ACTION_FP_SHEET_CLOSED)
-                        i.putExtra(EXTRA_DEVICE_NAME, sLastDeviceName)
+                        i.putExtra(EXTRA_DEVICE_NAME, closedName)
                         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         HookIpc.sendToApp(ctx, i)
-                        Log.d(TAG, "[FastPairHook] half sheet closed -> sim restore signal name=" + sLastDeviceName)
+                        Log.d(TAG, "[FastPairHook] half sheet closed -> sim restore signal name=" + closedName)
                     }
                     null
                 } catch (t: Throwable) {
@@ -702,6 +708,10 @@ class FastPairHookEntry {
     /** 点击"确定"后的 UI 连接流程：等待 CONNECT_DELAY_MS -> 关闭弹窗 -> 发 ACTION_CONNECTED */
     private fun startFakeConnectSequence() {
         val act = sHalfSheetActivity
+        val devName = resolveSheetDeviceName(
+            act?.intent?.getStringExtra(EXTRA_DEVICE_NAME),
+            sLastDeviceName
+        )
         Handler(Looper.getMainLooper()).postDelayed({
             try {
                 if (act != null && !act.isFinishing) {
@@ -709,12 +719,12 @@ class FastPairHookEntry {
                     Log.d(TAG, "[FastPairHook] fake connect: half sheet finished")
                 }
                 val i = Intent(ACTION_CONNECTED)
-                i.putExtra(EXTRA_DEVICE_NAME, sLastDeviceName)
+                i.putExtra(EXTRA_DEVICE_NAME, devName)
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 val ctx = sAppContext
                 if (ctx != null) {
                     HookIpc.sendToApp(ctx, i)
-                    Log.d(TAG, "[FastPairHook] CONNECTED broadcast sent, name=" + sLastDeviceName)
+                    Log.d(TAG, "[FastPairHook] CONNECTED broadcast sent, name=" + devName)
                 }
             } catch (t: Throwable) {
                 Log.d(TAG, "[FastPairHook] fake connect fail: " + t)
@@ -1000,7 +1010,10 @@ class FastPairHookEntry {
      */
     private fun resolveSheetDeviceAddress(act: android.app.Activity): String? {
         try {
-            val name = sLastDeviceName
+            val name = resolveSheetDeviceName(
+                act.intent?.getStringExtra(EXTRA_DEVICE_NAME),
+                sLastDeviceName
+            )
             if (!name.isNullOrEmpty()) {
                 val devs = android.bluetooth.BluetoothAdapter.getDefaultAdapter()?.bondedDevices
                 if (devs != null) {
@@ -1703,7 +1716,7 @@ class FastPairHookEntry {
             cbRef[0] = object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult) {
                     try {
-                        if (result == null || result.device == null) return
+                        if (result.device == null) return
                         var n = result.scanRecord?.deviceName
                         if (n == null) n = result.device.name
                         val addr = result.device.address
@@ -1785,7 +1798,7 @@ class FastPairHookEntry {
 
     private fun sendLeAddr(addr: String) {
         try {
-            if (addr == null || !addr.matches(Regex("([0-9A-F]{2}:){5}[0-9A-F]{2}"))) return
+            if (!addr.matches(Regex("([0-9A-F]{2}:){5}[0-9A-F]{2}"))) return
             // Hearable Controls：目标地址交由官方链路桥接层（不硬编码 MAC）。
             // 这里是本模块**唯一**汇聚了「已校验的水月雨设备地址」的位置，
             // ACL 连接与 LE 扫描两条发现路径都会经过，且位于 60s 广播节流之前。
@@ -1865,6 +1878,7 @@ class FastPairHookEntry {
         intent.putExtra("com.google.android.gms.nearby.discovery.fastpair.EXTRA_HALF_SHEET_TYPE", "SPOT")
         intent.putExtra("com.google.android.gms.nearby.discovery.HALF_SHEET", payload)
         intent.putExtra("com.google.android.gms.nearby.discovery.EXTRA_SPOT_FRAGMENT_STATE", 1) // FAST_PAIR_PROMPT
+        intent.putExtra(EXTRA_DEVICE_NAME, name)
         intent.putExtra(EXTRA_BATTERY_LEFT, sBatteryLeft)   // 电量经 Intent 传给渲染进程
         intent.putExtra(EXTRA_BATTERY_RIGHT, sBatteryRight)
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -2203,5 +2217,8 @@ class FastPairHookEntry {
         var sLastPushedAddr: String? = null
         @JvmField @Volatile
         var sLastPushMs = 0L
+
+        internal fun resolveSheetDeviceName(intentName: String?, cachedName: String?): String? =
+            intentName?.takeIf { it.isNotEmpty() } ?: cachedName?.takeIf { it.isNotEmpty() }
     }
 }

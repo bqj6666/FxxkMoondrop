@@ -198,6 +198,29 @@ class PopupTimingAndDisconnectTest {
         assertFalse(GaiaBleClient.shouldUseDirectRfcomm(BluetoothDevice.DEVICE_TYPE_DUAL, CLASSIC_ADDR, null, false))
     }
 
+    @Test
+    fun `FastPairHookEntry propagates device name via HalfSheet intent across GMS processes`() {
+        assertEquals(
+            "Space Travel 2",
+            com.fxxkmoondrop.secret.hook.FastPairHookEntry.resolveSheetDeviceName("Space Travel 2", "Old Name")
+        )
+        assertEquals(
+            "Old Name",
+            com.fxxkmoondrop.secret.hook.FastPairHookEntry.resolveSheetDeviceName("", "Old Name")
+        )
+        assertEquals(
+            "Old Name",
+            com.fxxkmoondrop.secret.hook.FastPairHookEntry.resolveSheetDeviceName(null, "Old Name")
+        )
+        assertEquals(
+            null,
+            com.fxxkmoondrop.secret.hook.FastPairHookEntry.resolveSheetDeviceName(null, "")
+        )
+        val src = repoFile("src/com/fxxkmoondrop/secret/hook/FastPairHookEntry.kt").readText()
+        assertTrue(src.contains("intent.putExtra(EXTRA_DEVICE_NAME, name)"))
+        assertTrue(src.contains("val dn = it.getStringExtra(EXTRA_DEVICE_NAME)"))
+    }
+
     private fun repoFile(path: String): File = sequenceOf(File(path), File("../$path")).first { it.isFile }
 
     private class BtEventIntent(
