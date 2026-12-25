@@ -89,6 +89,44 @@ class HeadsetDetectService : Service() {
                 (addr.length >= 12 && curAddr.length >= 12 &&
                     addr.substring(0, 12).equals(curAddr.substring(0, 12), ignoreCase = true))
         }
+
+        internal fun isSameDeviceKey(keyA: String, keyB: String): Boolean {
+            val idxA = keyA.indexOf('|')
+            val idxB = keyB.indexOf('|')
+            if (idxA <= 0 || idxB <= 0) return false
+            val addrA = keyA.substring(0, idxA)
+            val addrB = keyB.substring(0, idxB)
+            val nameA = keyA.substring(idxA + 1)
+            val nameB = keyB.substring(idxB + 1)
+            return addrA.equals(addrB, ignoreCase = true) ||
+                (addrA.length >= 12 && addrB.length >= 12 &&
+                    addrA.substring(0, 12).equals(addrB.substring(0, 12), ignoreCase = true)) ||
+                (nameA.isNotEmpty() && nameA.equals(nameB, ignoreCase = true))
+        }
+
+        internal fun filterStaleGattKeys(
+            audioKeys: Set<String>,
+            gattKeys: Set<String>,
+            proxiesReady: Boolean,
+            prevAudioKeys: Set<String>
+        ): LinkedHashSet<String> {
+            val out = LinkedHashSet<String>(audioKeys)
+            for (gKey in gattKeys) {
+                val isStale = proxiesReady &&
+                    audioKeys.none { isSameDeviceKey(it, gKey) } &&
+                    prevAudioKeys.any { isSameDeviceKey(it, gKey) }
+                if (!isStale) {
+                    out.add(gKey)
+                }
+            }
+            return out
+        }
+
+        internal fun shouldTriggerPollPopup(
+            key: String,
+            audioKeys: Set<String>,
+            prevAudioKeys: Set<String>
+        ): Boolean = audioKeys.contains(key) && prevAudioKeys.none { isSameDeviceKey(it, key) }
     }
 
     private var receiver: HeadsetReceiver? = null
@@ -99,9 +137,19 @@ class HeadsetDetectService : Service() {
     private var a2dpReady = false
     private var headsetReady = false
     private var lastSeen = HashSet<String>()
+    private var lastAudioSeen = HashSet<String>()
     private var idleTimeout = HeadsetIdleTimeout(SystemClock.elapsedRealtime())
     private var lastStartId = 0
     private var stopping = false
+
+    private val immediatePollRunnable = Runnable {
+        if (!stopping) pollConnected()
+    }
+
+    private fun scheduleImmediatePoll() {
+        handler.removeCallbacks(immediatePollRunnable)
+        handler.postDelayed(immediatePollRunnable, 50L)
+    }
 
     private val sleepCheck = Runnable { updateIdle(false) }
 
@@ -136,10 +184,12 @@ class HeadsetDetectService : Service() {
                 a2dpProxy = proxy as BluetoothA2dp
                 a2dpReady = true
                 sSharedA2dp = proxy
+                scheduleImmediatePoll()
             } else if (profile == BluetoothProfile.HEADSET) {
                 headsetProxy = proxy as BluetoothHeadset
                 headsetReady = true
                 sSharedHeadset = proxy
+                scheduleImmediatePoll()
             }
         }
 
@@ -367,19 +417,20 @@ class HeadsetDetectService : Service() {
                 return
             }
 
-            val all = ArrayList<BluetoothDevice>()
+            val gattDevices = ArrayList<BluetoothDevice>()
+            val audioDevices = ArrayList<BluetoothDevice>()
             // alpha2.52: 只有真正在放音的 A2DP/HFP 设备参与协议指纹探测，
             // 范围天然收敛为当前活跃音频设备，不会扩散到车机/手环/其他耳机。
             val audioAddrs = HashSet<String>()
             val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
             if (bm != null) {
-                try { all.addAll(bm.getConnectedDevices(BluetoothProfile.GATT)) } catch (_: Exception) { }
+                try { gattDevices.addAll(bm.getConnectedDevices(BluetoothProfile.GATT)) } catch (_: Exception) { }
             }
             val ap = a2dpProxy
             if (a2dpReady && ap != null) {
                 try {
                     val l = ap.connectedDevices
-                    all.addAll(l)
+                    audioDevices.addAll(l)
                     for (d in l) audioAddrs.add(d.address)
                 } catch (_: Exception) { }
             }
@@ -387,18 +438,18 @@ class HeadsetDetectService : Service() {
             if (headsetReady && hp != null) {
                 try {
                     val l = hp.connectedDevices
-                    all.addAll(l)
+                    audioDevices.addAll(l)
                     for (d in l) audioAddrs.add(d.address)
                 } catch (_: Exception) { }
             }
 
             // 3.2.1: 顺序确定化 —— 原本是 HashSet，同时连多副时「谁先被处理」不可预期，
             // 进而决定 GAIA 连到哪一副。改用有序集合 + 排序遍历，行为可复现。
-            val now = LinkedHashSet<String>()
-            for (d in all) {
+            val audioKeys = LinkedHashSet<String>()
+            for (d in audioDevices) {
                 val n = d.name ?: continue
                 if (DeviceMatcher.isMoondrop(n)) {
-                    now.add(d.address + "|" + n)
+                    audioKeys.add(d.address + "|" + n)
                 } else if (audioAddrs.contains(d.address) && DeviceMatcher.allowProbe(n)) {
                     // alpha2.52: 型号名未收录（如「Robin's Earphones」）但确实是当前已连接
                     // 的音频设备 -> 放行协议指纹探测，由服务发现裁定：
@@ -427,9 +478,22 @@ class HeadsetDetectService : Service() {
                     AppLog.i(TAG, "probe unnamed model: " + n + " " + d.address
                             + " (attempt " + ProbeBudget.used(n)
                             + "/" + ProbeBudget.MAX_ATTEMPTS + ")")
-                    now.add(d.address + "|" + n)
+                    audioKeys.add(d.address + "|" + n)
                 }
             }
+            val gattKeys = LinkedHashSet<String>()
+            for (d in gattDevices) {
+                val n = d.name ?: continue
+                if (DeviceMatcher.isMoondrop(n)) {
+                    gattKeys.add(d.address + "|" + n)
+                }
+            }
+            val now = filterStaleGattKeys(
+                audioKeys = audioKeys,
+                gattKeys = gattKeys,
+                proxiesReady = a2dpReady || headsetReady,
+                prevAudioKeys = lastAudioSeen
+            )
 
             // v3.16/v3.17: 检测到 Moondrop 连接时，静默拉起 GAIA 通讯服务
             var hasMoondrop = false
@@ -446,7 +510,9 @@ class HeadsetDetectService : Service() {
                 val addr = key.substring(0, idx)
                 val nm = key.substring(idx + 1)
                 hasMoondrop = true
-                PopupGate.tryShowConnectedDeferred(this, addr, nm)
+                if (shouldTriggerPollPopup(key, audioKeys, lastAudioSeen)) {
+                    PopupGate.tryShowConnectedDeferred(this, addr, nm)
+                }
                 // 退避期内不再发起 GAIA 连接（失败重试风暴会让耳机固件崩溃）。
                 // 但如果这次检测到的是**另一副**耳机，立刻解除退避 —— 否则旧地址的
                 // 失败会把新设备的自动连接一起挡住。
@@ -579,6 +645,7 @@ class HeadsetDetectService : Service() {
                 GaiaBleClient.setSimConnected(false)
             }
             lastSeen = now
+            lastAudioSeen = HashSet(audioKeys)
         } catch (e: Exception) {
             Log.e(TAG, "poll failed: $e")
         }

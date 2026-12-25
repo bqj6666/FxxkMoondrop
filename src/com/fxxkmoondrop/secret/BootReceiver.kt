@@ -19,6 +19,9 @@ class BootReceiver : BroadcastReceiver() {
             AliveReceiver.cancel(c)
         }
         if (!KeepAlive.enabled(c)) return
+        var btPopupName: String? = null
+        var btPopupAddr: String? = null
+        var serviceStarted = false
         try {
             val start = Intent(c, HeadsetDetectService::class.java)
             when (i.action) {
@@ -29,10 +32,9 @@ class BootReceiver : BroadcastReceiver() {
                     DeviceMatcher.loadPersisted(c)
                     val device = i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
                     val remoteName = try { device?.name } catch (_: SecurityException) { null }
+                    val address = (try { device?.address } catch (_: SecurityException) { null })
+                        ?: i.getStringExtra("android.bluetooth.device.extra.ADDRESS")
                     val name = if (i.action == BluetoothDevice.ACTION_ACL_CONNECTED) {
-                        val address = if (remoteName == null) {
-                            try { device?.address } catch (_: SecurityException) { null }
-                        } else null
                         resolveAclName(remoteName, address) { target -> bondedName(target) }
                             ?: i.getStringExtra(BluetoothDevice.EXTRA_NAME)
                     } else {
@@ -40,6 +42,10 @@ class BootReceiver : BroadcastReceiver() {
                     }
                     if (!acceptsConnection(i.action, i.getIntExtra(BluetoothProfile.EXTRA_STATE, -1), name)) {
                         return
+                    }
+                    if (DeviceMatcher.isMoondrop(name)) {
+                        btPopupName = name
+                        btPopupAddr = address
                     }
                     start.action = HeadsetDetectService.ACTION_CONNECTION
                 }
@@ -53,11 +59,20 @@ class BootReceiver : BroadcastReceiver() {
                 else -> return
             }
             c.startService(start)
+            serviceStarted = true
             KeepAlive.wake(c)
             Log.i(TAG, "service requested: ${i.action}")
+            AppLog.i(TAG, "service requested: ${i.action}")
         } catch (e: Exception) {
             // Background-start restrictions still apply; never bypass them with root or wake alarms.
             Log.e(TAG, "start failed: $e")
+            AppLog.w(TAG, "start failed: $e")
+        }
+        if (btPopupName != null) {
+            try {
+                AncBridge.bind(c)
+                PopupGate.tryShowConnectedDeferred(c, btPopupAddr, btPopupName, serviceStarted = serviceStarted)
+            } catch (_: Throwable) { }
         }
     }
 

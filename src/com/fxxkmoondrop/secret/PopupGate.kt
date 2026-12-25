@@ -45,11 +45,15 @@ class PopupGate {
 
         /** 是否等 GAIA 就绪（读到左右耳电量）再弹。缺省 true = 与 3.2.11 行为一致。 */
         @JvmStatic
-        fun waitGaia(c: Context?): Boolean = cfg(c)?.getBoolean("popup_wait_gaia", true) ?: true
+        fun waitGaia(c: Context?): Boolean = try {
+            cfg(c)?.getBoolean("popup_wait_gaia", true) ?: true
+        } catch (_: Throwable) { true }
 
         /** 连接后延迟多少秒再弹（0 = 不延迟）。 */
         @JvmStatic
-        fun delaySec(c: Context?): Int = cfg(c)?.getInt("popup_delay_sec", 0) ?: 0
+        fun delaySec(c: Context?): Int = try {
+            cfg(c)?.getInt("popup_delay_sec", 0) ?: 0
+        } catch (_: Throwable) { 0 }
 
         /**
          * 锁屏时是否不弹。**缺省 false**。
@@ -59,14 +63,18 @@ class PopupGate {
          * 而这类限制应当是用户主动去开的。
          */
         @JvmStatic
-        fun skipLocked(c: Context?): Boolean = cfg(c)?.getBoolean("popup_skip_locked", false) ?: false
+        fun skipLocked(c: Context?): Boolean = try {
+            cfg(c)?.getBoolean("popup_skip_locked", false) ?: false
+        } catch (_: Throwable) { false }
 
         /** 横屏时是否不弹。**缺省 false**，理由同 [skipLocked]。 */
         @JvmStatic
-        fun skipLandscape(c: Context?): Boolean = cfg(c)?.getBoolean("popup_skip_landscape", false) ?: false
+        fun skipLandscape(c: Context?): Boolean = try {
+            cfg(c)?.getBoolean("popup_skip_landscape", false) ?: false
+        } catch (_: Throwable) { false }
 
         private fun cfg(c: Context?): android.content.SharedPreferences? = try {
-            c?.applicationContext?.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+            (c?.applicationContext ?: c)?.getSharedPreferences("cfg", Context.MODE_PRIVATE)
         } catch (_: Throwable) { null }
 
         /** 当前是否处于锁屏（读取失败一律当作「没锁」，宁可多弹一次也不要该弹不弹）。 */
@@ -122,6 +130,7 @@ class PopupGate {
             if (ctx != null) {
                 showConnectedPopup(ctx, n, a)
                 Log.i(TAG, "deferred connected popup (timeout) for $n")
+                AppLog.i(TAG, "deferred connected popup (timeout) for $n")
             }
         }
 
@@ -135,7 +144,7 @@ class PopupGate {
                 return
             }
             // 捕获局部变量：延迟期间 pendingName / pendingAddr 可能被下一次连接改写
-            val ctx = c.applicationContext
+            val ctx = try { c.applicationContext ?: c } catch (_: Throwable) { c }
             var scheduled: Runnable? = null
             val r = Runnable {
                 val fire = synchronized(this@Companion) {
@@ -151,6 +160,7 @@ class PopupGate {
             pendingDelay = r
             popupHandler.postDelayed(r, sec * 1000L)
             Log.i(TAG, "connected popup delayed " + sec + "s for " + name)
+            AppLog.i(TAG, "connected popup delayed " + sec + "s for " + name)
         }
 
         /**
@@ -163,6 +173,7 @@ class PopupGate {
             try {
                 if (!isPopupEnabled(c)) {
                     Log.i(TAG, "connected popup suppressed (disabled in settings): $name")
+                    AppLog.i(TAG, "connected popup suppressed (disabled in settings): $name")
                     return
                 }
                 // 3.2.12 时机门禁：锁屏 / 横屏时不弹。
@@ -170,14 +181,17 @@ class PopupGate {
                 //（比如延迟那两秒里用户熄了屏），出口处再判一次才是真正生效的那一次。
                 if (skipLocked(c) && isLocked(c)) {
                     Log.i(TAG, "connected popup suppressed (screen locked): $name")
+                    AppLog.i(TAG, "connected popup suppressed (screen locked): $name")
                     return
                 }
                 if (skipLandscape(c) && isLandscape(c)) {
                     Log.i(TAG, "connected popup suppressed (landscape): $name")
+                    AppLog.i(TAG, "connected popup suppressed (landscape): $name")
                     return
                 }
                 val i = Intent(ACTION_FP_TRIGGER)
                 i.setPackage(HookIpc.GMS)
+                i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                 i.putExtra(EXTRA_FP_DEVICE_NAME, name)
                 var addr = address
                 if (addr == null) {
@@ -210,10 +224,13 @@ class PopupGate {
                 if (batL != null) i.putExtra(EXTRA_FP_BATTERY_LEFT, batL)
                 if (batR != null) i.putExtra(EXTRA_FP_BATTERY_RIGHT, batR)
                 c.sendBroadcast(i)
-                Log.i(TAG, "fastpair trigger sent for $name"
-                        + (if (batL != null) " L=$batL" else "") + (if (batR != null) " R=$batR" else ""))
+                val msg = "fastpair trigger sent for $name" +
+                    (if (batL != null) " L=$batL" else "") + (if (batR != null) " R=$batR" else "")
+                Log.i(TAG, msg)
+                AppLog.i(TAG, msg)
             } catch (t: Throwable) {
                 Log.e(TAG, "fastpair trigger fail: $t")
+                AppLog.e(TAG, "fastpair trigger fail: $t")
             }
         }
 
@@ -241,8 +258,14 @@ class PopupGate {
         }
 
         @JvmStatic
+        @JvmOverloads
         @Synchronized
-        fun tryShowConnectedDeferred(c: Context, address: String?, name: String?): Boolean {
+        fun tryShowConnectedDeferred(
+            c: Context,
+            address: String?,
+            name: String?,
+            serviceStarted: Boolean = true
+        ): Boolean {
             if (!DeviceMatcher.isMoondrop(name)) {
                 Log.i(TAG, "deferred connected popup skip (not Moondrop): $name")
                 return false
@@ -255,25 +278,29 @@ class PopupGate {
             val key = name ?: address
             if (userClosedKeys.contains(key)) {
                 Log.i(TAG, "deferred connected popup skip (user closed): $name")
+                AppLog.i(TAG, "deferred connected popup skip (user closed): $name")
                 return false
             }
             if (connectedShown.contains(key)) return false
 
+            val safeAppCtx = try { c.applicationContext ?: c } catch (_: Throwable) { c }
             // 3.2.12: 用户选择「连上就弹」时不必等 GAIA，直接进出口。
             // 那一刻左右耳电量通常还没读到，卡片会先出现、电量随后由 FastPairHook 侧刷新；
             // 代价是可能短暂没有电量数字，换来「戴上就看见」的即时反馈 —— 这正是该选项的取舍。
-            // With monitoring off, no background GAIA readings will arrive; still apply delay/privacy gates.
-            if (!waitGaia(c) || !KeepAlive.enabled(c)) {
-                appContext = c.applicationContext
+            // With monitoring off or background service start denied, no background GAIA readings will arrive; still apply delay/privacy gates.
+            if (!waitGaia(c) || !KeepAlive.enabled(c) || !serviceStarted) {
+                appContext = safeAppCtx
                 disconnectedShown.remove(key)
                 headsetConnected = true
                 connectedShown.add(key)
                 showConnectedPopup(c, name, address)
-                Log.i(TAG, "connected popup without GAIA wait for $name")
+                val msg = "connected popup without GAIA wait for $name (serviceStarted=$serviceStarted)"
+                Log.i(TAG, msg)
+                AppLog.i(TAG, msg)
                 return true
             }
 
-            appContext = c.applicationContext
+            appContext = safeAppCtx
             pendingName = name
             pendingAddr = address
             pendingActive = true
@@ -282,6 +309,7 @@ class PopupGate {
             popupHandler.removeCallbacks(pendingTimeout)
             popupHandler.postDelayed(pendingTimeout, CONNECT_POPUP_TIMEOUT_MS)
             Log.i(TAG, "deferred connected popup queued for $name ($address)")
+            AppLog.i(TAG, "deferred connected popup queued for $name ($address)")
             flushPendingIfReady()
             return true
         }
@@ -302,6 +330,7 @@ class PopupGate {
             if (ctx != null) {
                 showConnectedPopup(ctx, pendingName, pendingAddr)
                 Log.i(TAG, "deferred connected popup (gaia ready L=$l% R=$r%) for $pendingName")
+                AppLog.i(TAG, "deferred connected popup (gaia ready L=$l% R=$r%) for $pendingName")
             }
         }
 
@@ -328,6 +357,7 @@ class PopupGate {
                 (address == null && name == null && (headsetConnected || pendingActive))
             if (!hasRealTarget) {
                 Log.i(TAG, "user closed popup ignored (no active connection): " + name + " (" + address + ")")
+                AppLog.i(TAG, "user closed popup ignored (no active connection): " + name + " (" + address + ")")
                 return
             }
             val key = name ?: address
@@ -335,6 +365,7 @@ class PopupGate {
             cancelPending()
             cancelDelay()
             Log.i(TAG, "user closed popup, suppress reconnect: " + name + " (" + address + ")")
+            AppLog.i(TAG, "user closed popup, suppress reconnect: " + name + " (" + address + ")")
         }
 
         /** alpha2.38: 断开不再弹窗（Google Fast Pair 无断开弹窗），仅更新内部状态 */
@@ -358,6 +389,7 @@ class PopupGate {
             if (resolvedName != null) userClosedKeys.remove(resolvedName)
             headsetConnected = false
             Log.i(TAG, "disconnected (Google Fast Pair only, no popup): $name")
+            AppLog.i(TAG, "disconnected (Google Fast Pair only, no popup): $name ($address)")
             return true
         }
 

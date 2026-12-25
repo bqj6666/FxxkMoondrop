@@ -335,6 +335,19 @@ class GaiaBleClient private constructor(
             return null
         }
 
+        internal fun shouldAcceptLeAddressCandidate(deviceType: Int): Boolean =
+            deviceType != BluetoothDevice.DEVICE_TYPE_CLASSIC
+
+        internal fun shouldUseDirectRfcomm(
+            deviceType: Int,
+            addr: String,
+            cachedLe: String?,
+            leVerified: Boolean
+        ): Boolean =
+            deviceType == BluetoothDevice.DEVICE_TYPE_CLASSIC &&
+                !leVerified &&
+                (cachedLe == null || cachedLe.equals(addr, ignoreCase = true))
+
         @JvmField @Volatile var instance: GaiaBleClient? = null
         @JvmField @Volatile var cachedLeAddress: String? = null
         @JvmField @Volatile var cachedLeName: String? = null
@@ -377,17 +390,30 @@ class GaiaBleClient private constructor(
                     }
                     synchronized(this@GaiaBleClient) {
                         if (callback == null && monitorCallback == null && connectionLeases.isEmpty()) return
-                        Log.d(GaiaConstants.TAG, "LE addr from FastPairHook: " + a)
-                        // alpha2.41.9: 广播来源只作内存候选，等 GAIA/9ECA 服务确认后才持久化
-                        cachedLeAddress = a
-                        invalidLeAddrs.remove(a)
-                        if (!connected) {
-                            candidates = arrayOf(a)
-                            candidateIdx = 0
-                            attemptCount = 0
-                            connect(context ?: c.applicationContext, a)
-                        } else if (!a.equals(deviceAddress, ignoreCase = true)) {
-                            Log.d(GaiaConstants.TAG, "le addr changed while connected: " + a + " (kept current)")
+                        val devType = try {
+                            BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(a)?.type
+                                ?: BluetoothDevice.DEVICE_TYPE_UNKNOWN
+                        } catch (_: Throwable) {
+                            BluetoothDevice.DEVICE_TYPE_UNKNOWN
+                        }
+                        if (shouldAcceptLeAddressCandidate(devType)) {
+                            Log.d(GaiaConstants.TAG, "LE addr from FastPairHook: " + a)
+                            // alpha2.41.9: 广播来源只作内存候选，等 GAIA/9ECA 服务确认后才持久化
+                            cachedLeAddress = a
+                            invalidLeAddrs.remove(a)
+                            if (!connected) {
+                                candidates = arrayOf(a)
+                                candidateIdx = 0
+                                attemptCount = 0
+                                connect(context ?: c.applicationContext, a)
+                            } else if (!a.equals(deviceAddress, ignoreCase = true)) {
+                                Log.d(GaiaConstants.TAG, "le addr changed while connected: " + a + " (kept current)")
+                            }
+                        } else {
+                            AppLog.i(GaiaConstants.TAG, "classic ACL addr from FastPairHook (not caching as LE): " + a)
+                            if (!connected && !isConnecting()) {
+                                connect(context ?: c.applicationContext, a)
+                            }
                         }
                     }
                 }
@@ -608,8 +634,7 @@ class GaiaBleClient private constructor(
             // 之前要等 20 秒硬超时 + 30 秒退避才回退到 SPP，用户感知为「根本不会自动连接」。
             // 护栏：只有「没有已知 LE 地址」时才跳过 GATT。若缓存/扫描拿到过 LE 地址，
             // 说明该设备可能双模，仍按原流程先试 BLE，避免误判成纯经典设备。
-            if (device.type == BluetoothDevice.DEVICE_TYPE_CLASSIC &&
-                    cachedLeAddress == null && !leAddrVerified) {
+            if (shouldUseDirectRfcomm(device.type, addr, cachedLeAddress, leAddrVerified)) {
                 AppLog.i(GaiaConstants.TAG, "classic-only device, go straight to RFCOMM/SPP")
                 tryRfcommFallback(device)
                 return rfcommTransport != null

@@ -1495,6 +1495,10 @@ class FastPairHookEntry {
                                 && address != null && BluetoothAdapter.checkBluetoothAddress(address.uppercase())) {
                             sendLeAddr(address.uppercase())
                         }
+                        if (intent.action == BluetoothDevice.ACTION_ACL_DISCONNECTED
+                                && (DeviceMatcher.isMoondrop(name) || name.isNullOrEmpty())) {
+                            sLastShowMs = 0L
+                        }
                     } catch (t: Throwable) {
                         Log.d(TAG, "[FastPairHook] ACL forward fail: " + t)
                     }
