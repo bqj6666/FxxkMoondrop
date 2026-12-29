@@ -35,12 +35,34 @@ class XposedEntry : XposedModule() {
         /** 官方「操作按钮」那一行的 key（蓝牙详情页官方控件自己的键，用它当排序锚点）。 */
         private const val KEY_ANCHOR_ROWS = "action_buttons"
 
+        private const val KEY_DEVICE_SETTING_ANC = "DEVICE_SETTING_1001"
+        private const val KEY_DEVICE_SETTING_ANC_CHAINED = "DEVICE_SETTING_CHAINED_WRAPPER_1001"
+        private const val META_SNAPSHOT_CACHE_TTL_MS = 1_500L
+
         /** alpha2.39: 设备详情页注入时缓存 Preference 实例 -> 设备名（WeakHashMap，随 Preference GC 自动释放）。 */
         private val deviceNameByPref =
                 java.util.Collections.synchronizedMap(java.util.WeakHashMap<Any, String>())
+
+        private val origChildVisibility =
+                java.util.Collections.synchronizedMap(java.util.WeakHashMap<android.view.ViewGroup, IntArray>())
     }
 
     private val fastPairHook = FastPairHookEntry()
+
+    @Volatile private var nativeDeviceSettingsTargeted = false
+    @Volatile private var cachedMetaSnapshot: BluetoothMetadataBridge.MetaSnapshot? = null
+    @Volatile private var cachedMetaSnapshotAt = 0L
+    @Volatile private var lastHeaderRefreshSig: String? = null
+    @Volatile private var activeAdvHeaderCtrl: java.lang.ref.WeakReference<Any>? = null
+    @Volatile private var activeAdvHeaderAddr: String? = null
+    @Volatile private var metaObserver: android.database.ContentObserver? = null
+    @Volatile private var metaObserverCtx: Context? = null
+    @Volatile private var systemUiPingReceiver: android.content.BroadcastReceiver? = null
+    @Volatile private var systemUiPingCtx: Context? = null
+    private val persistedMetaByAddrSettings = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val inSetMetaSettings = object : ThreadLocal<Boolean>() {
+        override fun initialValue(): Boolean = false
+    }
 
     /** 3.2.10: 模块自证日志 —— 同时写 logcat 与 LSPosed 模块日志。
      *
@@ -78,8 +100,17 @@ class XposedEntry : XposedModule() {
     override fun onHotReloading(param: HotReloadingParam): Boolean {
         // 注意 HotReloadingParam 不含 processName（只有 HotReloadedParam 继承 ModuleLoadedParam）
         xlog("onHotReloading: cleanup receivers & allow")
+        nativeDeviceSettingsTargeted = false
+        activeAdvHeaderCtrl = null
+        activeAdvHeaderAddr = null
+        cachedMetaSnapshot = null
+        cachedMetaSnapshotAt = 0L
+        lastHeaderRefreshSig = null
+        try { SliceControllerBridge.resetForHotReload() } catch (_: Throwable) { }
         try { clearBtWatch() } catch (_: Throwable) { }
         try { clearDetailWatch() } catch (_: Throwable) { }
+        try { clearMetadataWatch() } catch (_: Throwable) { }
+        try { clearSystemUiWatch() } catch (_: Throwable) { }
         try { fastPairHook.unregisterAllReceivers() } catch (th: Throwable) { xlog("hot reload gms unregister fail: " + th) }
         try { com.fxxkmoondrop.secret.hook.HearableControlHook.shutdownForHotReload() } catch (_: Throwable) { }
         try { DexKitLocator.releaseBridge() } catch (_: Throwable) { }
@@ -119,10 +150,24 @@ class XposedEntry : XposedModule() {
 
     /** 按进程/包名分发注入。onPackageReady 与 onHotReloaded 共用同一份逻辑。 */
     private fun installFor(name: String, cl: ClassLoader) {
-        if (name == "com.android.settings") runCatching { hookSliceManager() }
+        if (name.startsWith(PKG_SETTINGS) || name.startsWith(HookIpc.SYSTEM_UI)) {
+            runCatching { hookSliceManager() }
+        }
         when {
             name.startsWith(PKG_SETTINGS) -> {
-                hookSettings(cl); hookDeviceDetailsPanel(cl); hookDetailProfileVisibility(cl)
+                hookSettings(cl)
+                hookDeviceDetailsPanel(cl)
+                hookDetailProfileVisibility(cl)
+                hookDeviceSettingsMetadata(cl, isSystemUi = false)
+                hookTakePersistableUriPermission()
+                hookAdvancedHeader(cl)
+                hookBluetoothBatteryLevel()
+            }
+            name.startsWith(HookIpc.SYSTEM_UI) -> {
+                hookDeviceSettingsMetadata(cl, isSystemUi = true)
+                hookTakePersistableUriPermission()
+                hookBluetoothBatteryLevel()
+                hookSystemUiApplication(cl)
             }
             name.startsWith(PKG_GMS) -> fastPairHook.onGmsLoaded(this, cl)
             else -> xlog("installFor: no target for " + name)
@@ -209,10 +254,15 @@ class XposedEntry : XposedModule() {
                     try {
                         if (chain.thisObject === lastDetailFragment) {
                             lastDetailFragment = null
+                            nativeDeviceSettingsTargeted = false
+                            SliceControllerBridge.stop()
                             clearDetailWatch()
+                            clearMetadataWatch()
                             officialSpatialController = null
                             lastSpatialDevice = null
                             officialTakeoverAddr = null
+                            activeAdvHeaderCtrl = null
+                            activeAdvHeaderAddr = null
                             settingsCtx = null
                         }
                     } catch (th: Throwable) { Log.d(TAG, "detail watch cleanup failed: $th") }
@@ -530,101 +580,100 @@ class XposedEntry : XposedModule() {
             val bindM = prefCls.getDeclaredMethod("onBindViewHolder",
                 Class.forName("androidx.preference.PreferenceViewHolder", true, cl))
             hook(bindM).intercept { chain ->
-                try {
-                    val pref = chain.thisObject
-                    val key = HookHelper.callMethod(pref, "getKey") as? String
-                    val holder0 = chain.args[0]
-                    val iv0 = HookHelper.getObjectField(holder0, "itemView") as? android.view.ViewGroup
-                    if (key != DeviceDetailsPanel.KEY) {
-                        // 列表重排会把行视图回收给别的条目，我们挂上去的面板会跟着残留，
-                        // 于是同一条面板会在别的位置再画一份（表现为重复行/大片空白）。
-                        // 换绑到别的条目时把残留的面板摘掉，只保留本条目自己那一行。
-                        try {
-                            iv0?.findViewWithTag<android.view.View>("fxxk_device_panel")?.let { panel ->
+                val pref = chain.thisObject
+                val key = runCatching { HookHelper.callMethod(pref, "getKey") as? String }.getOrNull()
+                val holder0 = chain.args.getOrNull(0)
+                val iv0 = runCatching {
+                    HookHelper.getObjectField(holder0, "itemView") as? android.view.ViewGroup
+                }.getOrNull()
+                if (key != DeviceDetailsPanel.KEY) {
+                    // 列表重排会把行视图回收给别的条目：在 super.onBindViewHolder 之前
+                    // 摘掉残留面板并按原始可见性快照恢复子视图，不破坏原生 icon_frame / widget_frame 状态。
+                    if (iv0 != null) {
+                        runCatching {
+                            iv0.findViewWithTag<android.view.View>("fxxk_device_panel")?.let { panel ->
                                 iv0.removeView(panel)
-                                // 被我们藏起来的孩子恢复可见：紧接着官方自己的绑定会重设各自该有的可见性。
+                                val snapVis = origChildVisibility.remove(iv0)
                                 for (ci in 0 until iv0.childCount) {
-                                    iv0.getChildAt(ci).visibility = android.view.View.VISIBLE
+                                    val child = iv0.getChildAt(ci)
+                                    child.visibility = if (snapVis != null && ci < snapVis.size) {
+                                        snapVis[ci]
+                                    } else {
+                                        android.view.View.VISIBLE
+                                    }
                                 }
                             }
-                        } catch (th: Throwable) { Log.d(TAG, "strip stale panel failed: $th") }
-                        chain.proceed()
-                        return@intercept HookGuard.nullSafe(chain)
+                        }.onFailure { th -> Log.d(TAG, "strip stale panel failed: $th") }
                     }
-                    val holder = chain.args[0]
-                    val itemView = HookHelper.getObjectField(holder, "itemView") as? android.view.ViewGroup
-                    if (itemView != null && itemView.findViewWithTag<android.view.View>("fxxk_device_panel") == null) {
-                        val ctx = itemView.context
-                        val deviceName = deviceNameByPref[pref]
-                        lateinit var panel: android.view.View
-                        panel = DeviceDetailsPanel.buildView(ctx, deviceName) { cmd ->
-                            sendDeviceCommand(ctx, cmd)
-                            val st = fetchDcState(ctx, deviceName)
-                            if (st != null) DeviceDetailsPanel.refresh(panel, st)
+                    return@intercept chain.proceed()
+                }
+                val res = chain.proceed()
+                try {
+                    if (iv0 != null) {
+                        if (!origChildVisibility.containsKey(iv0)) {
+                            val visSnap = IntArray(iv0.childCount) { ci -> iv0.getChildAt(ci).visibility }
+                            origChildVisibility[iv0] = visSnap
                         }
-                        // 官方行自带的子视图只「藏」不「删」：同一个行视图会被适配器回收给别的条目用，
-                        // 删掉后别人重新绑定时找不到自己的控件，整行就变空白（实测「实时字幕」就是这样）。
-                        for (ci in 0 until itemView.childCount) {
-                            val child = itemView.getChildAt(ci)
+                        for (ci in 0 until iv0.childCount) {
+                            val child = iv0.getChildAt(ci)
                             if (child.tag != "fxxk_device_panel") child.visibility = android.view.View.GONE
                         }
-                        itemView.addView(panel, android.view.ViewGroup.LayoutParams(
-                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                            android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
-                        val st0 = fetchDcState(ctx, deviceName)
-                        if (st0 != null) DeviceDetailsPanel.refresh(panel, st0)
-                        // 详情页重排后适配器可能给同一个条目留下残留行，于是面板被画两遍。
-                        // 等视图落位后按父容器清一次重复：只保留第一行，其余折叠成 0 高度。
-                        val rowsRoot = itemView.rootView
-                        panel.post { normalizePanelRows(rowsRoot) }
-                        panel.postDelayed({ normalizePanelRows(rowsRoot) }, 600)
-                        panel.postDelayed({ normalizePanelRows(rowsRoot) }, 1500)
-                        // alpha2.39: 跨进程自动刷新（推模式）。模块端状态变化 -> notifyChange -> 此处重新拉取并刷新。
-                        panel.addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
-                            private var unregisterKey: android.net.Uri? = null
-                            private var observer: android.database.ContentObserver? = null
-                            override fun onViewAttachedToWindow(v: android.view.View) {
-                                try {
-                                    // 新挂上来的实例可能还带着默认（全显）状态，先按最近状态自刷一次。
-                                    DeviceDetailsPanel.refreshFromLatest(v)
-                                    val uri = android.net.Uri.parse("content://com.fxxkmoondrop.secret.prefs/dc_cmd")
-                                    unregisterKey = uri
-                                    val ob = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
-                                        override fun onChange(selfChange: Boolean) {
-                                            try {
-                                                val st = fetchDcState(ctx, deviceName)
-                                                refreshOfficialRows()
-                                                if (st != null) {
-                                                    // 官方重排会挪行、旧行被回收，同一页可能残留多份面板：
-                                                    // 闭包里那份可能已脱离视图树，必须从当前页面的窗口根遍历刷全。
-                                                    val pageRoot = (HookHelper.callMethod(
-                                                            lastDetailFragment, "getView") as? android.view.View)
-                                                            ?.rootView ?: itemView.rootView
-                                                    DeviceDetailsPanel.refreshAll(
-                                                            pageRoot, st)
-                                                }
-                                                // 连接/就绪状态变了：切片与官方加载行跟着切换
-                                                applyControlSliceState(cl, ctx, lastDetailFragment)
-                                            } catch (th: Throwable) { Log.e(TAG, "panel observer error", th) }
+                        if (iv0.findViewWithTag<android.view.View>("fxxk_device_panel") == null) {
+                            val ctx = iv0.context
+                            val deviceName = deviceNameByPref[pref]
+                            lateinit var panel: android.view.View
+                            panel = DeviceDetailsPanel.buildView(ctx, deviceName) { cmd ->
+                                sendDeviceCommand(ctx, cmd)
+                                val st = fetchDcState(ctx, deviceName)
+                                if (st != null) DeviceDetailsPanel.refresh(panel, st)
+                            }
+                            iv0.addView(panel, android.view.ViewGroup.LayoutParams(
+                                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
+                            val st0 = fetchDcState(ctx, deviceName)
+                            if (st0 != null) DeviceDetailsPanel.refresh(panel, st0)
+                            // alpha2.39: 跨进程自动刷新（推模式）。模块端状态变化 -> notifyChange -> 此处重新拉取并刷新。
+                            panel.addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
+                                private var observer: android.database.ContentObserver? = null
+                                override fun onViewAttachedToWindow(v: android.view.View) {
+                                    try {
+                                        DeviceDetailsPanel.refreshFromLatest(v)
+                                        val uri = android.net.Uri.parse(PrefsProvider.DC_CMD_URI)
+                                        val ob = object : android.database.ContentObserver(
+                                            android.os.Handler(android.os.Looper.getMainLooper())
+                                        ) {
+                                            override fun onChange(selfChange: Boolean) {
+                                                try {
+                                                    val st = fetchDcState(ctx, deviceName)
+                                                    refreshOfficialRows()
+                                                    if (st != null) {
+                                                        val pageRoot = (HookHelper.callMethod(
+                                                                lastDetailFragment, "getView") as? android.view.View)
+                                                                ?.rootView ?: iv0.rootView
+                                                        DeviceDetailsPanel.refreshAll(pageRoot, st)
+                                                    }
+                                                    applyControlSliceState(cl, ctx, lastDetailFragment)
+                                                } catch (th: Throwable) { Log.e(TAG, "panel observer error", th) }
+                                            }
                                         }
-                                    }
-                                    observer = ob
-                                    ctx.contentResolver.registerContentObserver(uri, false, ob)
-                                } catch (th: Throwable) { Log.e(TAG, "register observer error", th) }
-                            }
-                            override fun onViewDetachedFromWindow(v: android.view.View) {
-                                try {
-                                    val ob = observer ?: return
-                                    ctx.contentResolver.unregisterContentObserver(ob)
-                                    unregisterKey = null; observer = null
-                                } catch (th: Throwable) { Log.e(TAG, "unregister observer error", th) }
-                            }
-                        })
+                                        observer = ob
+                                        ctx.contentResolver.registerContentObserver(uri, false, ob)
+                                    } catch (th: Throwable) { Log.e(TAG, "register observer error", th) }
+                                }
+                                override fun onViewDetachedFromWindow(v: android.view.View) {
+                                    try {
+                                        val ob = observer ?: return
+                                        ctx.contentResolver.unregisterContentObserver(ob)
+                                        observer = null
+                                    } catch (th: Throwable) { Log.e(TAG, "unregister observer error", th) }
+                                }
+                            })
+                        }
                     }
                 } catch (th: Throwable) {
                     Log.e(TAG, "device panel bind error", th)
                 }
-                chain.proceed()
+                res
             }
 
             val fragCls = Class.forName("com.android.settings.dashboard.DashboardFragment", true, cl)
@@ -646,46 +695,51 @@ class XposedEntry : XposedModule() {
                             cd?.let { HookHelper.callMethod(it, "getName") as? String }
                         }
                     // alpha2.39: 只在 Moondrop 设备显示面板，其他蓝牙设备不注入
-                    if (!AncProfileLib.isMoondrop(deviceName)) return@intercept HookGuard.nullSafe(chain)
+                    if (!isMoondropDevice(detailDevice(thisObj), deviceName)) return@intercept HookGuard.nullSafe(chain)
                     deviceNameByPref[pref] = deviceName ?: ""
                     val zh = langZh(context)
                     HookHelper.callMethod(pref, "setTitle", if (zh) "Moondrop 耳机控制" else "Moondrop Headset Control")
                     HookHelper.callMethod(pref, "setSummary", if (zh) "降噪 / 空间音频 / 增益 / 指示灯" else "ANC / spatial / gain / LED")
                     // 建视图之前先把「用自绘面板还是官方面板」告诉面板构建器
                     DeviceDetailsPanel.showAncRow = featEnabled(cl, "feat_detail_anc_selfdraw")
+                    DeviceDetailsPanel.hideWindRow = false
                     HookHelper.callMethod(prefScreen, "addPreference", pref)
                     xlog("device details panel injected")
                 } catch (th: Throwable) {
                     xlog("device details inject error: " + th)
                 }
             }
-            // 官方蓝牙详情页每次重排后，把我们的几行摆到官方位置（见 placeOurRows）。
+            // 官方蓝牙详情页每次重排后（Android 12-15 updatePreferenceOrder / Android 16-17 constructLayout），
+            // 在主线程下一帧应用展示/锚点逻辑。
             try {
-                val cfgCls = Class.forName("com.android.settings.bluetooth.BluetoothDetailsConfigurableFragment", true, cl)
-                val orderM = cfgCls.getDeclaredMethod("updatePreferenceOrder")
-                hook(orderM).intercept { chain ->
-                    chain.proceed()
-                    // 官方 updatePreferenceOrder 会把「不在它名单里」的项整体挪进
-                    // invisible_profile_category（该分类自身 visible=false），于是官方自己的行
-                    // （含 HD 音频所属的蓝牙配置分类、相关工具等）全被藏掉。
-                    // 这里只在它跑完之后让那个分类显形，不搬动任何子项、不代管任何一行的可见性。
-                    // 注意：不能在这个 pass 里直接改可见性 —— 官方此刻正在重排条目，
-                    // 中途插入层级/可见性变化会让适配器留下不再重绑的残留行（面板被画两遍）。
-                    // 因此延到本 pass 结束、主线程下一次消息再应用（含把我们自己的行摆回官方位置）。
-                    try {
-                        val thisObj = chain.thisObject
-                        if (AncProfileLib.isMoondrop(detailDeviceName(thisObj))) {
-                            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                try { showOfficialExtras(cl, thisObj) }
-                                catch (th: Throwable) { Log.e(TAG, "detail extras error", th) }
-                            }
+                val cfgCls = DexKitLocator.resolveWithFallbackAndRelease(
+                    cl,
+                    DexKitLocator.BT_CONFIG_FRAG,
+                    "com.android.settings.bluetooth.BluetoothDetailsConfigurableFragment",
+                )
+                for (methodName in listOf("updatePreferenceOrder", "constructLayout")) {
+                    val targets = cfgCls.declaredMethods.filter { it.name == methodName }
+                    for (layoutM in targets) {
+                        hook(layoutM).intercept { chain ->
+                            val r = chain.proceed()
+                            try {
+                                val thisObj = chain.thisObject
+                                if (isMoondropDevice(detailDevice(thisObj), detailDeviceName(thisObj)) &&
+                                    !isLoadingTransitionState(thisObj)
+                                ) {
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                        try { showOfficialExtras(cl, thisObj) }
+                                        catch (th: Throwable) { Log.e(TAG, "detail extras error", th) }
+                                    }
+                                }
+                            } catch (th: Throwable) { Log.e(TAG, "detail extras error", th) }
+                            r
                         }
-                    } catch (th: Throwable) { Log.e(TAG, "detail extras error", th) }
-                    null
+                        xlog("hookDeviceDetailsPanel: $methodName hooked")
+                    }
                 }
-                xlog("hookDeviceDetailsPanel: updatePreferenceOrder hooked")
             } catch (th: Throwable) {
-                xlog("updatePreferenceOrder hook failed: $th")
+                xlog("updatePreferenceOrder/constructLayout hook failed: $th")
             }
             // 官方那两行就是我们的开关本体：点完让官方 controller 重读一次状态（它会来问我们
             // 耳机端的实际状态），官方那个开关的勾选态与头部追踪行才会立刻跟上。
@@ -739,80 +793,147 @@ class XposedEntry : XposedModule() {
         }
     }
 
-    /**
-     * 让官方详情页里被藏起来的那些行有机会渲染。
-     *
-     * 只做一件最小的事：该分类里已经有可见子项时，把分类本身显示出来；不搬动子项、不代管各行的可见性
-     * —— 每行出不出来仍由官方各自的 controller 决定。
-     */
+    private fun hasNativeDeviceSettings(cl: ClassLoader): Boolean = runCatching {
+        Class.forName(
+            "com.android.settingslib.bluetooth.devicesettings.data.repository.DeviceSettingServiceConnection",
+            false,
+            cl,
+        )
+        true
+    }.getOrDefault(false)
+
+    private fun isLoadingTransitionState(thisObj: Any?): Boolean = runCatching {
+        val screen = HookHelper.callMethod(thisObj, "getPreferenceScreen") ?: return false
+        val loading = HookHelper.callMethod(screen, "findPreference", KEY_LOADING) ?: return false
+        val parent = HookHelper.callMethod(loading, "getParent")
+        val visible = HookHelper.callMethod(loading, "isVisible") as? Boolean == true
+        parent === screen && visible
+    }.getOrDefault(false)
+
+    private fun isNativeAncMounted(screen: Any?): Boolean {
+        if (screen == null) return false
+        for (key in arrayOf(KEY_DEVICE_SETTING_ANC, KEY_DEVICE_SETTING_ANC_CHAINED)) {
+            val pref = runCatching { HookHelper.callMethod(screen, "findPreference", key) }.getOrNull()
+            if (pref != null) {
+                val visible = runCatching { HookHelper.callMethod(pref, "isVisible") as? Boolean }.getOrNull()
+                if (visible != false) return true
+            }
+        }
+        return false
+    }
+
     private fun showOfficialExtras(cl: ClassLoader, thisObj: Any?) {
-        val cat = HookHelper.callMethod(thisObj, "getInvisiblePrefCategory") ?: return
+        if (isLoadingTransitionState(thisObj)) return
+        val cat = HookHelper.callMethod(thisObj, "getInvisiblePrefCategory")
         lastDetailFragment = thisObj
-        // 「耳机控制」切片行：官方没给它设 URI，本 ROM 也没设，内容为空时会渲染成空行。
-        // 这里用设备自带元数据里的切片地址挂上官方控制器，挂得上才有内容、才放它出来。
         val ctx = HookHelper.callMethod(thisObj, "getContext") as? Context
         if (ctx != null) {
             settingsCtx = ctx.applicationContext ?: ctx
+            ensureMetadataWatch(ctx)
             fetchDcState(ctx, detailDeviceName(thisObj))
             refreshOfficialRows()
         }
         val screenObj = HookHelper.callMethod(thisObj, "getPreferenceScreen")
-        // ── 官方面板优先，拿不到内容才回退到我们自己的 provider ──────────────
-        // 原生支持 hearable 的系统（如 AVIUM）GMS 能返回切片 -> 行为与以前一致；
-        // UWU 这类 GMS 返回 null 的，用我们自己实现的 SliceProvider 顶上，
-        // 仍然由系统官方 SliceView 渲染。两边都只对水月雨设备生效。
-        // 重新配对后设备元数据里可能已经没有 HEARABLE_CONTROL_SLICE 字段（hasSlice=false），
-        // 但 GMS 的 provider 地址是稳定的：我们自己按 address 拼出来，
-        // 让 Settings 去 bind 那个**受信任的** provider，再由 GMS 侧的 hook 填内容。
-        val devAddr = addressOf(detailDevice(thisObj))
-        val synthGms = if (devAddr != null && ctx != null) android.net.Uri.parse(
-            "content://com.google.android.gms.nearby.fastpair/hearable_control?address=" +
-                    devAddr + "&view_width=" + ctx.resources.displayMetrics.widthPixels) else null
-        // 用户在设置里选「自绘面板」时不挂官方切片（我们的面板自带降噪行，避免重复）；
-        // 选「官方面板」时才走切片那条路。
         val selfDrawPanel = featEnabled(cl, "feat_detail_anc_selfdraw")
-        DeviceDetailsPanel.showAncRow = selfDrawPanel
-        if (selfDrawPanel) Log.i(TAG, "sliceDisabled: user chose self-drawn panel")
-        val gmsUri = controlSliceUri(cl, ctx, detailDevice(thisObj)) ?: synthGms
-        val useGms = gmsUri != null && ctx != null && sliceHasContent(ctx, gmsUri)
-        if (!selfDrawPanel && (useGms || ctx != null)) {
-            val devName = detailDeviceName(thisObj)
-            val addr = addressOf(detailDevice(thisObj))
-            val uri = if (useGms) gmsUri else
-                // 加一个每次都不同的 nonce：SliceManager 会按 URI 缓存 bind 结果，
-                // 不换 URI 就永远拿旧 Slice（实测：bindSlice hasContent=true 但 provider 从未被调用）。
-                (if (addr != null) android.net.Uri.parse(
-                        HearableSliceProvider.uriFor(addr, devName).toString() +
-                                "&v=" + System.currentTimeMillis()) else null)
-            Log.i(TAG, "sliceChoose: gms=" + (gmsUri != null) + " useGms=" + useGms +
-                    " own=" + (!useGms) + " uri=" + uri)
-            if (uri != null) {
-                // The module provider authenticates and grants the real host UID on bind.
-                val okSelf = ctx != null && sliceHasContent(ctx, uri)
-                Log.i(TAG, "sliceSelfTest: uri=" + uri + " content=" + okSelf)
-                attachControlSlice(cl, ctx, screenObj, uri)
+        val nativeSupported = hasNativeDeviceSettings(cl)
+
+        when {
+            selfDrawPanel -> {
+                SliceControllerBridge.stop()
+                DeviceDetailsPanel.showAncRow = true
+                DeviceDetailsPanel.hideWindRow = false
+                Log.i(TAG, "sliceDisabled: user chose self-drawn panel")
+            }
+            nativeSupported -> {
+                SliceControllerBridge.stop()
+                DeviceDetailsPanel.showAncRow = false
+                val st = lastDcState
+                val exposed = if (st != null) {
+                    DeviceSettingsCore.resolveExposedAncModes(
+                        modes = st.modes,
+                        showWind = st.showWind,
+                        deviceName = detailDeviceName(thisObj),
+                        ready = st.gaiaReady,
+                    )
+                } else emptyList()
+                val mountedNow = isNativeAncMounted(screenObj)
+                DeviceDetailsPanel.hideWindRow = mountedNow && (3 in exposed)
+                if (!mountedNow && ctx != null) {
+                    val ui = android.os.Handler(android.os.Looper.getMainLooper())
+                    for (delayMs in longArrayOf(400L, 1200L)) {
+                        ui.postDelayed({
+                            try {
+                                if (lastDetailFragment !== thisObj) return@postDelayed
+                                val scr = HookHelper.callMethod(thisObj, "getPreferenceScreen")
+                                if (isNativeAncMounted(scr)) {
+                                    val curSt = lastDcState
+                                    val exp = if (curSt != null) {
+                                        DeviceSettingsCore.resolveExposedAncModes(
+                                            curSt.modes, curSt.showWind, detailDeviceName(thisObj), curSt.gaiaReady
+                                        )
+                                    } else emptyList()
+                                    DeviceDetailsPanel.hideWindRow = (3 in exp)
+                                    applyControlSliceState(cl, ctx, thisObj)
+                                    return@postDelayed
+                                }
+                                val curSt = fetchDcState(ctx, detailDeviceName(thisObj))
+                                if (curSt != null && curSt.connected) {
+                                    val exp = DeviceSettingsCore.resolveExposedAncModes(
+                                        curSt.modes, curSt.showWind, detailDeviceName(thisObj), curSt.gaiaReady
+                                    )
+                                    if (exp.size >= 2) {
+                                        Log.w(TAG, "native 1001 unmounted after ${delayMs}ms -> fallback self-drawn ANC")
+                                        DeviceDetailsPanel.showAncRow = true
+                                        DeviceDetailsPanel.hideWindRow = false
+                                        val pageRoot = (HookHelper.callMethod(thisObj, "getView") as? android.view.View)?.rootView
+                                        DeviceDetailsPanel.refreshAll(pageRoot, curSt)
+                                        applyControlSliceState(cl, ctx, thisObj)
+                                    }
+                                }
+                            } catch (t: Throwable) {
+                                Log.d(TAG, "native fallback check error: $t")
+                            }
+                        }, delayMs)
+                    }
+                }
+            }
+            else -> {
+                DeviceDetailsPanel.showAncRow = false
+                DeviceDetailsPanel.hideWindRow = false
+                val devAddr = addressOf(detailDevice(thisObj))
+                val synthGms = if (devAddr != null && ctx != null) android.net.Uri.parse(
+                    "content://com.google.android.gms.nearby.fastpair/hearable_control?address=" +
+                            devAddr + "&view_width=" + ctx.resources.displayMetrics.widthPixels) else null
+                val gmsUri = controlSliceUri(cl, ctx, detailDevice(thisObj)) ?: synthGms
+                val useGms = gmsUri != null && ctx != null && sliceHasContent(ctx, gmsUri)
+                val devName = detailDeviceName(thisObj)
+                val uri = if (useGms) gmsUri else
+                    (if (devAddr != null) android.net.Uri.parse(
+                            HearableSliceProvider.uriFor(devAddr, devName).toString() +
+                                    "&v=" + System.currentTimeMillis()) else null)
+                Log.i(TAG, "sliceChoose: gms=" + (gmsUri != null) + " useGms=" + useGms +
+                        " own=" + (!useGms) + " uri=" + uri)
+                if (uri != null && ctx != null && screenObj != null) {
+                    val okSelf = sliceHasContent(ctx, uri)
+                    Log.i(TAG, "sliceSelfTest: uri=" + uri + " content=" + okSelf)
+                    SliceControllerBridge.installOnChangedGuard(this, cl)
+                    val outcome = SliceControllerBridge.attach(cl, ctx, screenObj, cat, KEY_SLICE_CONTROL, uri)
+                    sourceSliceAttached = outcome == SliceControllerBridge.BindOutcome.BOUND
+                }
             }
         }
-        // 三行（切片 / 官方加载行 / 我们的面板）的显示与位置统一走 applyControlSliceState。
+
         applyControlSliceState(cl, ctx, thisObj)
         watchDetailState(cl, ctx, thisObj)
-        if (!hasVisibleChild(cat)) return
-        HookHelper.callMethod(cat, "setVisible", true)
-        val rowsAnchor = HookHelper.callMethod(thisObj, "getView") as? android.view.View
-        rowsAnchor?.postDelayed({ normalizePanelRows(rowsAnchor) }, 1200)
-
-        showGroupsWithVisibleChild(cl, cat)
-        // 官方重排 + 本次显形之后，适配器可能留下没被回收的残留行：它们在列表里就是
-        // 一大片空白，把后面的行（含我们的面板）整体往下挤。让列表按适配器内容重新布局一次，
-        // 残留行会被回收、行距恢复；重排是异步的，所以再补两次。
-        // 官方重排后列表会留下没被回收的残留行，在屏幕上就是一大片空白，把后面的行
-        // （含我们的面板）整体往下挤。只让列表重新布局一次、不动适配器：
-        // notifyDataSetChanged 会把官方「实时字幕」那类自绘条目重新膨胀成空白卡片，实测不能用。
-        val hostView = HookHelper.callMethod(thisObj, "getView") as? android.view.View
-        repairListOrder(hostView)
-        val ui = android.os.Handler(android.os.Looper.getMainLooper())
-        ui.postDelayed({ repairListOrder(hostView) }, 400)
-        ui.postDelayed({ repairListOrder(hostView) }, 1200)
+        if (!nativeSupported && cat != null && hasVisibleChild(cat)) {
+            HookHelper.callMethod(cat, "setVisible", true)
+            showGroupsWithVisibleChild(cl, cat)
+            val hostView = HookHelper.callMethod(thisObj, "getView") as? android.view.View
+            repairListOrder(hostView)
+            val ui = android.os.Handler(android.os.Looper.getMainLooper())
+            ui.postDelayed({ repairListOrder(hostView) }, 400)
+            ui.postDelayed({ repairListOrder(hostView) }, 1200)
+        }
     }
 
     /** 最近一次渲染详情页的 fragment（状态推送到达时用它重新判可见性）。 */
@@ -826,89 +947,81 @@ class XposedEntry : XposedModule() {
     @Volatile private var lastBtReceiver: android.content.BroadcastReceiver? = null
     @Volatile private var lastBtReceiverCtx: Context? = null
 
-    /**
-     * 「耳机控制」切片与官方加载行的状态 / 位置。
-     *
-     * 官方本来的设计就是：配置没加载完时，用自己那个加载行（loading_pref）占位；加载完再换成真实行。
-     * 这里沿用同一套官方组件，只按本机真实状态决定谁出来：
-     *  - 设备元数据里没有控制切片地址（机型不支持）-> 切片和加载行都不出现，不留一条永远转的进度条；
-     *  - 有地址但本机还没就绪（GAIA 未完成服务发现，命令发不出去）-> 加载行原地占位，切片收起；
-     *  - 就绪 -> 切片出来（位置由 [placeOurRows] 固定：官方操作按钮那一行之后）。
-     * 位置沿用官方布局：两者都挂在屏幕根、不塞进不可见分类，也不额外搬动别的行。
-     */
     private fun applyControlSliceState(cl: ClassLoader, ctx: Context?, thisObj: Any?) {
         if (ctx == null || thisObj == null) return
+        if (isLoadingTransitionState(thisObj)) return
         try {
             val screen = HookHelper.callMethod(thisObj, "getPreferenceScreen") ?: return
-            // 状态只有两个来源：设备元数据（机型是否带控制切片）+ 模块进程的实时连接状态。
-            // 不写死机型、不写死地址。
-            val hasSlice = controlSliceUri(cl, ctx, detailDevice(thisObj)) != null
+            val nativeSupported = hasNativeDeviceSettings(cl)
+            val hasSlice = if (nativeSupported) false else controlSliceUri(cl, ctx, detailDevice(thisObj)) != null
             val st = fetchDcState(ctx, detailDeviceName(thisObj))
             val connected = st?.connected == true
             val ready = st?.gaiaReady == true
-            // 3.3.x 诊断日志：官方面板/音量面板消失时，先看这三行到底哪一环是 false
-            android.util.Log.i("FxxkMoondrop", "sliceState: hasSlice=" + hasSlice +
-                    " connected=" + connected + " ready=" + ready +
-                    " state=" + (st != null) + " name=" + detailDeviceName(thisObj))
             val cat = HookHelper.callMethod(thisObj, "getInvisiblePrefCategory")
-            val slicePref = HookHelper.callMethod(screen, "findPreference", KEY_SLICE_CONTROL)
-            val loading = HookHelper.callMethod(screen, "findPreference", KEY_LOADING)
+            val slicePref = if (nativeSupported) null else HookHelper.callMethod(screen, "findPreference", KEY_SLICE_CONTROL)
+            val loading = if (nativeSupported) null else HookHelper.callMethod(screen, "findPreference", KEY_LOADING)
             val panelPref = HookHelper.callMethod(screen, "findPreference", DeviceDetailsPanel.KEY)
 
-            // 三行的显示规则统一在 DetailRows（规则本身有单测），位置由 placeOurRows 摆。
-            val vis = DetailRows.visibility(hasSlice, connected, ready)
-
-            for ((pref, visible) in listOf(
-                    slicePref to vis.slice,
-                    loading to vis.loading,
-                    panelPref to vis.panel)) {
-                if (pref == null) continue
-                // 官方把它们塞在不可见分类里，要按官方位置渲染就得先挂回屏幕根。
-                if (visible && HookHelper.callMethod(pref, "getParent") !== screen) {
-                    HookHelper.callMethod(cat, "removePreference", pref)
-                    HookHelper.callMethod(screen, "addPreference", pref)
-                }
-                HookHelper.callMethod(pref, "setVisible", visible)
+            val vis = DetailRows.visibility(hasSlice, connected, ready, nativeSupported = nativeSupported)
+            val nativeMounted = nativeSupported && isNativeAncMounted(screen)
+            if (nativeMounted && !DeviceDetailsPanel.showAncRow && st != null) {
+                val exp = DeviceSettingsCore.resolveExposedAncModes(
+                    st.modes, st.showWind, detailDeviceName(thisObj), st.gaiaReady
+                )
+                DeviceDetailsPanel.hideWindRow = (3 in exp)
+            } else if (!nativeMounted || DeviceDetailsPanel.showAncRow) {
+                DeviceDetailsPanel.hideWindRow = false
             }
-            // 实验：官方「耳机控制」行挂在 bt_device_slice_category 里，UWU 上该分类默认
-            // visible=false，官方重排还会把我们的行塞回去 -> 直接让分类按 hasSlice 显形，
-            // 让官方按自己的位置渲染。内容是否为空由 GMS 决定。
-            try {
-                val sliceCat = HookHelper.callMethod(screen, "findPreference", "bt_device_slice_category")
-                if (sliceCat != null) {
-                    HookHelper.callMethod(sliceCat, "setVisible", hasSlice || sourceSliceAttached)
-                    Log.i(TAG, "sliceCategory: hasSlice=" + hasSlice +
-                            " visible=" + HookHelper.callMethod(sliceCat, "isVisible"))
-                } else {
-                    Log.i(TAG, "sliceCategory: not found")
+
+            val pageRoot = (HookHelper.callMethod(thisObj, "getView") as? android.view.View)?.rootView
+            val panelView = pageRoot?.findViewWithTag<android.view.View>("fxxk_device_panel")
+            if (st != null && panelView != null) {
+                DeviceDetailsPanel.refresh(panelView, st)
+            }
+            val panelHasContent = if (nativeMounted && !DeviceDetailsPanel.showAncRow) {
+                if (st == null || !connected) false
+                else if (panelView != null) DeviceDetailsPanel.hasVisibleContent(panelView)
+                else {
+                    val prof = AncProfileLib.resolveDc(detailDeviceName(thisObj))
+                    prof.hasGain || prof.hasLed || st.ldacState in 0..1 || st.lhdcState in 0..1 || st.lc3State in 0..1
                 }
-            } catch (t: Throwable) { Log.e(TAG, "sliceCategory fail", t) }
-            placeOurRows(screen)
-            // 诊断用（Log.i，避免被日志级别过滤掉）：切片行到底存不存在、挂在哪、是否可见
-            try {
-                val sp = slicePref
-                val parentIsScreen = sp != null &&
-                        (HookHelper.callMethod(sp, "getParent") === screen)
-                val spVisible = sp?.let { HookHelper.callMethod(it, "isVisible") as? Boolean }
-                val cnt = HookHelper.callMethod(screen, "getPreferenceCount") as? Int
-                android.util.Log.i("FxxkMoondrop", "detailRows: hasSlice=$hasSlice conn=$connected" +
-                        " ready=$ready -> sliceVis=${vis.slice} loadingVis=${vis.loading}" +
-                        " panelVis=${vis.panel} slicePref=${sp != null}" +
-                        " parentIsScreen=$parentIsScreen sliceVisible=$spVisible count=$cnt")
-                // 把页面上所有 preference 的 key 全打出来：看官方到底用哪个 key 承载
-                // 「耳机控制」（不同 ROM 可能换成别的 key，我们的 KEY_SLICE_CONTROL 就落空了）
-                val sb = StringBuilder()
-                try {
-                    val n = (HookHelper.callMethod(screen, "getPreferenceCount") as? Int) ?: 0
-                    for (pi in 0 until Math.min(n, 40)) {
-                        val pf = HookHelper.callMethod(screen, "getPreference", pi)
-                        val k = HookHelper.callMethod(pf, "getKey") as? String
-                        val v = HookHelper.callMethod(pf, "isVisible") as? Boolean
-                        sb.append(pi).append(':').append(k).append('(').append(v).append(") ")
+            } else true
+            val effectivePanelVis = vis.panel && panelHasContent
+
+            if (!nativeSupported) {
+                for ((pref, visible) in listOf(
+                        slicePref to vis.slice,
+                        loading to vis.loading)) {
+                    if (pref == null) continue
+                    if (visible && HookHelper.callMethod(pref, "getParent") !== screen) {
+                        if (cat != null && HookHelper.callMethod(pref, "getParent") === cat) {
+                            HookHelper.callMethod(cat, "removePreference", pref)
+                        }
+                        HookHelper.callMethod(screen, "addPreference", pref)
                     }
-                } catch (_: Throwable) { }
-                android.util.Log.i("FxxkMoondrop", "prefKeys: " + sb)
-            } catch (t: Throwable) { android.util.Log.e("FxxkMoondrop", "detailRows log fail", t) }
+                    HookHelper.callMethod(pref, "setVisible", visible)
+                }
+                try {
+                    val sliceCat = HookHelper.callMethod(screen, "findPreference", "bt_device_slice_category")
+                    if (sliceCat != null) {
+                        HookHelper.callMethod(sliceCat, "setVisible", hasSlice || sourceSliceAttached)
+                    }
+                } catch (t: Throwable) { Log.e(TAG, "sliceCategory fail", t) }
+            }
+
+            if (panelPref != null) {
+                val panelParent = HookHelper.callMethod(panelPref, "getParent")
+                val parentKey = runCatching { HookHelper.callMethod(panelParent, "getKey") as? String }.getOrNull()
+                if (effectivePanelVis && panelParent !== screen && parentKey?.startsWith("GENERATED_CATEGORY_") != true) {
+                    if (cat != null && panelParent === cat) {
+                        HookHelper.callMethod(cat, "removePreference", panelPref)
+                        HookHelper.callMethod(screen, "addPreference", panelPref)
+                    }
+                }
+                HookHelper.callMethod(panelPref, "setVisible", effectivePanelVis)
+            }
+
+            placeOurRows(screen, nativeSupported)
         } catch (th: Throwable) { Log.e(TAG, "applyControlSliceState failed", th) }
     }
 
@@ -930,7 +1043,7 @@ class XposedEntry : XposedModule() {
                 }
             }
             ctx.contentResolver.registerContentObserver(
-                    android.net.Uri.parse("content://com.fxxkmoondrop.secret.prefs/dc_cmd"), false, ob)
+                    android.net.Uri.parse(PrefsProvider.DC_CMD_URI), false, ob)
             lastDetailObserver = ob
             lastDetailObserverCtx = ctx.applicationContext
 
@@ -960,27 +1073,34 @@ class XposedEntry : XposedModule() {
         } catch (th: Throwable) { Log.e(TAG, "watchDetailState failed", th) }
     }
 
-    /**
-     * 把我们的几行摆到官方位置：官方操作按钮 -> 官方降噪切片 -> 官方加载行 -> 我们的面板。
-     *
-     * 为什么要自己摆：官方那次重排会把「不在它名单里的项」收进它自己生成的分类，于是我们的行会跟着
-     * 那个分类在页面上漂（有时紧跟官方操作按钮、有时沉到底部）。这里在官方重排跑完之后把这几行摘成
-     * 屏幕根的直接子项，并按官方「操作按钮」那一行的 order 依次给号 —— PreferenceGroup 本来就按
-     * order 决定插入位置；只动我们自己的行，不碰官方任何一行。
-     * 锚点是官方自己的 key（[KEY_ANCHOR_ROWS]）；拿不到就什么都不做，保持官方原样。
-     */
-    private fun placeOurRows(screen: Any?) {
+    private fun placeOurRows(screen: Any?, nativeSupported: Boolean = false) {
         if (screen == null) return
         try {
-            val anchor = HookHelper.callMethod(screen, "findPreference", KEY_ANCHOR_ROWS) ?: return
+            val anchor = HookHelper.callMethod(screen, "findPreference", KEY_DEVICE_SETTING_ANC_CHAINED)
+                ?: HookHelper.callMethod(screen, "findPreference", KEY_DEVICE_SETTING_ANC)
+                ?: HookHelper.callMethod(screen, "findPreference", KEY_ANCHOR_ROWS)
+                ?: return
             val base = (HookHelper.callMethod(anchor, "getOrder") as? Int) ?: return
             var next = base + 1
-            for (key in listOf(KEY_SLICE_CONTROL, KEY_LOADING, DeviceDetailsPanel.KEY)) {
+            val keys = if (nativeSupported) {
+                listOf(DeviceDetailsPanel.KEY)
+            } else {
+                listOf(KEY_SLICE_CONTROL, KEY_LOADING, DeviceDetailsPanel.KEY)
+            }
+            for (key in keys) {
                 val pref = HookHelper.callMethod(screen, "findPreference", key) ?: continue
                 val parent = HookHelper.callMethod(pref, "getParent")
-                if (parent != null) HookHelper.callMethod(parent, "removePreference", pref)
-                HookHelper.callMethod(pref, "setOrder", next)
-                HookHelper.callMethod(screen, "addPreference", pref)
+                val parentKey = runCatching { HookHelper.callMethod(parent, "getKey") as? String }.getOrNull()
+                if (parentKey?.startsWith("GENERATED_CATEGORY_") == true) {
+                    continue
+                }
+                if (parent !== screen) {
+                    if (parent != null) HookHelper.callMethod(parent, "removePreference", pref)
+                    HookHelper.callMethod(pref, "setOrder", next)
+                    HookHelper.callMethod(screen, "addPreference", pref)
+                } else {
+                    HookHelper.callMethod(pref, "setOrder", next)
+                }
                 next++
             }
         } catch (th: Throwable) { Log.d(TAG, "placeOurRows failed: $th") }
@@ -1001,40 +1121,6 @@ class XposedEntry : XposedModule() {
         try { lastDetailObserverCtx?.contentResolver?.unregisterContentObserver(ob) } catch (_: Throwable) {}
         lastDetailObserver = null
         lastDetailObserverCtx = null
-    }
-
-    /**
-     * 让「面板行」收敛成一份，并保证它自己不被藏起来。
-     *
-     * 详情页的行视图会被适配器回收复用：面板可能被带到别的行上（重复行/空行）。这里**不看**上一次
-     * 绑定的行，而是问适配器：这一行现在承载的是不是我们的条目；
-     *  - 是 -> 保证整行与面板都可见（官方重排可能让我们被顺带藏掉）；
-     *  - 不是却残留着面板视图 -> 把那块残留从该行摘掉、把被我们藏起来的孩子放出来，
-     *    但不动该行自己的可见性（官方行不能被我们藏）。
-     */
-    private fun normalizePanelRows(anchor: android.view.View?) {
-        try {
-            val rv = findRecyclerById(anchor) ?: return
-            val ad = HookHelper.callMethod(rv, "getAdapter") ?: return
-            var kept = 0
-            var stripped = 0
-            for (i in 0 until rv.childCount) {
-                val row = rv.getChildAt(i) as? android.view.ViewGroup ?: continue
-                val pv = row.findViewWithTag<android.view.View>("fxxk_device_panel")
-                val pos = (HookHelper.callMethod(rv, "getChildAdapterPosition", row) as? Int) ?: -1
-                val item = if (pos >= 0) HookHelper.callMethod(ad, "getItem", pos) else null
-                if ((HookHelper.callMethod(item, "getKey") as? String) == DeviceDetailsPanel.KEY) {
-                    row.visibility = android.view.View.VISIBLE
-                    pv?.visibility = android.view.View.VISIBLE
-                    kept++
-                } else if (pv != null) {
-                    row.removeView(pv)
-                    for (ci in 0 until row.childCount) row.getChildAt(ci).visibility = android.view.View.VISIBLE
-                    stripped++
-                }
-            }
-            if (kept != 1 || stripped > 0) Log.d(TAG, "panel rows kept=$kept stripped=$stripped")
-        } catch (th: Throwable) { Log.d(TAG, "normalizePanelRows failed: $th") }
     }
 
     /** 让详情页列表重新布局一次，回收官方重排留下的残留行（不动适配器）。 */
@@ -1100,7 +1186,11 @@ class XposedEntry : XposedModule() {
     private fun controlSliceUri(cl: ClassLoader, ctx: Context?, device: Any?): android.net.Uri? {
         if (ctx == null || device == null) return null
         return try {
-            val bt = Class.forName("com.android.settingslib.bluetooth.BluetoothUtils", true, cl)
+            val bt = DexKitLocator.resolveWithFallbackAndRelease(
+                cl,
+                DexKitLocator.BT_UTILS,
+                "com.android.settingslib.bluetooth.BluetoothUtils",
+            )
             val raw = HookHelper.callStaticMethod(bt, "getFastPairCustomizedField", device,
                     "HEARABLE_CONTROL_SLICE_WITH_WIDTH") as? String
             if (raw.isNullOrEmpty()) return null
@@ -1117,7 +1207,7 @@ class XposedEntry : XposedModule() {
     private var sourceSliceAttached = false
 
     /**
-     * 直接 hook Settings 进程里的 SliceManager.bindSlice：
+     * 直接 hook Settings / SystemUI 进程里的 SliceManager.bindSlice：
      * GMS 的 provider 不肯为这台设备返回 hearable_control 内容（实测只响应 /scan），
      * 与其绕 provider，不如在「取切片」这一步就地替换成我们构建的 Slice。
      * 只对 GMS 的 hearable_control URI 且设备是水月雨生效，其它 URI 原样返回。
@@ -1136,10 +1226,12 @@ class XposedEntry : XposedModule() {
                         val f = chain.thisObject!!.javaClass.getDeclaredField("mContext")
                         f.isAccessible = true
                         f.get(chain.thisObject) as? Context
-                    }.getOrNull()
+                    }.getOrNull() ?: currentAppContext()
                     val eligible = ctx != null && uri != null &&
                         HearableSliceProvider.isHostUri(uri.scheme, uri.authority, uri.path) &&
-                        runCatching { HookIpc.enforceCaller(ctx) }.isSuccess
+                        runCatching {
+                            HookIpc.enforceCaller(ctx, allowSettings = true, allowSystemUi = true)
+                        }.isSuccess
                     val res = chain.proceed()
                     if (!eligible) return@intercept res
                     val hasContent = res != null && runCatching {
@@ -1414,6 +1506,497 @@ class XposedEntry : XposedModule() {
             Log.e(TAG, "fetchDcState error", th)
             return null
         }
+    }
+
+    // ==================== DeviceSettings AIDL Metadata & Header Hooks ====================
+
+    private fun currentAppContext(): Context? = try {
+        HookHelper.callStaticMethod(
+            Class.forName("android.app.ActivityThread"),
+            "currentApplication",
+        ) as? Context
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun isSameOrAliasAddress(addrA: String?, addrB: String?): Boolean {
+        if (addrA.isNullOrEmpty() || addrB.isNullOrEmpty()) return false
+        if (addrA.equals(addrB, ignoreCase = true)) return true
+        return addrA.length >= 12 && addrB.length >= 12 &&
+            addrA.substring(0, 12).equals(addrB.substring(0, 12), ignoreCase = true)
+    }
+
+    private fun isMoondropDevice(device: Any?, explicitName: String? = null): Boolean {
+        if (DeviceMatcher.isMoondrop(explicitName)) return true
+        val devName = runCatching { HookHelper.callMethod(device, "getName") as? String }.getOrNull()
+        if (DeviceMatcher.isMoondrop(devName)) return true
+        val devAddr = runCatching { HookHelper.callMethod(device, "getAddress") as? String }.getOrNull()
+        if (!devAddr.isNullOrEmpty()) {
+            val snap = cachedMetaSnapshot
+            if (snap != null && DeviceMatcher.isMoondrop(snap.deviceName) &&
+                isSameOrAliasAddress(devAddr, snap.deviceAddress)
+            ) {
+                return true
+            }
+            try {
+                @Suppress("DEPRECATION")
+                val bonded = android.bluetooth.BluetoothAdapter.getDefaultAdapter()?.bondedDevices.orEmpty()
+                for (d in bonded) {
+                    val dn = runCatching { d.name }.getOrNull() ?: continue
+                    if (!DeviceMatcher.isMoondrop(dn)) continue
+                    if (isSameOrAliasAddress(devAddr, d.address)) return true
+                }
+            } catch (_: Throwable) { }
+        }
+        return false
+    }
+
+    private fun queryMetaSnapshot(ctx: Context): BluetoothMetadataBridge.MetaSnapshot? {
+        return try {
+            val cur = ctx.contentResolver.query(
+                android.net.Uri.parse(PrefsProvider.META_SNAPSHOT_URI),
+                null, null, null, null,
+            ) ?: return null
+            var connected = false
+            var gaia = false
+            var left = -1
+            var right = -1
+            var caseBatt = -1
+            var sys = -1
+            var iconVer = 0
+            var untetheredHeader = true
+            var officialPanel = true
+            var selfDraw = true
+            var devName: String? = null
+            var devAddr: String? = null
+            var isTws = true
+            cur.use {
+                while (it.moveToNext()) {
+                    when (it.getString(0)) {
+                        "connected" -> connected = it.getInt(1) == 1
+                        "gaia" -> gaia = it.getInt(1) == 1
+                        "left" -> left = it.getInt(1)
+                        "right" -> right = it.getInt(1)
+                        "case" -> caseBatt = it.getInt(1)
+                        "sys" -> sys = it.getInt(1)
+                        "iconVer" -> iconVer = it.getInt(1)
+                        "untetheredHeader" -> untetheredHeader = it.getInt(1) == 1
+                        "officialPanel" -> officialPanel = it.getInt(1) == 1
+                        "selfDraw" -> selfDraw = it.getInt(1) == 1
+                        "deviceName" -> devName = it.getString(1)?.takeIf { s -> s.isNotEmpty() }
+                        "deviceAddress" -> devAddr = it.getString(1)?.takeIf { s -> s.isNotEmpty() }
+                        "isTws" -> isTws = it.getInt(1) == 1
+                    }
+                }
+            }
+            val snap = BluetoothMetadataBridge.MetaSnapshot(
+                connected = connected,
+                gaiaReady = gaia,
+                left = left,
+                right = right,
+                caseBatt = caseBatt,
+                sys = sys,
+                iconVer = iconVer,
+                untetheredHeader = untetheredHeader,
+                officialPanel = officialPanel,
+                selfDrawPanel = selfDraw,
+                deviceName = devName,
+                deviceAddress = devAddr,
+                isTws = isTws,
+            )
+            cachedMetaSnapshot = snap
+            cachedMetaSnapshotAt = android.os.SystemClock.elapsedRealtime()
+            snap
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun getOrLoadMetaSnapshot(
+        ctx: Context?,
+        cl: ClassLoader,
+    ): BluetoothMetadataBridge.MetaSnapshot {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cached = cachedMetaSnapshot
+        if (cached != null && now - cachedMetaSnapshotAt < META_SNAPSHOT_CACHE_TTL_MS) {
+            return cached
+        }
+        val appCtx = ctx ?: settingsCtx ?: currentAppContext()
+        if (appCtx != null) {
+            queryMetaSnapshot(appCtx)?.let { return it }
+        }
+        if (cached != null) return cached
+        return BluetoothMetadataBridge.MetaSnapshot(
+            untetheredHeader = featEnabled(cl, "feat_detail_untethered_header"),
+            officialPanel = featEnabled(cl, "feat_official_panel"),
+            selfDrawPanel = featEnabled(cl, "feat_detail_anc_selfdraw"),
+            isTws = true,
+        )
+    }
+
+    private fun hookDeviceSettingsMetadata(cl: ClassLoader, isSystemUi: Boolean) {
+        try {
+            val btUtilsCls = DexKitLocator.resolveWithFallbackAndRelease(
+                cl,
+                DexKitLocator.BT_UTILS,
+                "com.android.settingslib.bluetooth.BluetoothUtils",
+            )
+            val targets = btUtilsCls.declaredMethods.filter {
+                it.name == "getFastPairCustomizedField" && it.parameterTypes.size == 2
+            }
+            for (m in targets) {
+                hook(m).intercept { chain ->
+                    val fieldKey = chain.args.getOrNull(1) as? String
+                    if (fieldKey != "DEVICE_SETTINGS_CONFIG_PACKAGE_NAME" &&
+                        fieldKey != "DEVICE_SETTINGS_CONFIG_CLASS" &&
+                        fieldKey != "DEVICE_SETTINGS_CONFIG_ACTION"
+                    ) {
+                        return@intercept chain.proceed()
+                    }
+                    val device = chain.args.getOrNull(0)
+                    if (!isMoondropDevice(device)) return@intercept chain.proceed()
+                    val snap = getOrLoadMetaSnapshot(settingsCtx ?: currentAppContext(), cl)
+                    val resolved = DeviceSettingsCore.resolveMetadataField(
+                        fieldKey = fieldKey,
+                        isMoondrop = true,
+                        officialEnabled = snap.officialPanel,
+                        selfDrawPanel = snap.selfDrawPanel,
+                        isSystemUi = isSystemUi,
+                    )
+                    if (resolved != null) {
+                        if (!isSystemUi) nativeDeviceSettingsTargeted = true
+                        xlog("device settings metadata bridged ($fieldKey sysUi=$isSystemUi)")
+                        return@intercept HookGuard.safe(chain, resolved)
+                    }
+                    chain.proceed()
+                }
+            }
+            xlog("hookDeviceSettingsMetadata: BluetoothUtils hooked (${targets.size})")
+        } catch (th: Throwable) {
+            xlog("hookDeviceSettingsMetadata BluetoothUtils fail: $th")
+        }
+
+        try {
+            val devCls = android.bluetooth.BluetoothDevice::class.java
+            val getMetaM = devCls.getDeclaredMethod("getMetadata", Int::class.javaPrimitiveType)
+            hook(getMetaM).intercept { chain ->
+                val key = chain.args.getOrNull(0) as? Int ?: return@intercept chain.proceed()
+                if (key !in 5..18 && key != BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS) {
+                    return@intercept chain.proceed()
+                }
+                val dev = chain.thisObject ?: return@intercept chain.proceed()
+                if (!isMoondropDevice(dev)) return@intercept chain.proceed()
+
+                val origBytes = chain.proceed() as? ByteArray
+                val appCtx = settingsCtx ?: currentAppContext()
+                val snap = getOrLoadMetaSnapshot(appCtx, cl)
+
+                if (key == BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS) {
+                    val exposeOfficial = snap.officialPanel && (isSystemUi || !snap.selfDrawPanel)
+                    val persistOfficial = snap.officialPanel
+                    val addr = addressOf(dev)
+                    val sliceUri = addr?.let {
+                        "content://com.google.android.gms.nearby.fastpair/hearable_control?address=$it&view_width="
+                    }
+                    val exposedBytes = BluetoothMetadataBridge.buildPersistedFastPairBytes(
+                        existingBytes = origBytes,
+                        appPackage = PKG_APP,
+                        configClassName = DeviceSettingsConfigService::class.java.name,
+                        configAction = DeviceSettingsCore.ACTION_DEVICE_SETTINGS_CONFIG,
+                        sliceUri = sliceUri,
+                        enableOfficial = exposeOfficial,
+                    )
+                    if (!isSystemUi && exposeOfficial) {
+                        nativeDeviceSettingsTargeted = true
+                    }
+                    if (!isSystemUi && addr != null &&
+                        persistedMetaByAddrSettings[addr.uppercase()] != persistOfficial &&
+                        inSetMetaSettings.get() != true
+                    ) {
+                        val persistedBytes = if (persistOfficial == exposeOfficial) {
+                            exposedBytes
+                        } else {
+                            BluetoothMetadataBridge.buildPersistedFastPairBytes(
+                                existingBytes = origBytes,
+                                appPackage = PKG_APP,
+                                configClassName = DeviceSettingsConfigService::class.java.name,
+                                configAction = DeviceSettingsCore.ACTION_DEVICE_SETTINGS_CONFIG,
+                                sliceUri = sliceUri,
+                                enableOfficial = persistOfficial,
+                            )
+                        }
+                        if (persistedBytes != null) {
+                            inSetMetaSettings.set(true)
+                            try {
+                                HookHelper.callMethod(dev, "setMetadata", key, persistedBytes)
+                                persistedMetaByAddrSettings[addr.uppercase()] = persistOfficial
+                            } catch (_: Throwable) {
+                            } finally {
+                                inSetMetaSettings.set(false)
+                            }
+                        } else {
+                            persistedMetaByAddrSettings[addr.uppercase()] = persistOfficial
+                        }
+                    }
+                    if (exposedBytes != null) {
+                        xlog("device settings metadata bridged (key=25 sysUi=$isSystemUi)")
+                    }
+                    return@intercept exposedBytes ?: origBytes
+                }
+
+                val devAddr = addressOf(dev)
+                val sameConnected = snap.connected &&
+                    (snap.deviceAddress.isNullOrEmpty() || isSameOrAliasAddress(devAddr, snap.deviceAddress))
+                val effectiveSnap = if (sameConnected) snap else snap.copy(
+                    connected = false,
+                    gaiaReady = false,
+                    left = -1,
+                    right = -1,
+                    caseBatt = -1,
+                    sys = -1,
+                )
+                BluetoothMetadataBridge.resolveHeaderMetadata(key, effectiveSnap, origBytes) ?: origBytes
+            }
+            xlog("hookDeviceSettingsMetadata: BluetoothDevice.getMetadata hooked (sysUi=$isSystemUi)")
+        } catch (th: Throwable) {
+            xlog("hookDeviceSettingsMetadata getMetadata fail: $th")
+        }
+    }
+
+    private fun hookTakePersistableUriPermission() {
+        try {
+            val crCls = android.content.ContentResolver::class.java
+            val targets = crCls.declaredMethods.filter { it.name == "takePersistableUriPermission" }
+            for (m in targets) {
+                hook(m).intercept { chain ->
+                    val uri = chain.args.getOrNull(0) as? android.net.Uri
+                    if (uri?.authority == "${PKG_APP}.prefs") {
+                        return@intercept HookGuard.safe(chain, null)
+                    }
+                    chain.proceed()
+                }
+            }
+            xlog("hookTakePersistableUriPermission: hooked (${targets.size})")
+        } catch (th: Throwable) {
+            xlog("hookTakePersistableUriPermission fail: $th")
+        }
+    }
+
+    private fun hookBluetoothBatteryLevel() {
+        try {
+            val devCls = android.bluetooth.BluetoothDevice::class.java
+            val m = devCls.getDeclaredMethod("getBatteryLevel")
+            hook(m).intercept { chain ->
+                val dev = chain.thisObject ?: return@intercept chain.proceed()
+                if (!isMoondropDevice(dev)) return@intercept chain.proceed()
+                val appCtx = settingsCtx ?: currentAppContext()
+                val cl = appCtx?.classLoader ?: XposedEntry::class.java.classLoader
+                val snap = getOrLoadMetaSnapshot(appCtx, cl)
+                if (snap.connected &&
+                    (snap.deviceAddress.isNullOrEmpty() || isSameOrAliasAddress(addressOf(dev), snap.deviceAddress))
+                ) {
+                    val total = BluetoothMetadataBridge.resolveTotalBattery(snap)
+                    if (total in 0..100) return@intercept HookGuard.safe(chain, total)
+                }
+                chain.proceed()
+            }
+            xlog("hookBluetoothBatteryLevel: hooked")
+        } catch (th: Throwable) {
+            xlog("hookBluetoothBatteryLevel fail: $th")
+        }
+    }
+
+    private fun hookAdvancedHeader(cl: ClassLoader) {
+        try {
+            val hdrCls = DexKitLocator.resolveWithFallbackAndRelease(
+                cl,
+                DexKitLocator.BT_ADV_HEADER,
+                "com.android.settings.bluetooth.AdvancedBluetoothDetailsHeaderController",
+            )
+            val targets = hdrCls.declaredMethods.filter { it.name == "refresh" }
+            for (m in targets) {
+                hook(m).intercept { chain ->
+                    val res = chain.proceed()
+                    try {
+                        val ctrl = chain.thisObject ?: return@intercept res
+                        val cachedDev = HookHelper.getObjectField(ctrl, "mCachedDevice")
+                        val devName = runCatching {
+                            HookHelper.callMethod(cachedDev, "getName") as? String
+                        }.getOrNull()
+                        val devAddr = runCatching {
+                            HookHelper.callMethod(cachedDev, "getAddress") as? String
+                        }.getOrNull()
+                        val btConn = runCatching {
+                            HookHelper.callMethod(cachedDev, "isConnected") as? Boolean == true
+                        }.getOrDefault(false)
+                        if (btConn && (DeviceMatcher.isMoondrop(devName) || isMoondropDevice(cachedDev, devName))) {
+                            activeAdvHeaderCtrl = java.lang.ref.WeakReference(ctrl)
+                            activeAdvHeaderAddr = devAddr
+                            val ctx = runCatching {
+                                HookHelper.getObjectField(ctrl, "mContext") as? Context
+                            }.getOrNull() ?: settingsCtx ?: currentAppContext()
+                            if (ctx != null) {
+                                ensureMetadataWatch(ctx)
+                                val snap = getOrLoadMetaSnapshot(ctx, cl)
+                                lastHeaderRefreshSig = BluetoothMetadataBridge.headerRefreshSignature(snap)
+                                if (!snap.useUntetheredHeader) {
+                                    applySingleIconHeaderSummary(ctrl, ctx, snap)
+                                }
+                            }
+                        } else if (activeAdvHeaderCtrl?.get() === ctrl) {
+                            activeAdvHeaderCtrl = null
+                            activeAdvHeaderAddr = null
+                        }
+                    } catch (th: Throwable) {
+                        Log.d(TAG, "hookAdvancedHeader post error: $th")
+                    }
+                    res
+                }
+            }
+            xlog("hookAdvancedHeader: hooked (${targets.size})")
+        } catch (th: Throwable) {
+            xlog("hookAdvancedHeader fail: $th")
+        }
+    }
+
+    private fun applySingleIconHeaderSummary(
+        ctrl: Any,
+        ctx: Context,
+        snap: BluetoothMetadataBridge.MetaSnapshot,
+    ) {
+        val layoutPref = runCatching { HookHelper.getObjectField(ctrl, "mLayoutPreference") }.getOrNull() ?: return
+        val summaryId = ctx.resources.getIdentifier("entity_header_summary", "id", PKG_SETTINGS)
+        if (summaryId == 0) return
+        val summaryView = runCatching {
+            HookHelper.callMethod(layoutPref, "findViewById", summaryId) as? android.widget.TextView
+        }.getOrNull() ?: return
+        val zh = langZh(ctx)
+        val labels = if (zh) {
+            BluetoothMetadataBridge.HeaderSummaryLabels("左 ", "右 ", "盒 ", " · ")
+        } else {
+            BluetoothMetadataBridge.HeaderSummaryLabels("L ", "R ", "Case ", " · ")
+        }
+        summaryView.post {
+            runCatching {
+                val updated = BluetoothMetadataBridge.formatTwsHeaderSummary(
+                    baseSummary = summaryView.text?.toString(),
+                    left = snap.left,
+                    right = snap.right,
+                    caseBatt = snap.caseBatt,
+                    labels = labels,
+                )
+                if (!updated.isNullOrEmpty() && updated != summaryView.text?.toString()) {
+                    summaryView.text = updated
+                    summaryView.visibility = android.view.View.VISIBLE
+                }
+            }
+        }
+    }
+
+    private fun ensureMetadataWatch(ctx: Context) {
+        if (metaObserver != null) return
+        val appCtx = ctx.applicationContext ?: ctx
+        val ob = object : android.database.ContentObserver(
+            android.os.Handler(android.os.Looper.getMainLooper())
+        ) {
+            override fun onChange(selfChange: Boolean) {
+                try {
+                    val snap = queryMetaSnapshot(appCtx) ?: return
+                    val sig = BluetoothMetadataBridge.headerRefreshSignature(snap)
+                    if (sig == lastHeaderRefreshSig) return
+                    lastHeaderRefreshSig = sig
+                    val ctrl = activeAdvHeaderCtrl?.get() ?: return
+                    if (lastDetailFragment == null) return
+                    HookHelper.callMethod(ctrl, "refresh")
+                } catch (th: Throwable) {
+                    Log.d(TAG, "metaObserver onChange error: $th")
+                }
+            }
+        }
+        try {
+            appCtx.contentResolver.registerContentObserver(
+                android.net.Uri.parse(PrefsProvider.DC_CMD_URI), false, ob
+            )
+            metaObserver = ob
+            metaObserverCtx = appCtx
+        } catch (th: Throwable) {
+            Log.d(TAG, "ensureMetadataWatch fail: $th")
+        }
+    }
+
+    private fun clearMetadataWatch() {
+        val ob = metaObserver ?: return
+        runCatching { metaObserverCtx?.contentResolver?.unregisterContentObserver(ob) }
+        metaObserver = null
+        metaObserverCtx = null
+    }
+
+    private fun hookSystemUiApplication(cl: ClassLoader) {
+        currentAppContext()?.let { registerSystemUiWatchers(it) }
+        try {
+            val appCls = Class.forName("android.app.Application", true, cl)
+            val m = appCls.getDeclaredMethod("onCreate")
+            hook(m).intercept { chain ->
+                val res = chain.proceed()
+                (chain.thisObject as? Context)?.let { registerSystemUiWatchers(it) }
+                res
+            }
+            xlog("hookSystemUiApplication: hooked")
+        } catch (th: Throwable) {
+            xlog("hookSystemUiApplication fail: $th")
+        }
+    }
+
+    private fun registerSystemUiWatchers(ctx: Context) {
+        val appCtx = ctx.applicationContext ?: ctx
+        settingsCtx = appCtx
+        if (systemUiPingReceiver == null) {
+            val r = object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: Context, intent: Intent?) {
+                    if (intent?.action != EnvProbe.ACTION_SYSTEMUI_PING) return
+                    runCatching {
+                        val pong = Intent(EnvProbe.ACTION_SYSTEMUI_PONG).setPackage(PKG_APP)
+                        HookIpc.sendToApp(c, pong)
+                    }
+                }
+            }
+            val filter = android.content.IntentFilter(EnvProbe.ACTION_SYSTEMUI_PING)
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    appCtx.registerReceiver(r, filter, Context.RECEIVER_EXPORTED)
+                } else {
+                    @Suppress("UnspecifiedRegisterReceiverFlag")
+                    appCtx.registerReceiver(r, filter)
+                }
+                systemUiPingReceiver = r
+                systemUiPingCtx = appCtx
+            } catch (th: Throwable) {
+                Log.d(TAG, "registerSystemUiWatchers ping fail: $th")
+            }
+        }
+        if (metaObserver == null) {
+            val ob = object : android.database.ContentObserver(
+                android.os.Handler(android.os.Looper.getMainLooper())
+            ) {
+                override fun onChange(selfChange: Boolean) {
+                    runCatching { queryMetaSnapshot(appCtx) }
+                }
+            }
+            runCatching {
+                appCtx.contentResolver.registerContentObserver(
+                    android.net.Uri.parse(PrefsProvider.DC_CMD_URI), false, ob
+                )
+                metaObserver = ob
+                metaObserverCtx = appCtx
+            }
+        }
+    }
+
+    private fun clearSystemUiWatch() {
+        val r = systemUiPingReceiver ?: return
+        runCatching { systemUiPingCtx?.unregisterReceiver(r) }
+        systemUiPingReceiver = null
+        systemUiPingCtx = null
     }
 
 }

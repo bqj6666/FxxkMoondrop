@@ -34,7 +34,9 @@ class HearableSliceProvider : SliceProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         val ctx = requireNotNull(context)
         // System lifecycle calls carry no controls; the framework checks their UID again.
-        if (!isSystemLifecycleCall(Binder.getCallingUid(), method)) HookIpc.enforceCaller(ctx)
+        if (!isSystemLifecycleCall(Binder.getCallingUid(), method)) {
+            HookIpc.enforceCaller(ctx, allowSettings = true, allowSystemUi = true)
+        }
         if (method == "bind_slice") {
             val uri = extras?.getParcelable<Uri>("slice_uri") ?: return null
             if (!isModuleUri(uri)) return null
@@ -43,7 +45,7 @@ class HearableSliceProvider : SliceProvider() {
             try {
                 // Only the provider owner can grant slices. A Settings-context self-grant cannot.
                 for (pkg in ctx.packageManager.getPackagesForUid(caller).orEmpty()) {
-                    if (pkg == HookIpc.SETTINGS || pkg == HookIpc.GMS) {
+                    if (pkg == HookIpc.SETTINGS || pkg == HookIpc.GMS || pkg == HookIpc.SYSTEM_UI) {
                         ctx.getSystemService(SliceManager::class.java).grantSlicePermission(pkg, uri)
                     }
                 }
@@ -57,7 +59,7 @@ class HearableSliceProvider : SliceProvider() {
     @Synchronized // AndroidX's builder specs are process-global, not thread-local.
     override fun onBindSlice(sliceUri: Uri, supportedSpecs: Set<SliceSpec>): android.app.slice.Slice? {
         val ctx = requireNotNull(context)
-        HookIpc.enforceCaller(ctx)
+        HookIpc.enforceCaller(ctx, allowSettings = true, allowSystemUi = true)
         if (!isModuleUri(sliceUri)) return null
         // Authenticate before dropping identity; PendingIntents must be created by the module UID.
         val token = Binder.clearCallingIdentity()
@@ -91,7 +93,7 @@ class HearableSliceProvider : SliceProvider() {
         /** Hosts fetch module-owned actions instead of minting unusable host-owned PendingIntents. */
         fun buildFor(context: Context?, sliceUri: Uri): android.app.slice.Slice? {
             val ctx = context ?: return null
-            HookIpc.enforceCaller(ctx)
+            HookIpc.enforceCaller(ctx, allowSettings = true, allowSystemUi = true)
             if (!isHostUri(sliceUri.scheme, sliceUri.authority, sliceUri.path)) return null
             val address = sliceUri.getQueryParameter("address") ?: return null
             val extras = Bundle().apply {
@@ -103,11 +105,14 @@ class HearableSliceProvider : SliceProvider() {
                 ?.getParcelable("slice")
         }
 
-        /** 构建「降噪 / 关闭 / 透传」三个动作的 Slice；非水月雨返回 null */
+        /** 构建降噪控制 Slice；非水月雨返回 null */
         private fun buildLocal(ctx: Context, sliceUri: Uri): Slice? {
+            AncBridge.bind(ctx)
+            DeviceMatcher.loadPersisted(ctx)
             val address = sliceUri.getQueryParameter("address")
             val name = sliceUri.getQueryParameter("name")
-            if (!AncProfileLib.isMoondrop(name) && !AncProfileLib.isMoondrop(nameOf(address))) return null
+            val resolvedName = name?.takeIf { it.isNotEmpty() } ?: nameOf(address)
+            if (!isMoondropOrAlias(address, resolvedName)) return null
 
             val labels = AncProfileLib.modeNamesFull(ctx)
             val lb = ListBuilder(ctx, sliceUri)
@@ -117,9 +122,20 @@ class HearableSliceProvider : SliceProvider() {
             // SAM 转换在这版 androidx 上不生效（lambda 被 catch 吞掉 -> 只有 action，SliceView 量成 0 高）
             // 直接用 HeaderBuilder 实例
             val hb = ListBuilder.HeaderBuilder(lb, sliceUri)
-            hb.setTitle(labels.getOrNull(cur) ?: "降噪控制")
+            hb.setTitle(labels.getOrNull(cur) ?: Lang.t(ctx, "降噪控制", "Noise control"))
             lb.setHeader(hb)
-            for (m in intArrayOf(1, 0, 2)) {
+
+            val g = GaiaBleClient.getInstance()
+            val showWind = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+                .getBoolean("show_wind", true)
+            val exposed = DeviceSettingsCore.resolveExposedAncModes(
+                modes = g.supportedUiModes(),
+                showWind = showWind,
+                deviceName = resolvedName ?: g.getConnectedDeviceName(),
+                ready = g.isGaiaReady(),
+            ).ifEmpty { listOf(1, 0, 2) }
+
+            for (m in exposed) {
                 val pi = PendingIntent.getBroadcast(
                     ctx, 2000 + m,
                     Intent(ctx, NotifActionReceiver::class.java)
@@ -141,9 +157,38 @@ class HearableSliceProvider : SliceProvider() {
             return built
         }
 
+        private fun isMoondropOrAlias(address: String?, name: String?): Boolean {
+            if (DeviceMatcher.isMoondrop(name)) return true
+            val g = GaiaBleClient.getInstance()
+            if (g.isConnected() && DeviceMatcher.isMoondrop(g.getConnectedDeviceName())) {
+                if (address.isNullOrEmpty() || address.equals(g.deviceAddress, ignoreCase = true)) {
+                    return true
+                }
+            }
+            if (!address.isNullOrEmpty()) {
+                try {
+                    @Suppress("DEPRECATION")
+                    val bonded = android.bluetooth.BluetoothAdapter.getDefaultAdapter()?.bondedDevices.orEmpty()
+                    val pre = if (address.length >= 12) address.substring(0, 12).uppercase() else null
+                    for (d in bonded) {
+                        val dn = runCatching { d.name }.getOrNull() ?: continue
+                        if (!DeviceMatcher.isMoondrop(dn)) continue
+                        val da = d.address ?: continue
+                        if (da.equals(address, ignoreCase = true) ||
+                            (pre != null && da.length >= 12 && da.substring(0, 12).uppercase() == pre)
+                        ) {
+                            return true
+                        }
+                    }
+                } catch (_: Throwable) { }
+            }
+            return false
+        }
+
         private fun nameOf(address: String?): String? {
             if (address.isNullOrEmpty()) return null
             return try {
+                @Suppress("DEPRECATION")
                 android.bluetooth.BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(address)?.name
             } catch (_: Throwable) { null }
         }
@@ -151,6 +196,8 @@ class HearableSliceProvider : SliceProvider() {
         private fun iconOf(mode: Int): Int = when (mode) {
             0 -> R.drawable.ic_anc_off
             1 -> R.drawable.ic_anc_on
+            3, 5 -> R.drawable.ic_air
+            4 -> R.drawable.ic_sensors
             else -> R.drawable.ic_anc_passthrough
         }
     }

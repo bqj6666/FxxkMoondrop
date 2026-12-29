@@ -12,16 +12,22 @@ import org.junit.Test
 
 /** UID policy and non-UI routing checks; Android's Binder/permission enforcement needs device testing. */
 class HookIpcTest {
-    private val installed = mapOf(HookIpc.GMS to 10123, HookIpc.SETTINGS to 1000)
+    private val installed = mapOf(
+        HookIpc.GMS to 10123,
+        HookIpc.SETTINGS to 1000,
+        HookIpc.SYSTEM_UI to 10234,
+    )
 
     @Test
     fun `only own UID and installed host UIDs may read preferences state icons and commands`() {
-        for (uid in listOf(10456, 10123, 1000)) {
+        for (uid in listOf(10456, 10123, 1000, 110123, 110456)) {
             assertTrue(HookIpc.allows(uid, 10456, true, installed::getValue))
         }
-        for (uid in listOf(0, 2000, 10124, 110123)) {
+        for (uid in listOf(0, 2000, 10124, 10234)) {
             assertFalse(HookIpc.allows(uid, 10456, true, installed::getValue))
         }
+        assertTrue(HookIpc.allows(10234, 10456, allowSettings = true, allowSystemUi = true, installedUid = installed::getValue))
+        assertTrue(HookIpc.allows(110234, 10456, allowSettings = false, allowSystemUi = true, installedUid = installed::getValue))
         assertFalse(HookIpc.allows(1000, 10456, false, installed::getValue))
         assertTrue(HookIpc.allows(10123, 10456, false, installed::getValue))
     }
@@ -46,8 +52,14 @@ class HookIpcTest {
             val body = provider.substringAfter(entry)
             val guard = body.indexOf("HookIpc.enforceCaller")
             assertTrue(entry, guard >= 0 && guard < body.indexOf(operation))
+            if (entry != "override fun call(") {
+                assertTrue("$entry must allowSystemUi = true", body.substringBefore(operation).contains("allowSystemUi = true"))
+            }
         }
+        assertTrue(provider.substringAfter("override fun getType(").substringBefore("override fun getTypeAnonymous(").contains("\"image/png\""))
         assertTrue(provider.contains("HookIpc.enforceCaller(ctx, allowSettings = false)"))
+        assertTrue(provider.contains("if (arg == EnvProbe.ACTION_SYSTEMUI_PONG)"))
+        assertTrue(provider.contains("HookIpc.enforceCaller(ctx, allowSettings = false, allowSystemUi = true)"))
         assertTrue(provider.contains("arg in HOOK_EVENTS"))
         val auth = source("HookIpc.kt")
         assertTrue(auth.contains("Binder.getCallingUid()"))
@@ -59,6 +71,9 @@ class HookIpcTest {
         val queries = manifest.substringAfter("<queries>").substringBefore("</queries>")
         assertTrue(queries.contains(HookIpc.GMS))
         assertTrue(queries.contains(HookIpc.SETTINGS))
+        assertTrue(queries.contains(HookIpc.SYSTEM_UI))
+        assertTrue(manifest.contains("DeviceSettingsConfigService"))
+        assertTrue(manifest.contains("DeviceSettingsProviderService"))
     }
 
     @Test

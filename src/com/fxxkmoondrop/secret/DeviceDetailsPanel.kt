@@ -12,6 +12,10 @@ object DeviceDetailsPanel {
     @Volatile
     var showAncRow: Boolean = true
 
+    /** 原生 1001 已包含抗风档时隐藏自定义面板内重复的抗风开关行 */
+    @Volatile
+    var hideWindRow: Boolean = false
+
     private val nameByRoot = java.util.IdentityHashMap<View, String>()
     /** 最近一次刷新用到的状态；面板换了实例时用它兜底自刷。 */
     @Volatile private var latestState: ControlPanel.State? = null
@@ -57,10 +61,10 @@ object DeviceDetailsPanel {
             override fun setGain(level: Int) = safeCommand(Command.SetGain(level))
             override fun setLed(state: Int) = safeCommand(Command.SetLed(state))
         }
-        // 自绘的降噪档位行（样式与概览页一致：官方 Icon Button、56dp、选中形变、动态取色）。
+        // 自绘的降噪档位行：始终构建进视图树，由 refresh() 按 showAncRow 动态显隐，支持运行时自动回退。
         // 用 try 包住：任何异常都不能再让整个面板构建失败（上次就是这样只剩一行标题）。
         try {
-            if (showAncRow) root.addView(buildAncRow(ctx, pal, safeCommand),
+            root.addView(buildAncRow(ctx, pal, safeCommand),
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                             LinearLayout.LayoutParams.WRAP_CONTENT))
         } catch (t: Throwable) {
@@ -263,6 +267,7 @@ object DeviceDetailsPanel {
         val windRow = root.findViewWithTag<LinearLayout>(ControlPanel.ROW_WIND)
         if (windRow != null) {
             ControlPanel.refreshWindRow(windRow, state, ThemeUtil.Palette(root.context))
+            if (hideWindRow) windRow.visibility = View.GONE
         }
         for (codec in CodecState.ALL) {
             val codecRow = root.findViewWithTag<LinearLayout>(ControlPanel.codecRowTag(codec))
@@ -316,9 +321,29 @@ object DeviceDetailsPanel {
         val dcCard = root.findViewWithTag<LinearLayout>("fxxk_dc_card")
         if (dcCard != null) {
             ControlPanel.refreshDcCard(dcCard, state, profile)
-            // 自绘模式下压掉官方旧样式增益行（refreshDcCard 会把它设回 VISIBLE）
-            if (showAncRow) dcCard.findViewWithTag<View>("dc_gain_row")?.visibility = View.GONE
+            // 自绘模式下压掉官方旧样式增益行（仅当替代的 fxxk_gain_row 存在时才隐藏，避免运行时回退丢掉增益控件）
+            if (showAncRow && gainRow != null) dcCard.findViewWithTag<View>("dc_gain_row")?.visibility = View.GONE
+            val windVis = dcCard.findViewWithTag<View>(ControlPanel.ROW_WIND)?.visibility == View.VISIBLE
+            val codecVis = CodecState.ALL.any {
+                dcCard.findViewWithTag<View>(ControlPanel.codecRowTag(it))?.visibility == View.VISIBLE
+            }
+            val dcGainVis = dcCard.findViewWithTag<View>("dc_gain_row")?.visibility == View.VISIBLE
+            val dcLedVis = dcCard.findViewWithTag<View>("dc_led_row")?.visibility == View.VISIBLE
+            dcCard.visibility = if (windVis || codecVis || dcGainVis || dcLedVis) View.VISIBLE else View.GONE
         }
+    }
+
+    fun hasVisibleContent(root: View?): Boolean {
+        if (root == null) return false
+        if (root.findViewWithTag<View>("fxxk_anc_row")?.visibility == View.VISIBLE) return true
+        if (root.findViewWithTag<View>("fxxk_gain_row")?.visibility == View.VISIBLE) return true
+        val dcCard = root.findViewWithTag<View>("fxxk_dc_card") ?: return false
+        if (dcCard.visibility != View.VISIBLE) return false
+        if (dcCard.findViewWithTag<View>(ControlPanel.ROW_WIND)?.visibility == View.VISIBLE) return true
+        if (CodecState.ALL.any { dcCard.findViewWithTag<View>(ControlPanel.codecRowTag(it))?.visibility == View.VISIBLE }) return true
+        if (dcCard.findViewWithTag<View>("dc_gain_row")?.visibility == View.VISIBLE) return true
+        if (dcCard.findViewWithTag<View>("dc_led_row")?.visibility == View.VISIBLE) return true
+        return false
     }
 
     /**

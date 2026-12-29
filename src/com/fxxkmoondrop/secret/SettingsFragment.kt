@@ -287,6 +287,7 @@ class SettingsFragment : Fragment() {
         if (!hookOff) {
             swOfficial.setOnCheckedChangeListener { _, checked ->
                 getSP().edit().putBoolean("feat_official_panel", checked).commit()
+                CtrlBus.postDcChanged()
             }
         }
 
@@ -307,19 +308,30 @@ class SettingsFragment : Fragment() {
                 getSP().edit().putBoolean("feat_detail_panel", checked).commit()
             }
         }
-        // 详情页用哪种降噪面板：官方面板（Slice）还是我们自绘（与概览页同款按钮）。
+        // 详情页用哪种降噪面板：官方面板（DeviceSettings/Slice）还是我们自绘（与概览页同款按钮）。
         // 默认自绘：UWU 这类 ROM 上官方切片拿不到内容，自绘才是可用的。
         val styleSelfDraw = getSP().getBoolean("feat_detail_anc_selfdraw", true)
         val rowPanelStyle = M3Ui.dropdownRow(requireActivity(), pal,
                 Lang.t("降噪面板样式", "Noise control panel style"),
                 null,
-                arrayOf(Lang.t("自绘面板", "In-app"),
-                        Lang.t("官方面板", "Official")),
+                arrayOf(Lang.t("自绘面板", "自繪面板", "In-app"),
+                        Lang.t("官方面板", "官方控制面板", "Official panel")),
                 if (styleSelfDraw) 0 else 1) { mi ->
             getSP().edit().putBoolean("feat_detail_anc_selfdraw", mi == 0).commit()
+            CtrlBus.postDcChanged()
             toast(Lang.t("重开蓝牙设置页生效", "Reopen Bluetooth settings to apply"))
         }
-        box.addView(M3Ui.groupCard(requireActivity(), pal, rowOfficial, rowDetail, rowPanelStyle))
+        val untetheredHeader = getSP().getBoolean("feat_detail_untethered_header", true)
+        val rowHeaderStyle = M3Ui.dropdownRow(requireActivity(), pal,
+                Lang.t("详情页头部样式", "詳情頁頂部樣式", "Details header style"),
+                null,
+                arrayOf(Lang.t("三图标电量", "三圖示電量", "3-icon battery"),
+                        Lang.t("单图标圆环", "單圖示圓環", "Single icon ring")),
+                if (untetheredHeader) 0 else 1) { mi ->
+            getSP().edit().putBoolean("feat_detail_untethered_header", mi == 0).commit()
+            CtrlBus.postDcChanged()
+        }
+        box.addView(M3Ui.groupCard(requireActivity(), pal, rowOfficial, rowDetail, rowPanelStyle, rowHeaderStyle))
         box.addView(spacer(dp(14)))
 
         // ── 连接弹窗 ──

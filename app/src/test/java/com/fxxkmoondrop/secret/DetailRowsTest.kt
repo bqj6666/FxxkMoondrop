@@ -62,4 +62,22 @@ class DetailRowsTest {
         assertEquals(false, v.slice)
         assertEquals(false, v.panel)
     }
+
+    @Test
+    fun `原生DeviceSettings可用时始终隐藏旧版切片与加载占位行`() {
+        val unready = DetailRows.visibility(hasSlice = true, connected = true, ready = false, nativeSupported = true)
+        assertEquals(false, unready.slice)
+        assertEquals(false, unready.loading)
+        assertEquals(true, unready.panel)
+
+        val ready = DetailRows.visibility(hasSlice = true, connected = true, ready = true, nativeSupported = true)
+        assertEquals(false, ready.slice)
+        assertEquals(false, ready.loading)
+        assertEquals(true, ready.panel)
+
+        val disconnected = DetailRows.visibility(hasSlice = true, connected = false, ready = false, nativeSupported = true)
+        assertEquals(false, disconnected.slice)
+        assertEquals(false, disconnected.loading)
+        assertEquals(false, disconnected.panel)
+    }
 }

@@ -53,6 +53,9 @@
 -keep class com.fxxkmoondrop.secret.ConnectLogActivity { *; }
 -keep class com.fxxkmoondrop.secret.ManualConnectActivity { *; }
 -keep class com.fxxkmoondrop.secret.HeadsetDetectService { *; }
+-keep class com.fxxkmoondrop.secret.DeviceSettingsConfigService { *; }
+-keep class com.fxxkmoondrop.secret.DeviceSettingsProviderService { *; }
+-keep class com.android.settingslib.bluetooth.devicesettings.** { *; }
 -keep class com.fxxkmoondrop.secret.AncTileService { *; }
 -keep class com.fxxkmoondrop.secret.BootReceiver { *; }
 -keep class com.fxxkmoondrop.secret.AliveReceiver { *; }

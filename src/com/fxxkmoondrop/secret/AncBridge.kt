@@ -38,7 +38,14 @@ class AncBridge {
         @Volatile
         private var currentMode = -1
         @Volatile
+        private var liveDeviceMode = -1
+        @Volatile
         private var currentModeVersion = 0 // 用于 UI 刷新
+
+        private val ipcGuard = DeviceSettingsCore.AncIpcGuard()
+        private const val BLOCKED_LOG_THROTTLE_MS = 500L
+        @Volatile
+        private var lastBlockedLogAt = 0L
 
         /** alpha1.20: 把当前模式广播给 GMS（弹窗按钮高亮用）；无 Context 或未知档位时静默 */
         @JvmStatic
@@ -88,9 +95,20 @@ class AncBridge {
         /** 由 GaiaBleClient 回调或回滚调用，更新模式（-1 表示复位为未知） */
         @JvmStatic
         fun notifyAncMode(mode: Int) {
+            updateAncMode(mode, fromDevice = true)
+        }
+
+        private fun updateAncMode(mode: Int, fromDevice: Boolean) {
             if (mode != -1 && (mode < 0 || mode >= MODE_NAMES.size)) return
             synchronized(stateLock) {
                 currentMode = mode
+                if (fromDevice) {
+                    liveDeviceMode = mode
+                }
+                if (mode < 0) {
+                    liveDeviceMode = -1
+                    ipcGuard.reset()
+                }
                 currentModeVersion++
             }
             if (mode >= 0) {
@@ -134,34 +152,59 @@ class AncBridge {
             // ⚠️ 不要放大这个窗口 —— 连接后同步档位、重连对齐都走这里，
             // 窗口一大就会吞掉正常命令（上一版 1.2s+限流那次就是这么把耳机搞成「连不上」的）。
             val nowMs = android.os.SystemClock.elapsedRealtime()
-            // 跨来源振荡守卫：面板（fp-popup / prefs）在 1.2 秒内回推一个**不同**档位时丢弃。
-            // 现象依据：连接耳机后 0 与 2 每约 500ms 交替下发，档位每次都不同，
-            // 「同档位回声」守卫拦不住；而弹窗被跳过时完全不复现。
-            // 只拦面板来源，主界面 / 通知 / 快捷开关等用户操作不受影响。
-            val fromPanel = source == "fp-popup" || source == "prefs"
+            val activeUserSource = source == "overview" || source == "tile" ||
+                source == "qs-tile" || source == "notif"
+            val externalIpc = source == "device-settings" || source == "prefs" ||
+                source == "settings-panel" || source == "fp-popup" || source == "bridge"
             val seq: Long
             val prevMode: Int
+            var blockedReason: String? = null
             synchronized(stateLock) {
-                if (fromPanel && mode != lastSentMode && nowMs - lastSentAt < 1200L) {
-                    Log.i(TAG, "panel echo suppressed: $mode (last=$lastSentMode src=$source)")
+                if (activeUserSource) {
+                    ipcGuard.reset()
+                }
+                if (mode == currentMode && (liveDeviceMode < 0 || mode == liveDeviceMode) &&
+                    (externalIpc || (mode == lastSentMode && nowMs - lastSentAt < 200L))
+                ) {
+                    Log.d(TAG, "setAncMode no-op ignored: mode=$mode src=$source")
                     return
                 }
                 if (mode == lastSentMode && nowMs - lastSentAt < 200L) {
                     Log.d(TAG, "setAncMode reentry ignored: " + mode)
                     return
                 }
-                lastSentMode = mode
-                lastSentAt = nowMs
-                seq = ++setSeq
-                prevMode = currentMode
+                if (externalIpc) {
+                    val res = ipcGuard.check(mode, nowMs)
+                    if (!res.allowed) {
+                        blockedReason = (res as DeviceSettingsCore.GuardResult.Reject).reason
+                    }
+                }
+                if (blockedReason == null) {
+                    lastSentMode = mode
+                    lastSentAt = nowMs
+                    seq = ++setSeq
+                    prevMode = currentMode
+                } else {
+                    seq = 0L
+                    prevMode = currentMode
+                }
+            }
+            blockedReason?.let { reason ->
+                if (nowMs - lastBlockedLogAt >= BLOCKED_LOG_THROTTLE_MS) {
+                    lastBlockedLogAt = nowMs
+                    Log.w(TAG, "blocked reason=$reason mode=$mode src=$source")
+                    AppLog.w(TAG, "blocked reason=$reason mode=$mode src=$source")
+                }
+                return
             }
             Log.d(TAG, "setAncMode ui=$mode src=$source (path 由能力探测自动选择)")
+            AppLog.i(TAG, "setAncMode ui=$mode src=$source")
             // alpha1.21: 乐观更新——GA2 AudioCuration 设备不回 ACK，不能依赖回调刷新
             // 缓存/弹窗高亮；先立即确认缓存并广播 GMS（设备真回包仍以设备为准覆盖）
-            notifyAncMode(mode)
+            updateAncMode(mode, fromDevice = false)
             GaiaBleClient.getInstance().setAncMode(mode, object : GaiaBleClient.AncControlCallback {
                 override fun onAncModeResult(m: Int) {
-                    notifyAncMode(m)
+                    updateAncMode(m, fromDevice = true)
                 }
 
                 override fun onAncError(message: String) {
@@ -173,7 +216,7 @@ class AncBridge {
                     // alpha2.22: 发送被拒（能力未就绪/无ANC/不支持）时回滚乐观高亮，
                     // 让用户明确看到按钮没真正生效，避免"假高亮"误导
                     Log.w(TAG, "setAncMode error: $message -> rollback highlight (prev=$prevMode)")
-                    notifyAncMode(prevMode)
+                    updateAncMode(prevMode, fromDevice = true)
                 }
             })
         }

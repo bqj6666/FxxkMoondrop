@@ -44,6 +44,169 @@ object IconStore {
     /** 图标上限（与旧实现一致）。 */
     const val MAX_BYTES = 1024 * 1024
 
+    const val FALLBACK_SIZE_PX = 256
+    const val FALLBACK_PADDING_PX = 24
+    const val DEFAULT_ALPHA_THRESHOLD = 12
+    const val DEFAULT_USABLE_RATIO = 0.94f
+
+    enum class Slot(val providerKey: String, val fileName: String) {
+        MAIN("moondrop_icon", FILE_NAME),
+        LEFT("moondrop_icon_left", "moondrop_icon_left.png"),
+        RIGHT("moondrop_icon_right", "moondrop_icon_right.png"),
+        CASE("moondrop_icon_case", "moondrop_icon_case.png"),
+    }
+
+    data class TrimBounds(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+    ) {
+        val width: Int get() = right - left
+        val height: Int get() = bottom - top
+    }
+
+    @JvmStatic
+    fun slotForProviderKey(key: String?): Slot? =
+        Slot.entries.firstOrNull { it.providerKey == key }
+
+    @JvmStatic
+    fun uriForSlot(slot: Slot, version: Int = 0): String =
+        "content://${HookIpc.APP}.prefs/${slot.providerKey}?v=$version"
+
+    /** Pure JVM-testable alpha bounding-box computation (right/bottom exclusive). */
+    @JvmStatic
+    fun trimAlphaBounds(
+        width: Int,
+        height: Int,
+        alphas: IntArray,
+        alphaThreshold: Int = DEFAULT_ALPHA_THRESHOLD,
+    ): TrimBounds? {
+        if (width <= 0 || height <= 0 || alphas.size < width * height) return null
+        var minX = width
+        var minY = height
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until height) {
+            val rowOffset = y * width
+            for (x in 0 until width) {
+                if (alphas[rowOffset + x] >= alphaThreshold) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY) return null
+        return TrimBounds(minX, minY, maxX + 1, maxY + 1)
+    }
+
+    @JvmStatic
+    fun normalizeSquareBitmap(
+        src: Bitmap,
+        targetSize: Int = FALLBACK_SIZE_PX,
+        usableRatio: Float = DEFAULT_USABLE_RATIO,
+        alphaThreshold: Int = DEFAULT_ALPHA_THRESHOLD,
+    ): Bitmap {
+        require(targetSize > 0)
+        val w = src.width
+        val h = src.height
+        val out = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
+        if (w <= 0 || h <= 0) return out
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        val alphas = IntArray(w * h) { (pixels[it] ushr 24) and 0xFF }
+        val bounds = trimAlphaBounds(w, h, alphas, alphaThreshold)
+        val srcRect = if (bounds != null) {
+            android.graphics.Rect(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        } else {
+            android.graphics.Rect(0, 0, w, h)
+        }
+        val srcW = srcRect.width().coerceAtLeast(1)
+        val srcH = srcRect.height().coerceAtLeast(1)
+        val usable = targetSize * usableRatio
+        val scale = usable / maxOf(srcW, srcH).toFloat()
+        val dstW = (srcW * scale).coerceAtLeast(1f)
+        val dstH = (srcH * scale).coerceAtLeast(1f)
+        val dx = (targetSize - dstW) / 2f
+        val dy = (targetSize - dstH) / 2f
+        val dstRect = android.graphics.RectF(dx, dy, dx + dstW, dy + dstH)
+        val canvas = android.graphics.Canvas(out)
+        val paint = android.graphics.Paint(
+            android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG
+        )
+        canvas.drawBitmap(src, srcRect, dstRect, paint)
+        return out
+    }
+
+    @JvmStatic
+    fun resolveFallbackDrawableRes(slot: Slot): Int = when (slot) {
+        Slot.MAIN -> R.drawable.ic_headphones
+        Slot.LEFT -> R.drawable.ic_earbud_left
+        Slot.RIGHT -> R.drawable.ic_earbud_right
+        Slot.CASE -> R.drawable.ic_earbud_case
+    }
+
+    @JvmStatic
+    fun renderFallbackPng(
+        ctx: Context,
+        slot: Slot,
+        sizePx: Int = FALLBACK_SIZE_PX,
+        paddingPx: Int = FALLBACK_PADDING_PX,
+    ): ByteArray? {
+        return try {
+            val drawable = androidx.core.content.ContextCompat.getDrawable(
+                ctx,
+                resolveFallbackDrawableRes(slot),
+            )?.mutate() ?: return null
+            if (slot == Slot.MAIN) {
+                drawable.setTint(0xFF5F6368.toInt())
+            }
+            val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = android.graphics.Canvas(bmp)
+                val pad = paddingPx.coerceIn(0, sizePx / 3)
+                drawable.setBounds(pad, pad, sizePx - pad, sizePx - pad)
+                drawable.draw(canvas)
+                ByteArrayOutputStream().use { out ->
+                    if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) return null
+                    out.toByteArray()
+                }
+            } finally {
+                bmp.recycle()
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "renderFallbackPng failed for $slot: $t")
+            null
+        }
+    }
+
+    @JvmStatic
+    fun resolveSlotFile(ctx: Context, slot: Slot): File? {
+        val custom = if (slot == Slot.MAIN) localFile(ctx) else File(ctx.filesDir, slot.fileName)
+        if (custom.exists() && custom.length() > 0) return custom
+
+        val ver = version(ctx)
+        val cacheDir = File(ctx.filesDir, "icon_cache")
+        val cached = File(cacheDir, "${slot.providerKey}_v$ver.png")
+        if (cached.exists() && cached.length() > 0) return cached
+
+        val png = renderFallbackPng(ctx, slot) ?: return null
+        if (png.isEmpty() || png.size > MAX_BYTES) return null
+        return try {
+            if (!cacheDir.exists()) cacheDir.mkdirs()
+            cacheDir.listFiles { _, name ->
+                name.startsWith("${slot.providerKey}_v") && name != cached.name
+            }?.forEach { it.delete() }
+            replaceLocal(cached, png)
+            cached
+        } catch (t: Throwable) {
+            Log.w(TAG, "cache fallback icon failed for $slot: $t")
+            null
+        }
+    }
+
     /** 本应用内的图标文件（无需 Root 即可读写）。 */
     @JvmStatic
     fun localFile(ctx: Context): File = File(ctx.filesDir, FILE_NAME)
@@ -102,17 +265,14 @@ object IconStore {
         try {
             val longSide = maxOf(bitmap.width, bitmap.height)
             return encodePng(longSide) { target ->
-                val scale = target.toFloat() / longSide
-                val scaled = if (target < longSide) Bitmap.createScaledBitmap(bitmap,
-                        maxOf(1, (bitmap.width * scale).toInt()), maxOf(1, (bitmap.height * scale).toInt()), true)
-                        else bitmap
+                val scaled = normalizeSquareBitmap(bitmap, targetSize = target)
                 try {
                     ByteArrayOutputStream().use { out ->
                         if (!scaled.compress(Bitmap.CompressFormat.PNG, 100, out)) throw IOException("PNG encoding failed")
                         out.toByteArray()
                     }
                 } finally {
-                    if (scaled !== bitmap) scaled.recycle()
+                    scaled.recycle()
                 }
             }
         } finally {

@@ -30,11 +30,15 @@ import com.fxxkmoondrop.secret.HookGuard
 import com.fxxkmoondrop.secret.HookHelper
 import com.fxxkmoondrop.secret.HookIpc
 import com.fxxkmoondrop.secret.BatteryStore
+import com.fxxkmoondrop.secret.BluetoothMetadataBridge
+import com.fxxkmoondrop.secret.DeviceSettingsConfigService
+import com.fxxkmoondrop.secret.DeviceSettingsCore
 import com.fxxkmoondrop.secret.GaiaBleClient
 import android.util.Log
 import io.github.libxposed.api.XposedModule
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 class FastPairHookEntry {
 
@@ -72,6 +76,12 @@ class FastPairHookEntry {
             }
         } catch (t: Throwable) {
             Log.d(TAG, "[FastPairHook] HearableControlHook.install failed: " + t)
+        }
+
+        try {
+            hookBluetoothDeviceSetMetadata(module, cl)
+        } catch (t: Throwable) {
+            Log.d(TAG, "[FastPairHook] hookBluetoothDeviceSetMetadata failed: " + t)
         }
 
         // alpha1.14fix4: 拿模块自身 context（读取内置默认图标 assets）
@@ -1507,6 +1517,7 @@ class FastPairHookEntry {
                         if (intent.action == BluetoothDevice.ACTION_ACL_CONNECTED
                                 && address != null && BluetoothAdapter.checkBluetoothAddress(address.uppercase())) {
                             sendLeAddr(address.uppercase())
+                            syncDeviceSettingsMetadataInGms(context, address.uppercase())
                         }
                         if (intent.action == BluetoothDevice.ACTION_ACL_DISCONNECTED
                                 && (DeviceMatcher.isMoondrop(name) || name.isNullOrEmpty())) {
@@ -1817,9 +1828,120 @@ class FastPairHookEntry {
             i.setPackage(PKG_APP)
             HookIpc.sendToApp(ctx, i)
             Log.d(TAG, "[FastPairHook] LE addr pushed: " + addr)
+            syncDeviceSettingsMetadataInGms(ctx, addr)
         } catch (t: Throwable) {
             Log.d(TAG, "[FastPairHook] sendLeAddr fail: " + t)
         }
+    }
+
+    private fun hookBluetoothDeviceSetMetadata(module: XposedModule, cl: ClassLoader) {
+        val devCls = BluetoothDevice::class.java
+        val setMetaM = runCatching {
+            devCls.getDeclaredMethod("setMetadata", Int::class.javaPrimitiveType, ByteArray::class.java)
+        }.getOrNull() ?: return
+        module.hook(setMetaM).intercept { chain ->
+            val key = chain.args.getOrNull(0) as? Int ?: return@intercept chain.proceed()
+            if (key != BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS) {
+                return@intercept chain.proceed()
+            }
+            if (inSetMetaHook.get() == true) {
+                return@intercept chain.proceed()
+            }
+            val dev = chain.thisObject as? BluetoothDevice ?: return@intercept chain.proceed()
+            val devAddr = runCatching { dev.address?.uppercase() }.getOrNull()
+            val devName = runCatching { dev.name }.getOrNull()
+            if (!isTargetDeviceForMetadata(devName, devAddr)) {
+                return@intercept chain.proceed()
+            }
+            val existingBytes = chain.args.getOrNull(1) as? ByteArray
+            val enableOfficial = readFeatureToggle(cl, "feat_official_panel")
+            val sliceUri = devAddr?.let {
+                "content://com.google.android.gms.nearby.fastpair/hearable_control?address=$it&view_width="
+            }
+            val merged = BluetoothMetadataBridge.buildPersistedFastPairBytes(
+                existingBytes = existingBytes,
+                appPackage = HookIpc.APP,
+                configClassName = DeviceSettingsConfigService::class.java.name,
+                configAction = DeviceSettingsCore.ACTION_DEVICE_SETTINGS_CONFIG,
+                sliceUri = sliceUri,
+                enableOfficial = enableOfficial,
+            )
+            if (devAddr != null) {
+                persistedMetaStateByAddr[devAddr] = enableOfficial
+            }
+            if (merged != null) {
+                inSetMetaHook.set(true)
+                return@intercept try {
+                    chain.proceed(arrayOf(key, merged))
+                } finally {
+                    inSetMetaHook.set(false)
+                }
+            }
+            chain.proceed()
+        }
+        Log.d(TAG, "[FastPairHook] BluetoothDevice.setMetadata hooked")
+    }
+
+    private fun syncDeviceSettingsMetadataInGms(ctx: Context, addr: String) {
+        try {
+            val normAddr = addr.trim().uppercase()
+            if (!BluetoothAdapter.checkBluetoothAddress(normAddr)) return
+            val adapter = BluetoothAdapter.getDefaultAdapter() ?: return
+            val dev = adapter.getRemoteDevice(normAddr) ?: return
+            val devName = runCatching { dev.name }.getOrNull()
+            if (!isTargetDeviceForMetadata(devName, normAddr)) return
+            val enableOfficial = readFeatureToggle(ctx.classLoader, "feat_official_panel")
+            val existingBytes = runCatching {
+                HookHelper.callMethod(
+                    dev,
+                    "getMetadata",
+                    BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS,
+                ) as? ByteArray
+            }.getOrNull()
+            val sliceUri =
+                "content://com.google.android.gms.nearby.fastpair/hearable_control?address=$normAddr&view_width="
+            val merged = BluetoothMetadataBridge.buildPersistedFastPairBytes(
+                existingBytes = existingBytes,
+                appPackage = HookIpc.APP,
+                configClassName = DeviceSettingsConfigService::class.java.name,
+                configAction = DeviceSettingsCore.ACTION_DEVICE_SETTINGS_CONFIG,
+                sliceUri = sliceUri,
+                enableOfficial = enableOfficial,
+            )
+            if (merged == null) {
+                persistedMetaStateByAddr[normAddr] = enableOfficial
+                return
+            }
+            if (persistedMetaStateByAddr[normAddr] == enableOfficial && existingBytes != null &&
+                merged.contentEquals(existingBytes)
+            ) {
+                return
+            }
+            inSetMetaHook.set(true)
+            try {
+                HookHelper.callMethod(
+                    dev,
+                    "setMetadata",
+                    BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS,
+                    merged,
+                )
+                persistedMetaStateByAddr[normAddr] = enableOfficial
+                Log.d(TAG, "[FastPairHook] synced metadata(25) for $normAddr official=$enableOfficial")
+            } finally {
+                inSetMetaHook.set(false)
+            }
+        } catch (t: Throwable) {
+            Log.d(TAG, "[FastPairHook] syncDeviceSettingsMetadataInGms fail: " + t)
+        }
+    }
+
+    private fun isTargetDeviceForMetadata(devName: String?, devAddr: String?): Boolean {
+        if (DeviceMatcher.isMoondrop(devName)) return true
+        if (!devAddr.isNullOrEmpty()) {
+            if (persistedMetaStateByAddr.containsKey(devAddr.uppercase())) return true
+            if (sLastPushedAddr != null && sLastPushedAddr.equals(devAddr, ignoreCase = true)) return true
+        }
+        return false
     }
 
     private fun postShow(ctx: Context, cl: ClassLoader, deviceName: String?) {
@@ -2220,5 +2342,10 @@ class FastPairHookEntry {
 
         internal fun resolveSheetDeviceName(intentName: String?, cachedName: String?): String? =
             intentName?.takeIf { it.isNotEmpty() } ?: cachedName?.takeIf { it.isNotEmpty() }
+
+        private val inSetMetaHook = object : ThreadLocal<Boolean>() {
+            override fun initialValue(): Boolean = false
+        }
+        private val persistedMetaStateByAddr = ConcurrentHashMap<String, Boolean>()
     }
 }

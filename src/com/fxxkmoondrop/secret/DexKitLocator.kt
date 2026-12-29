@@ -44,6 +44,12 @@ object DexKitLocator {
     /** Chimera 模块容器（`dsmg`）：以 `c(context, cls)` 静态方法取模块内单例。 */
     const val MODULE_LOCATOR = "module_locator"
 
+    /** SettingsLib / Settings 定位项。 */
+    const val BT_UTILS = "bt_utils"
+    const val BT_ADV_HEADER = "bt_adv_header"
+    const val BT_CONFIG_FRAG = "bt_config_frag"
+    const val BT_SLICE_CTRL = "bt_slice_ctrl"
+
     private var bridge: DexKitBridge? = null
     private var bridgeOwner: ClassLoader? = null
 
@@ -96,6 +102,21 @@ object DexKitLocator {
         if (located != null && located != hardcodedName) {
             runCatching { return Class.forName(located, true, cl) }
                 .onFailure { Log.w(TAG, "DexKit 定位 $located 但加载失败，回退 $hardcodedName", it) }
+        }
+        return Class.forName(hardcodedName, true, cl)
+    }
+
+    /** Fast-path Class.forName first; fall back to DexKit and immediately release bridge in finally. */
+    fun resolveWithFallbackAndRelease(cl: ClassLoader, key: String, hardcodedName: String): Class<*> {
+        runCatching { return Class.forName(hardcodedName, true, cl) }
+        try {
+            val located = locate(cl, key)
+            if (located != null && located != hardcodedName) {
+                runCatching { return Class.forName(located, true, cl) }
+                    .onFailure { Log.w(TAG, "DexKit 定位 $located 但加载失败，回退 $hardcodedName", it) }
+            }
+        } finally {
+            releaseBridge()
         }
         return Class.forName(hardcodedName, true, cl)
     }
@@ -193,6 +214,10 @@ object DexKitLocator {
                 HEARABLE_ANC -> findHearableAnc(b)
                 HEARABLE_MGR -> findHearableMgr(b)
                 MODULE_LOCATOR -> findModuleLocator(b)
+                BT_UTILS -> findBtUtils(b)
+                BT_ADV_HEADER -> findBtAdvHeader(b)
+                BT_CONFIG_FRAG -> findBtConfigFrag(b)
+                BT_SLICE_CTRL -> findBtSliceCtrl(b)
                 else -> null
             }
             if (found != null) {
@@ -301,6 +326,34 @@ object DexKitLocator {
         b.findClass {
             matcher {
                 usingStrings("LocatorContext must not return null Locator: ")
+            }
+        }.map { it.name }.let { pickOuterClass(it) }
+
+    private fun findBtUtils(b: DexKitBridge): String? =
+        b.findClass {
+            matcher {
+                usingStrings("BluetoothUtils", "Untethered Headset")
+            }
+        }.map { it.name }.let { pickOuterClass(it) }
+
+    private fun findBtAdvHeader(b: DexKitBridge): String? =
+        b.findClass {
+            matcher {
+                usingStrings("AdvBtHeaderCtrl")
+            }
+        }.map { it.name }.let { pickOuterClass(it) }
+
+    private fun findBtConfigFrag(b: DexKitBridge): String? =
+        b.findClass {
+            matcher {
+                usingStrings("invisible_profile_category")
+            }
+        }.map { it.name }.let { pickOuterClass(it) }
+
+    private fun findBtSliceCtrl(b: DexKitBridge): String? =
+        b.findClass {
+            matcher {
+                usingStrings("SlicePreferenceController")
             }
         }.map { it.name }.let { pickOuterClass(it) }
 

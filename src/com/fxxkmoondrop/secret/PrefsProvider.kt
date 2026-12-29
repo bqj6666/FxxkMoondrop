@@ -48,12 +48,20 @@ class PrefsProvider : ContentProvider() {
         selectionArgs: Array<String>?,
         sortOrder: String?
     ): Cursor? {
-        HookIpc.enforceCaller(requireNotNull(context))
+        HookIpc.enforceCaller(requireNotNull(context), allowSettings = true, allowSystemUi = true)
         val key = uri.lastPathSegment ?: return null
         if (key == "dc_cmd") {
             val token = Binder.clearCallingIdentity()
             try {
                 return handleDcCmd(uri)
+            } finally {
+                Binder.restoreCallingIdentity(token)
+            }
+        }
+        if (key == "meta_snapshot") {
+            val token = Binder.clearCallingIdentity()
+            try {
+                return handleMetaSnapshot()
             } finally {
                 Binder.restoreCallingIdentity(token)
             }
@@ -77,16 +85,16 @@ class PrefsProvider : ContentProvider() {
     }
 
     /**
-     * 3.0.5: 图标文件对外只读。GMS 进程的 Hook 直接 openInputStream 读 PNG 字节，
+     * 3.0.5: 图标文件对外只读。GMS / Settings / SystemUI 进程的 Hook 直接 openInputStream 读 PNG 字节，
      * 走的是系统 ContentResolver 通道，与 show_wind / lang 同一条链路。
      */
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
-        HookIpc.enforceCaller(requireNotNull(context))
+        HookIpc.enforceCaller(requireNotNull(context), allowSettings = true, allowSystemUi = true)
         if (mode != "r") throw SecurityException("Icon is read-only")
         val key = uri.lastPathSegment
-        if (key != "moondrop_icon") return super.openFile(uri, mode)
+        val slot = IconStore.slotForProviderKey(key) ?: return super.openFile(uri, mode)
         val ctx = context ?: return null
-        val f = IconStore.localFile(ctx)
+        val f = IconStore.resolveSlotFile(ctx, slot) ?: return null
         if (!f.exists() || f.length() <= 0) return null
         return try {
             ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -98,7 +106,11 @@ class PrefsProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         val ctx = requireNotNull(context)
-        HookIpc.enforceCaller(ctx, allowSettings = false)
+        if (arg == EnvProbe.ACTION_SYSTEMUI_PONG) {
+            HookIpc.enforceCaller(ctx, allowSettings = false, allowSystemUi = true)
+        } else {
+            HookIpc.enforceCaller(ctx, allowSettings = false)
+        }
         require(method == HookIpc.EVENT && arg in HOOK_EVENTS) { "Unknown hook event" }
         val intent = Intent(arg).setPackage(HookIpc.APP)
         if (extras != null) intent.putExtras(extras)
@@ -114,6 +126,46 @@ class PrefsProvider : ContentProvider() {
             }
         }
         return Bundle.EMPTY
+    }
+
+    private fun handleMetaSnapshot(): Cursor? {
+        val ctx = context ?: return null
+        val sp = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+        val g = GaiaBleClient.getInstance()
+        val devAddr = g.deviceAddress
+        val secondaryAddr = HeadsetGate.lastKnownMac(ctx)
+        val devName = g.getConnectedDeviceName() ?: resolveDeviceName(devAddr ?: secondaryAddr)
+        val batt = BatteryStore.resolve(devAddr, secondaryAddr)
+        var caseBatt = BatteryStore.getGaiaCase(devAddr)
+        if (caseBatt < 0 && secondaryAddr != null) {
+            caseBatt = BatteryStore.getGaiaCase(secondaryAddr)
+        }
+        val isTws = true
+        val c = MatrixCursor(arrayOf("_key", "_value"))
+        c.addRow(arrayOf<Any>("connected", if (g.isConnected()) 1 else 0))
+        c.addRow(arrayOf<Any>("gaia", if (g.isGaiaReady()) 1 else 0))
+        c.addRow(arrayOf<Any>("left", batt.left))
+        c.addRow(arrayOf<Any>("right", batt.right))
+        c.addRow(arrayOf<Any>("case", caseBatt))
+        c.addRow(arrayOf<Any>("sys", batt.system))
+        c.addRow(arrayOf<Any>("iconVer", sp.getInt(IconStore.KEY_VER, 0)))
+        c.addRow(arrayOf<Any>("untetheredHeader", if (sp.getBoolean("feat_detail_untethered_header", true)) 1 else 0))
+        c.addRow(arrayOf<Any>("officialPanel", if (sp.getBoolean("feat_official_panel", true)) 1 else 0))
+        c.addRow(arrayOf<Any>("selfDraw", if (sp.getBoolean("feat_detail_anc_selfdraw", true)) 1 else 0))
+        c.addRow(arrayOf<Any>("deviceName", devName ?: ""))
+        c.addRow(arrayOf<Any>("deviceAddress", devAddr ?: secondaryAddr ?: ""))
+        c.addRow(arrayOf<Any>("isTws", if (isTws) 1 else 0))
+        return c
+    }
+
+    private fun resolveDeviceName(address: String?): String? {
+        if (address.isNullOrEmpty()) return null
+        return try {
+            @Suppress("DEPRECATION")
+            android.bluetooth.BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(address)?.name
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun handleDcCmd(uri: Uri): Cursor? {
@@ -186,7 +238,8 @@ class PrefsProvider : ContentProvider() {
     }
 
     override fun getType(uri: Uri): String {
-        HookIpc.enforceCaller(requireNotNull(context))
+        HookIpc.enforceCaller(requireNotNull(context), allowSettings = true, allowSystemUi = true)
+        if (IconStore.slotForProviderKey(uri.lastPathSegment) != null) return "image/png"
         return "vnd.android.cursor.item/vnd.fxxkmoondrop.pref"
     }
 
@@ -214,9 +267,11 @@ class PrefsProvider : ContentProvider() {
             "com.fxxkmoondrop.secret.ACTION_LE_ADDR_FOUND",
             "com.fxxkmoondrop.secret.FASTPAIR_CONNECTED",
             "com.fxxkmoondrop.secret.FASTPAIR_PONG",
+            EnvProbe.ACTION_SYSTEMUI_PONG,
         )
 
         /** dc_cmd 跨进程 uri */
         const val DC_CMD_URI = "content://com.fxxkmoondrop.secret.prefs/dc_cmd"
+        const val META_SNAPSHOT_URI = "content://com.fxxkmoondrop.secret.prefs/meta_snapshot"
     }
 }

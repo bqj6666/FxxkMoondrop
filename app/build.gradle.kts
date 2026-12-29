@@ -87,6 +87,10 @@ android {
         unitTests.isReturnDefaultValues = true
     }
 
+    buildFeatures {
+        aidl = true
+    }
+
     packaging {
         resources {
             merges += "META-INF/xposed/*"

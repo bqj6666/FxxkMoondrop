@@ -38,6 +38,7 @@
     <queries>
         <package android:name="com.google.android.gms" />
         <package android:name="com.android.settings" />
+        <package android:name="com.android.systemui" />
     </queries>
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
@@ -102,6 +103,22 @@
             android:name=".HearableSliceProvider"
             android:authorities="com.fxxkmoondrop.secret.slices"
             android:exported="true" />
+
+        <service
+            android:name=".DeviceSettingsConfigService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.fxxkmoondrop.secret.action.DEVICE_SETTINGS_CONFIG" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".DeviceSettingsProviderService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.fxxkmoondrop.secret.action.DEVICE_SETTINGS_PROVIDER" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".AncTileService"

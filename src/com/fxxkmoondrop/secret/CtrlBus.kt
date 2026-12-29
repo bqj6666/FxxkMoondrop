@@ -24,6 +24,7 @@ object CtrlBus {
     /** 推送 DC/ANC 状态变化。无 Context 时静默。 */
     @JvmStatic
     fun postDcChanged() {
+        runCatching { DeviceSettingsProviderService.notifyStateChanged() }
         val c = sCtx ?: return
         try {
             c.contentResolver.notifyChange(Uri.parse(PrefsProvider.DC_CMD_URI), null)

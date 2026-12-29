@@ -152,6 +152,9 @@ class HeadsetGate {
             }.start()
         }
 
+        @JvmStatic
+        fun lastKnownMac(ctx: Context): String? = lastKnown(ctx)
+
         private fun lastKnown(ctx: Context): String? {
             sLastMac?.let { return it }
             return try {

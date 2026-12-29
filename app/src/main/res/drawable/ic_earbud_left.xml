@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Left earbud body -->
+    <path
+        android:fillColor="#E3E8EE"
+        android:strokeColor="#5F6368"
+        android:strokeWidth="1.8"
+        android:strokeLineJoin="round"
+        android:pathData="M18,11 C13,11 10,15 10,20 C10,24.5 13,28 17.5,28.5 L19,38 C19.2,39.5 20.5,40.5 22,40.5 C23.5,40.5 24.5,39.3 24.5,37.8 L24.5,26.5 C27,25.5 28.5,22.8 28.5,19.5 C28.5,14.5 24,11 18,11 Z" />
+    <!-- Ear tip facing right -->
+    <path
+        android:fillColor="#9AA0A6"
+        android:strokeColor="#5F6368"
+        android:strokeWidth="1.5"
+        android:pathData="M28.5,15.5 C31.5,15.5 34,17.3 34,19.5 C34,21.7 31.5,23.5 28.5,23.5 Z" />
+    <!-- Touch/accent sensor -->
+    <path
+        android:fillColor="#5F6368"
+        android:pathData="M15.5,17 A2.5,2.5 0 1,0 20.5,17 A2.5,2.5 0 1,0 15.5,17 Z" />
+</vector>

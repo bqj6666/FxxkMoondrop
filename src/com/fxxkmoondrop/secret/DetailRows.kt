@@ -25,8 +25,15 @@ object DetailRows {
         val panel: Boolean
     )
 
-    fun visibility(hasSlice: Boolean, connected: Boolean, ready: Boolean): Visibility {
+    @JvmOverloads
+    fun visibility(
+        hasSlice: Boolean,
+        connected: Boolean,
+        ready: Boolean,
+        nativeSupported: Boolean = false,
+    ): Visibility {
         if (!connected && !ready) return Visibility(slice = false, loading = false, panel = false)
+        if (nativeSupported) return Visibility(slice = false, loading = false, panel = true)
         if (ready) return Visibility(slice = hasSlice, loading = false, panel = true)
         // 已连接但 GAIA 还没就绪：用官方自己的加载行在原位占位，切片收起。
         return Visibility(slice = false, loading = hasSlice, panel = true)

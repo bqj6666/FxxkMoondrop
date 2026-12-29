@@ -25,11 +25,19 @@ class EnvProbe private constructor() {
         /** 探测广播：FastPairHook -> 应用 */
         const val ACTION_FASTPAIR_PONG = "com.fxxkmoondrop.secret.FASTPAIR_PONG"
 
+        /** 探测广播：应用 -> SystemUI */
+        const val ACTION_SYSTEMUI_PING = "com.fxxkmoondrop.secret.SYSTEMUI_PING"
+
+        /** 探测广播：SystemUI -> 应用 */
+        const val ACTION_SYSTEMUI_PONG = "com.fxxkmoondrop.secret.SYSTEMUI_PONG"
+
         private const val PKG_GMS = "com.google.android.gms"
+        private const val PKG_SYSTEMUI = HookIpc.SYSTEM_UI
         /** PING 等待窗口。GMS 冷启动（刚开机 / 刚重启 GMS 进程）时 PING→PONG 实测迟到约 8.4s，
          *  4s 的窗口会把这种正常情况误判成「模块未激活」，故放宽到 10s。
          *  pingHook 阻塞等待，必须子线程调用。 */
         private const val PING_TIMEOUT_MS = 10000L
+        private const val SYSTEMUI_PING_TIMEOUT_MS = 3000L
 
         /** 负结果缓存有效期。一次超时不代表模块没激活（见上），
          *  过期后允许重新探测，避免把「未激活」钉死到进程结束。 */
@@ -44,12 +52,22 @@ class EnvProbe private constructor() {
         @Volatile
         private var sHookActiveAt = 0L
 
+        @Volatile
+        private var sSystemUiActive: Boolean? = null
+        @Volatile
+        private var sSystemUiActiveAt = 0L
+
         /** 探测在途锁：同一进程内只允许一次 PING 在飞。 */
         private val probeLock = Any()
+        private val systemUiProbeLock = Any()
+        private val systemUiAsyncInFlight = AtomicBoolean(false)
 
         /** 负结果是否已过期：过期就允许重新探测。 */
         private fun negativeExpired(): Boolean =
                 android.os.SystemClock.elapsedRealtime() - sHookActiveAt >= NEGATIVE_TTL_MS
+
+        private fun systemUiNegativeExpired(): Boolean =
+                android.os.SystemClock.elapsedRealtime() - sSystemUiActiveAt >= NEGATIVE_TTL_MS
 
         /** 是否检测到 Root（结果进程内缓存；无阻塞，可主线程调用） */
         @JvmStatic
@@ -159,9 +177,85 @@ class EnvProbe private constructor() {
                 sHookActive = null
                 sHookActiveAt = 0L
             }
+            retrySystemUiHookProbe()
         }
 
-        private fun pingHook(ctx: Context?): Boolean {
+        /** SystemUI 作用域是否已激活：向 SystemUI 发 PING，收到 PONG 即激活。阻塞，子线程调用。 */
+        @JvmStatic
+        fun isSystemUiHookActive(ctx: Context?): Boolean {
+            sSystemUiActive?.let { cached ->
+                if (cached || !systemUiNegativeExpired()) return cached
+            }
+            synchronized(systemUiProbeLock) {
+                sSystemUiActive?.let { cached ->
+                    if (cached || !systemUiNegativeExpired()) return cached
+                }
+                val h = pingTarget(
+                    ctx = ctx,
+                    targetPkg = PKG_SYSTEMUI,
+                    pingAction = ACTION_SYSTEMUI_PING,
+                    pongAction = ACTION_SYSTEMUI_PONG,
+                    timeoutMs = SYSTEMUI_PING_TIMEOUT_MS,
+                    label = "SystemUI",
+                )
+                sSystemUiActive = h
+                sSystemUiActiveAt = android.os.SystemClock.elapsedRealtime()
+                return h
+            }
+        }
+
+        /** 非阻塞读 SystemUI hook 激活缓存。 */
+        @JvmStatic
+        fun systemUiHookActiveCached(): Boolean? {
+            val v = sSystemUiActive ?: return null
+            if (v) return true
+            return if (systemUiNegativeExpired()) null else false
+        }
+
+        @JvmStatic
+        fun retrySystemUiHookProbe() {
+            synchronized(systemUiProbeLock) {
+                sSystemUiActive = null
+                sSystemUiActiveAt = 0L
+            }
+        }
+
+        @JvmStatic
+        fun probeSystemUiHookAsync(ctx: Context?, onDone: ((Boolean) -> Unit)? = null) {
+            if (ctx == null) return
+            systemUiHookActiveCached()?.let { cached ->
+                onDone?.invoke(cached)
+                return
+            }
+            if (!systemUiAsyncInFlight.compareAndSet(false, true)) return
+            val appCtx = ctx.applicationContext ?: ctx
+            Thread({
+                try {
+                    val active = isSystemUiHookActive(appCtx)
+                    onDone?.invoke(active)
+                } finally {
+                    systemUiAsyncInFlight.set(false)
+                }
+            }, "EnvProbe-SystemUI").apply { isDaemon = true }.start()
+        }
+
+        private fun pingHook(ctx: Context?): Boolean = pingTarget(
+            ctx = ctx,
+            targetPkg = PKG_GMS,
+            pingAction = ACTION_FASTPAIR_PING,
+            pongAction = ACTION_FASTPAIR_PONG,
+            timeoutMs = PING_TIMEOUT_MS,
+            label = "GMS",
+        )
+
+        private fun pingTarget(
+            ctx: Context?,
+            targetPkg: String,
+            pingAction: String,
+            pongAction: String,
+            timeoutMs: Long,
+            label: String,
+        ): Boolean {
             if (ctx == null) return false
             val appCtx = ctx.applicationContext ?: ctx
             val t0 = android.os.SystemClock.elapsedRealtime()
@@ -171,37 +265,37 @@ class EnvProbe private constructor() {
                 override fun onReceive(c: Context, i: Intent?) {
                     got.set(true)
                     latch.countDown()
-                    android.util.Log.d("EnvProbe", "PONG received: " + (i?.action ?: "null"))
+                    android.util.Log.d("EnvProbe", "$label PONG received: " + (i?.action ?: "null"))
                 }
             }
             var registered = false
             try {
                 try {
-                    val f = IntentFilter(ACTION_FASTPAIR_PONG)
+                    val f = IntentFilter(pongAction)
                     HookIpc.registerInternal(appCtx, r, f)
                     registered = true
-                    android.util.Log.d("EnvProbe", "PONG receiver registered (internal), sending PING")
-                    val ping = Intent(ACTION_FASTPAIR_PING)
-                    ping.setPackage(PKG_GMS)
+                    android.util.Log.d("EnvProbe", "$label PONG receiver registered (internal), sending PING")
+                    val ping = Intent(pingAction)
+                    ping.setPackage(targetPkg)
                     appCtx.sendBroadcast(ping)
-                    android.util.Log.d("EnvProbe", "PING sent -> GMS")
-                    AppLog.i("EnvProbe", "PING sent -> GMS")
+                    android.util.Log.d("EnvProbe", "PING sent -> $label")
+                    AppLog.i("EnvProbe", "PING sent -> $label")
                 } catch (t: Throwable) {
-                    android.util.Log.w("EnvProbe", "ping send: " + t.message)
+                    android.util.Log.w("EnvProbe", "$label ping send: " + t.message)
                 }
                 if (registered) {
-                    latch.await(PING_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
                 }
             } catch (t: Throwable) {
-                android.util.Log.w("EnvProbe", "pingHook: " + t.message)
+                android.util.Log.w("EnvProbe", "$label pingHook: " + t.message)
             } finally {
                 if (registered) {
                     try { appCtx.unregisterReceiver(r) } catch (_: Throwable) { }
                 }
             }
             val waited = android.os.SystemClock.elapsedRealtime() - t0
-            android.util.Log.d("EnvProbe", "hook probe result: " + got.get() + " (waited " + waited + "ms)")
-            AppLog.i("EnvProbe", "hook probe result=" + got.get() + " waited=" + waited + "ms")
+            android.util.Log.d("EnvProbe", "$label hook probe result: " + got.get() + " (waited " + waited + "ms)")
+            AppLog.i("EnvProbe", "$label hook probe result=" + got.get() + " waited=" + waited + "ms")
             return got.get()
         }
 

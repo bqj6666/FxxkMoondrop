@@ -74,4 +74,35 @@ class IconStoreTest {
         assertEquals("keep", existing.readText())
         assertEquals(listOf(destination), temporary.root.listFiles()!!.toList())
     }
+
+    @Test fun trimAlphaBoundsFindsTightContentBoxAndIgnoresFaintPixels() {
+        val alphas = IntArray(4 * 4)
+        // Faint noise below threshold
+        alphas[0] = 5
+        alphas[15] = 11
+        // Solid pixels at (1,1) and (2,2)
+        alphas[1 * 4 + 1] = 12
+        alphas[2 * 4 + 2] = 255
+        val bounds = IconStore.trimAlphaBounds(4, 4, alphas, alphaThreshold = 12)
+        assertEquals(IconStore.TrimBounds(1, 1, 3, 3), bounds)
+
+        assertNull(IconStore.trimAlphaBounds(4, 4, IntArray(16) { 10 }, alphaThreshold = 12))
+    }
+
+    @Test fun fourSlotKeysUrisAndFallbackDrawablesAreMapped() {
+        assertEquals(IconStore.Slot.MAIN, IconStore.slotForProviderKey("moondrop_icon"))
+        assertEquals(IconStore.Slot.LEFT, IconStore.slotForProviderKey("moondrop_icon_left"))
+        assertEquals(IconStore.Slot.RIGHT, IconStore.slotForProviderKey("moondrop_icon_right"))
+        assertEquals(IconStore.Slot.CASE, IconStore.slotForProviderKey("moondrop_icon_case"))
+        assertNull(IconStore.slotForProviderKey("other"))
+
+        assertEquals(
+            "content://com.fxxkmoondrop.secret.prefs/moondrop_icon_case?v=3",
+            IconStore.uriForSlot(IconStore.Slot.CASE, 3),
+        )
+        assertEquals(R.drawable.ic_headphones, IconStore.resolveFallbackDrawableRes(IconStore.Slot.MAIN))
+        assertEquals(R.drawable.ic_earbud_left, IconStore.resolveFallbackDrawableRes(IconStore.Slot.LEFT))
+        assertEquals(R.drawable.ic_earbud_right, IconStore.resolveFallbackDrawableRes(IconStore.Slot.RIGHT))
+        assertEquals(R.drawable.ic_earbud_case, IconStore.resolveFallbackDrawableRes(IconStore.Slot.CASE))
+    }
 }

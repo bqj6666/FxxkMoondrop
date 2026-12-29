@@ -14,20 +14,57 @@ internal object HookIpc {
     const val APP = "com.fxxkmoondrop.secret"
     const val GMS = "com.google.android.gms"
     const val SETTINGS = "com.android.settings"
+    const val SYSTEM_UI = "com.android.systemui"
     const val PERMISSION = "$APP.permission.HOOK_IPC"
     const val EVENT = "hook_event"
+    private const val PER_USER_RANGE = 100_000
 
-    fun enforceCaller(context: Context, allowSettings: Boolean = true) {
-        if (!allows(Binder.getCallingUid(), Process.myUid(), allowSettings) { pkg ->
+    fun enforceCaller(
+        context: Context,
+        allowSettings: Boolean = true,
+        allowSystemUi: Boolean = false,
+    ) {
+        if (!allows(Binder.getCallingUid(), Process.myUid(), allowSettings, allowSystemUi) { pkg ->
                 @Suppress("DEPRECATION")
                 context.packageManager.getApplicationInfo(pkg, 0).uid
             }) throw SecurityException("Untrusted hook IPC caller")
     }
 
-    internal fun allows(uid: Int, ownUid: Int, allowSettings: Boolean, installedUid: (String) -> Int): Boolean {
-        if (uid == ownUid) return true
-        return (if (allowSettings) listOf(GMS, SETTINGS) else listOf(GMS)).any { pkg ->
-            try { uid == installedUid(pkg) } catch (_: Exception) { false }
+    internal fun isSameAppId(uid: Int, pkgUid: Int): Boolean =
+        uid >= 0 && pkgUid >= 0 && (uid % PER_USER_RANGE) == (pkgUid % PER_USER_RANGE)
+
+    fun isPackageUid(context: Context, uid: Int, pkg: String): Boolean {
+        val pkgUid = try {
+            @Suppress("DEPRECATION")
+            context.packageManager.getApplicationInfo(pkg, 0).uid
+        } catch (_: Exception) {
+            return false
+        }
+        return isSameAppId(uid, pkgUid)
+    }
+
+    internal fun allows(
+        uid: Int,
+        ownUid: Int,
+        allowSettings: Boolean,
+        installedUid: (String) -> Int,
+    ): Boolean = allows(uid, ownUid, allowSettings, allowSystemUi = false, installedUid = installedUid)
+
+    internal fun allows(
+        uid: Int,
+        ownUid: Int,
+        allowSettings: Boolean,
+        allowSystemUi: Boolean = false,
+        installedUid: (String) -> Int,
+    ): Boolean {
+        if (isSameAppId(uid, ownUid)) return true
+        val pkgs = buildList {
+            add(GMS)
+            if (allowSettings) add(SETTINGS)
+            if (allowSystemUi) add(SYSTEM_UI)
+        }
+        return pkgs.any { pkg ->
+            try { isSameAppId(uid, installedUid(pkg)) } catch (_: Exception) { false }
         }
     }
 
