@@ -103,4 +103,32 @@ class SliceControllerBridgeTest {
         assertTrue(SliceControllerBridge.shouldSkipOnChanged(null))
         assertFalse(SliceControllerBridge.shouldSkipOnChanged(Any()))
     }
+
+    private class SliceView
+    private open class BasePref(private val mSliceView: Any? = SliceView())
+    private class SlicePreference(view: Any? = SliceView()) : BasePref(view)
+    private class TypedOnlyPref(private val obfView: SliceView?)
+
+    private class NamedController(private val mSlicePreference: Any?)
+    private open class BaseTypedController(private val obfPref: SlicePreference?)
+    private class SubTypedController(pref: SlicePreference?) : BaseTypedController(pref)
+
+    @Test
+    fun `reflection helpers locate SliceView and SlicePreference across superclasses and obfuscated names`() {
+        assertFalse(SliceControllerBridge.hasValidSliceView(null))
+        assertTrue(SliceControllerBridge.hasValidSliceView(SlicePreference(SliceView())))
+        assertFalse(SliceControllerBridge.hasValidSliceView(SlicePreference(null)))
+        assertTrue(SliceControllerBridge.hasValidSliceView(TypedOnlyPref(SliceView())))
+        assertFalse(SliceControllerBridge.hasValidSliceView(TypedOnlyPref(null)))
+        assertTrue(SliceControllerBridge.hasValidSliceView(Any()))
+
+        val validPref = SlicePreference(SliceView())
+        val nullViewPref = SlicePreference(null)
+        assertSame(validPref, SliceControllerBridge.findBoundSlicePreference(NamedController(validPref), SlicePreference::class.java))
+        assertNull(SliceControllerBridge.findBoundSlicePreference(NamedController(nullViewPref), SlicePreference::class.java))
+        assertNull(SliceControllerBridge.findBoundSlicePreference(NamedController("wrong_type"), SlicePreference::class.java))
+        assertSame(validPref, SliceControllerBridge.findBoundSlicePreference(SubTypedController(validPref), SlicePreference::class.java))
+        assertNull(SliceControllerBridge.findBoundSlicePreference(SubTypedController(nullViewPref), SlicePreference::class.java))
+        assertNull(SliceControllerBridge.findBoundSlicePreference(SubTypedController(null), SlicePreference::class.java))
+    }
 }

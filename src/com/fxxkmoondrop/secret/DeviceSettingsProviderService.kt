@@ -124,7 +124,7 @@ class DeviceSettingsProviderService : Service() {
                 }
 
                 val addr = device?.bluetoothAddress?.trim()?.uppercase()
-                if (!matchesActiveOrBondedMoondrop(ctx, addr)) {
+                if (!matchesConnectedDevice(ctx, addr)) {
                     logIgnored(params.settingId, "device_mismatch")
                     return
                 }
@@ -175,7 +175,11 @@ class DeviceSettingsProviderService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        bindContext(applicationContext ?: this)
+        AppLog.init(this)
+        DeviceMatcher.loadPersisted(this)
+        val ctx = applicationContext ?: this
+        bindContext(ctx)
+        AncBridge.bind(ctx)
     }
 
     override fun onBind(intent: Intent?): IBinder {
@@ -230,72 +234,145 @@ class DeviceSettingsProviderService : Service() {
                 }
                 if (targets.isEmpty()) return@execute
 
-                val snapshot = try {
-                    buildSnapshot(ctx)
-                } catch (t: Throwable) {
-                    Log.w(TAG, "buildSnapshot failed", t)
-                    if (force) {
-                        val nowMs = SystemClock.elapsedRealtime()
-                        synchronized(guardLock) {
-                            updateGuard.onPushAnc(ancMode = null, force = true, nowMs = nowMs)
-                        }
-                        for (entry in targets) {
-                            dispatchSettings(entry, emptyList(), sig = null)
-                        }
-                    }
-                    return@execute
+                val g = GaiaBleClient.getInstance()
+                val isConnected = g.isConnected()
+                val gaiaReady = g.isGaiaReady()
+                val connAddr = g.deviceAddress?.trim()?.uppercase()
+                val lastKnown = HeadsetGate.lastKnownMac(ctx)?.trim()?.uppercase()
+                val connName = g.getConnectedDeviceName()
+                val modes = if (isConnected) g.supportedUiModes() else IntArray(0)
+                val liveAncMode = if (isConnected) AncBridge.getCurrentMode() else -1
+                val showWind = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+                    .getBoolean("show_wind", true)
+                val ancTitle = Lang.t(ctx, "降噪控制", "降噪控制", "Noise control")
+                val fullNames = AncProfileLib.modeNamesFull(ctx)
+                val openAppTitle = Lang.t(ctx, "打开 MoonEar", "打開 MoonEar", "Open MoonEar")
+                val openAppSummary = Lang.t(
+                    ctx,
+                    "EQ、固件功能与弹窗设置",
+                    "EQ、韌體功能與彈窗設定",
+                    "EQ, device features and popup settings",
+                )
+                val launchIntent = Intent(ctx, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
+                val openAppSetting = DeviceSetting(
+                    settingId = DeviceSettingsCore.SETTING_ID_OPEN_APP,
+                    preference = ActionSwitchPreference(
+                        title = openAppTitle,
+                        summary = openAppSummary,
+                        icon = monoIconBitmap(ctx, R.drawable.ic_open_in_new),
+                        action = DeviceSettingIntentAction(launchIntent),
+                        hasSwitch = false,
+                        checked = false,
+                        isAllowedChangingState = true,
+                    ),
+                )
 
-                var anyDispatched = false
+                var anyPushedGuard = false
                 for (entry in targets) {
                     try {
+                        val reqAddr = entry.deviceAddress
+                        val reqName = if (!reqAddr.isNullOrEmpty() && reqAddr != connAddr) {
+                            resolveBtName(reqAddr)
+                        } else {
+                            null
+                        }
+                        val matches = when {
+                            !isConnected -> false
+                            reqAddr.isNullOrEmpty() -> true
+                            else -> DeviceSettingsCore.matchesDeviceAddress(reqAddr, connAddr, reqName, connName) ||
+                                (lastKnown != null && DeviceSettingsCore.matchesDeviceAddress(reqAddr, lastKnown, reqName, connName))
+                        }
+                        val isTarget = reqAddr.isNullOrEmpty() ||
+                            matches ||
+                            DeviceSettingsConfigService.isTargetMoondropDevice(ctx, reqAddr)
+                        val model = DeviceSettingsCore.buildAncToggleModel(
+                            connected = matches,
+                            ready = matches && gaiaReady,
+                            ancMode = if (matches) liveAncMode else -1,
+                            modes = if (matches) modes else IntArray(0),
+                            showWind = showWind,
+                            deviceName = if (matches) connName else reqName,
+                        )
+                        val toggleLabels = model?.exposedModes?.map { m ->
+                            fullNames.getOrNull(m) ?: "Mode $m"
+                        } ?: emptyList()
                         val sig = DeviceSettingsCore.renderSignature(
                             isSystemUi = entry.isSystemUi,
-                            ancTitle = snapshot.ancTitle,
-                            model = snapshot.model,
-                            toggleLabels = snapshot.toggleLabels,
-                            openAppTitle = snapshot.openAppTitle,
-                            openAppSummary = snapshot.openAppSummary,
+                            ancTitle = ancTitle,
+                            model = model,
+                            toggleLabels = toggleLabels,
+                            openAppTitle = openAppTitle,
+                            openAppSummary = openAppSummary,
+                            isTarget = isTarget,
                         )
                         if (!force && entry.lastSignature == sig) continue
 
-                        val list = if (snapshot.model == null) {
-                            emptyList()
-                        } else if (entry.isSystemUi) {
-                            listOf(snapshot.ancSetting)
-                        } else {
-                            listOf(snapshot.ancSetting, snapshot.openAppSetting)
-                        }
-                        if (snapshot.model != null) {
-                            Log.d(
-                                TAG,
-                                "push sysUi=${entry.isSystemUi} anc=${snapshot.ancMode} " +
-                                    "stateIdx=${snapshot.model.stateIndex} active=${snapshot.model.isActive} " +
-                                    "allowed=${snapshot.model.isAllowedChangingState} count=${list.size}"
+                        val list = ArrayList<DeviceSetting>(2)
+                        if (model != null) {
+                            val toggles = model.exposedModes.mapIndexed { idx, m ->
+                                ToggleInfo(
+                                    label = toggleLabels[idx],
+                                    icon = modeIconBitmap(ctx, m),
+                                )
+                            }
+                            list.add(
+                                DeviceSetting(
+                                    settingId = DeviceSettingId.ANC,
+                                    preference = MultiTogglePreference(
+                                        title = ancTitle,
+                                        toggleInfos = toggles,
+                                        state = model.stateIndex,
+                                        isActive = model.isActive,
+                                        isAllowedChangingState = model.isAllowedChangingState,
+                                    ),
+                                )
                             )
                         }
-                        if (dispatchSettings(entry, list, sig)) {
-                            anyDispatched = true
+                        if (!entry.isSystemUi && isTarget) {
+                            list.add(openAppSetting)
                         }
+
+                        // Arm guard before invoking remote listener so synchronous callbacks see the push window.
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val pushedAncMode = model?.let { it.exposedModes.getOrNull(it.stateIndex) }
+                        synchronized(guardLock) {
+                            if (!isConnected) {
+                                updateGuard.reset()
+                                if (force) {
+                                    updateGuard.onPushAnc(ancMode = null, force = true, nowMs = nowMs)
+                                }
+                            } else if (force || (matches && model != null)) {
+                                updateGuard.onPushAnc(
+                                    ancMode = if (matches) pushedAncMode else null,
+                                    force = force,
+                                    nowMs = nowMs,
+                                )
+                            }
+                        }
+                        anyPushedGuard = true
+
+                        dispatchSettings(entry, list, sig)
+                        val callerLabel = if (entry.isSystemUi) "systemui" else "settings"
+                        AppLog.i(
+                            TAG,
+                            "push caller=$callerLabel force=$force matches=$matches ready=${matches && gaiaReady} " +
+                                "anc=${if (matches) liveAncMode else -1} ids=${list.map { it.settingId }}",
+                        )
                     } catch (t: Throwable) {
                         Log.w(TAG, "push build failed for listener", t)
-                        if (force && dispatchSettings(entry, emptyList(), sig = null)) {
-                            anyDispatched = true
+                        if (force) {
+                            synchronized(guardLock) {
+                                updateGuard.onPushAnc(ancMode = null, force = true, nowMs = SystemClock.elapsedRealtime())
+                            }
+                            dispatchSettings(entry, emptyList(), sig = null)
                         }
                     }
                 }
-
-                if (anyDispatched || force) {
-                    val nowMs = SystemClock.elapsedRealtime()
-                    val pushedAncMode = snapshot.model?.let {
-                        it.exposedModes.getOrNull(it.stateIndex)
-                    }
+                if (!anyPushedGuard && !isConnected) {
                     synchronized(guardLock) {
-                        updateGuard.onPushAnc(
-                            ancMode = pushedAncMode,
-                            force = force,
-                            nowMs = nowMs,
-                        )
+                        updateGuard.reset()
                     }
                 }
             }
@@ -320,97 +397,6 @@ class DeviceSettingsProviderService : Service() {
             }
         }
 
-        private data class PushSnapshot(
-            val ancMode: Int,
-            val ancTitle: String,
-            val model: DeviceSettingsCore.AncToggleModel?,
-            val toggleLabels: List<String>,
-            val openAppTitle: String,
-            val openAppSummary: String,
-            val ancSetting: DeviceSetting,
-            val openAppSetting: DeviceSetting,
-        )
-
-        private fun buildSnapshot(ctx: Context): PushSnapshot {
-            val g = GaiaBleClient.getInstance()
-            val connected = g.isConnected()
-            val ready = g.isGaiaReady()
-            val modes = g.supportedUiModes()
-            val ancMode = AncBridge.getCurrentMode()
-            val devName = g.getConnectedDeviceName()
-            val sp = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
-            val showWind = sp.getBoolean("show_wind", true)
-
-            val model = DeviceSettingsCore.buildAncToggleModel(
-                connected = connected,
-                ready = ready,
-                ancMode = ancMode,
-                modes = modes,
-                showWind = showWind,
-                deviceName = devName,
-            )
-
-            val ancTitle = Lang.t(ctx, "降噪控制", "降噪控制", "Noise control")
-            val fullNames = AncProfileLib.modeNamesFull(ctx)
-            val toggleLabels = model?.exposedModes?.map { m ->
-                fullNames.getOrNull(m) ?: "Mode $m"
-            } ?: emptyList()
-
-            val toggles = model?.exposedModes?.mapIndexed { idx, m ->
-                ToggleInfo(
-                    label = toggleLabels[idx],
-                    icon = modeIconBitmap(ctx, m),
-                )
-            } ?: emptyList()
-
-            val ancPref = MultiTogglePreference(
-                title = ancTitle,
-                toggleInfos = toggles,
-                state = model?.stateIndex ?: 0,
-                isActive = model?.isActive ?: false,
-                isAllowedChangingState = model?.isAllowedChangingState ?: false,
-            )
-            val ancSetting = DeviceSetting(
-                settingId = DeviceSettingId.ANC,
-                preference = ancPref,
-            )
-
-            val openAppTitle = Lang.t(ctx, "打开 MoonEar", "打開 MoonEar", "Open MoonEar")
-            val openAppSummary = Lang.t(
-                ctx,
-                "EQ、固件功能与弹窗设置",
-                "EQ、韌體功能與彈窗設定",
-                "EQ, device features and popup settings",
-            )
-            val launchIntent = Intent(ctx, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            val openAppPref = ActionSwitchPreference(
-                title = openAppTitle,
-                summary = openAppSummary,
-                icon = null,
-                action = DeviceSettingIntentAction(launchIntent),
-                hasSwitch = false,
-                checked = false,
-                isAllowedChangingState = true,
-            )
-            val openAppSetting = DeviceSetting(
-                settingId = DeviceSettingsCore.SETTING_ID_OPEN_APP,
-                preference = openAppPref,
-            )
-
-            return PushSnapshot(
-                ancMode = ancMode,
-                ancTitle = ancTitle,
-                model = model,
-                toggleLabels = toggleLabels,
-                openAppTitle = openAppTitle,
-                openAppSummary = openAppSummary,
-                ancSetting = ancSetting,
-                openAppSetting = openAppSetting,
-            )
-        }
-
         private fun modeIconBitmap(ctx: Context, mode: Int): Bitmap {
             val resId = when (mode) {
                 0 -> R.drawable.ic_anc_off
@@ -421,11 +407,15 @@ class DeviceSettingsProviderService : Service() {
                 5 -> R.drawable.ic_air
                 else -> R.drawable.ic_anc_on
             }
+            return monoIconBitmap(ctx, resId)
+        }
+
+        private fun monoIconBitmap(ctx: Context, resId: Int): Bitmap {
             val densityDpi = ctx.resources.displayMetrics.densityDpi
             val key = resId to densityDpi
             iconCache[key]?.let { if (!it.isRecycled) return it }
 
-            val px = (24f * ctx.resources.displayMetrics.density).toInt().coerceAtLeast(24)
+            val px = (24f * ctx.resources.displayMetrics.density).toInt().coerceIn(48, 72)
             val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
             val drawable = ContextCompat.getDrawable(ctx, resId)?.mutate()
             if (drawable != null) {
@@ -437,38 +427,23 @@ class DeviceSettingsProviderService : Service() {
             return bmp
         }
 
-        private fun matchesActiveOrBondedMoondrop(ctx: Context, addr: String?): Boolean {
-            if (addr.isNullOrEmpty()) return true
+        private fun resolveBtName(addr: String): String? = try {
+            @Suppress("DEPRECATION")
+            BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(addr)?.name
+        } catch (_: Throwable) {
+            null
+        }
+
+        private fun matchesConnectedDevice(ctx: Context, addr: String?): Boolean {
             val g = GaiaBleClient.getInstance()
-            val gaiaAddr = g.deviceAddress
-            if (gaiaAddr != null && gaiaAddr.equals(addr, ignoreCase = true)) return true
-            val lastKnown = HeadsetGate.lastKnownMac(ctx)
-            if (lastKnown != null && lastKnown.equals(addr, ignoreCase = true)) return true
-            val name = try {
-                @Suppress("DEPRECATION")
-                BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(addr)?.name
-            } catch (_: Throwable) {
-                null
-            }
-            if (name != null) return DeviceMatcher.isMoondrop(name)
-            val bondedMatch = try {
-                @Suppress("DEPRECATION")
-                BluetoothAdapter.getDefaultAdapter()?.bondedDevices?.firstOrNull {
-                    it.address.equals(addr, ignoreCase = true)
-                }?.let { DeviceMatcher.isMoondrop(runCatching { it.name }.getOrNull()) }
-            } catch (_: Throwable) {
-                null
-            }
-            if (bondedMatch != null) return bondedMatch
-            // Dual-mode / LE alias matching prefix of active GAIA device
-            val refAddr = gaiaAddr ?: lastKnown
-            if (refAddr != null && refAddr.length >= 12 && addr.length >= 12 &&
-                refAddr.substring(0, 12).equals(addr.substring(0, 12), ignoreCase = true) &&
-                DeviceMatcher.isMoondrop(g.getConnectedDeviceName())
-            ) {
-                return true
-            }
-            return g.isConnected() && DeviceMatcher.isMoondrop(g.getConnectedDeviceName())
+            if (!g.isConnected()) return false
+            val connAddr = g.deviceAddress?.trim()?.uppercase()
+            val lastKnown = HeadsetGate.lastKnownMac(ctx)?.trim()?.uppercase()
+            val connName = g.getConnectedDeviceName()
+            if (addr.isNullOrEmpty()) return true
+            val reqName = if (addr != connAddr) resolveBtName(addr) else null
+            return DeviceSettingsCore.matchesDeviceAddress(addr, connAddr, reqName, connName) ||
+                (lastKnown != null && DeviceSettingsCore.matchesDeviceAddress(addr, lastKnown, reqName, connName))
         }
 
         private fun logIgnored(settingId: Int, reason: String, extra: String = "") {
@@ -477,7 +452,7 @@ class DeviceSettingsProviderService : Service() {
             lastIgnoreLogMs = now
             val suffix = if (extra.isEmpty()) "" else " $extra"
             Log.d(TAG, "ignored id=$settingId reason=$reason$suffix")
-            AppLog.d(TAG, "ignored id=$settingId reason=$reason$suffix")
+            AppLog.w(TAG, "ignored id=$settingId reason=$reason$suffix")
         }
     }
 }

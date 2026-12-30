@@ -98,7 +98,7 @@ class MultiTogglePreference(
     override fun writeToParcel(dest: Parcel, flags: Int) {
         super.writeToParcel(dest, flags)
         dest.writeString(title)
-        dest.writeTypedList(toggleInfos)
+        dest.writeTypedList(toggleInfos, flags)
         dest.writeInt(state)
         dest.writeBoolean(isActive)
         dest.writeBoolean(isAllowedChangingState)

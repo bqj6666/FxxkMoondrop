@@ -20,14 +20,59 @@ object BluetoothMetadataBridge {
     const val METADATA_MAIN_BATTERY = 18
     const val METADATA_FAST_PAIR_CUSTOMIZED_FIELDS = 25
 
+    const val DEVICE_TYPE_DEFAULT = "Default"
+    const val DEVICE_TYPE_UNTETHERED_HEADSET = "Untethered Headset"
+    const val KEY_HEARABLE_CONTROL_SLICE = "HEARABLE_CONTROL_SLICE_WITH_WIDTH"
     const val MAX_METADATA_BYTES = 2048
 
-    private val MANAGED_TAGS = listOf(
-        "DEVICE_SETTINGS_CONFIG_PACKAGE_NAME",
-        "DEVICE_SETTINGS_CONFIG_CLASS",
-        "DEVICE_SETTINGS_CONFIG_ACTION",
-        "HEARABLE_CONTROL_SLICE_WITH_WIDTH",
+    private val RELEVANT_KEYS = setOf(
+        METADATA_MAIN_ICON,
+        METADATA_IS_UNTETHERED_HEADSET,
+        METADATA_UNTETHERED_LEFT_ICON,
+        METADATA_UNTETHERED_RIGHT_ICON,
+        METADATA_UNTETHERED_CASE_ICON,
+        METADATA_UNTETHERED_LEFT_BATTERY,
+        METADATA_UNTETHERED_RIGHT_BATTERY,
+        METADATA_UNTETHERED_CASE_BATTERY,
+        METADATA_UNTETHERED_LEFT_CHARGING,
+        METADATA_UNTETHERED_RIGHT_CHARGING,
+        METADATA_UNTETHERED_CASE_CHARGING,
+        METADATA_DEVICE_TYPE,
+        METADATA_MAIN_BATTERY,
+        METADATA_FAST_PAIR_CUSTOMIZED_FIELDS,
     )
+
+    fun isRelevantMetadataKey(key: Int): Boolean = key in RELEVANT_KEYS
+
+    fun buildModuleSliceUri(address: String): String {
+        val encodedAddr = java.net.URLEncoder.encode(address.trim().uppercase(), "UTF-8")
+        return "content://${HearableSliceProvider.AUTHORITY}/hearable?address=$encodedAddr&name=&view_width="
+    }
+
+    fun upsertXmlTag(raw: String, tag: String, value: String): String {
+        val replacement = "<$tag>$value</$tag>"
+        val regex = Regex("<${Regex.escape(tag)}>.*?</${Regex.escape(tag)}>", setOf(RegexOption.DOT_MATCHES_ALL))
+        return if (regex.containsMatchIn(raw)) {
+            regex.replace(raw, Regex.escapeReplacement(replacement))
+        } else {
+            raw + replacement
+        }
+    }
+
+    fun extractXmlTag(raw: String, tag: String): String? {
+        val regex = Regex("<${Regex.escape(tag)}>(.*?)</${Regex.escape(tag)}>", setOf(RegexOption.DOT_MATCHES_ALL))
+        return regex.find(raw)?.groupValues?.getOrNull(1)
+    }
+
+    fun removeXmlTag(raw: String, tag: String): String {
+        val regex = Regex("<${Regex.escape(tag)}>.*?</${Regex.escape(tag)}>", setOf(RegexOption.DOT_MATCHES_ALL))
+        return regex.replace(raw, "")
+    }
+
+    fun hasXmlTag(raw: String, tag: String): Boolean {
+        val regex = Regex("<${Regex.escape(tag)}>.*?</${Regex.escape(tag)}>", setOf(RegexOption.DOT_MATCHES_ALL))
+        return regex.containsMatchIn(raw)
+    }
 
     private val TWS_SUMMARY_SUFFIX_REGEX = Regex(
         """(?:\s*[·•|]\s*|\s*)?(?:(?:左|右|盒|L|R|Case)\s*\d+%)(?:\s*[·•|]\s*(?:左|右|盒|L|R|Case)\s*\d+%)*\s*$"""
@@ -70,41 +115,37 @@ object BluetoothMetadataBridge {
         sliceUri: String?,
         enableOfficial: Boolean,
     ): String? {
-        var cleaned = existingXml.orEmpty()
-        for (tag in MANAGED_TAGS) {
-            val pattern = Regex("<$tag>.*?</$tag>", RegexOption.DOT_MATCHES_ALL)
-            cleaned = cleaned.replace(pattern, "")
-        }
-        cleaned = cleaned.trim()
-
+        val raw = existingXml.orEmpty()
         if (!enableOfficial) {
+            if (extractXmlTag(raw, DeviceSettingsCore.KEY_META_PACKAGE) != appPackage) {
+                return null
+            }
+            var cleaned = removeXmlTag(raw, DeviceSettingsCore.KEY_META_PACKAGE)
+            cleaned = removeXmlTag(cleaned, DeviceSettingsCore.KEY_META_CLASS)
+            cleaned = removeXmlTag(cleaned, DeviceSettingsCore.KEY_META_ACTION)
+            val sliceVal = extractXmlTag(cleaned, KEY_HEARABLE_CONTROL_SLICE)
+            if (sliceVal != null && sliceVal.startsWith("content://${HearableSliceProvider.AUTHORITY}/")) {
+                cleaned = removeXmlTag(cleaned, KEY_HEARABLE_CONTROL_SLICE)
+            }
+            cleaned = cleaned.trim()
             return if (cleaned.toByteArray(Charsets.UTF_8).size <= MAX_METADATA_BYTES) cleaned else null
         }
 
-        val coreTags = buildString {
-            append("<DEVICE_SETTINGS_CONFIG_PACKAGE_NAME>").append(appPackage)
-                .append("</DEVICE_SETTINGS_CONFIG_PACKAGE_NAME>")
-            append("<DEVICE_SETTINGS_CONFIG_CLASS>").append(configClassName)
-                .append("</DEVICE_SETTINGS_CONFIG_CLASS>")
-            append("<DEVICE_SETTINGS_CONFIG_ACTION>").append(configAction)
-                .append("</DEVICE_SETTINGS_CONFIG_ACTION>")
-        }
-        val sliceTag = if (!sliceUri.isNullOrEmpty()) {
-            "<HEARABLE_CONTROL_SLICE_WITH_WIDTH>$sliceUri</HEARABLE_CONTROL_SLICE_WITH_WIDTH>"
+        var merged = raw.trim()
+        merged = upsertXmlTag(merged, DeviceSettingsCore.KEY_META_PACKAGE, appPackage)
+        merged = upsertXmlTag(merged, DeviceSettingsCore.KEY_META_CLASS, configClassName)
+        merged = upsertXmlTag(merged, DeviceSettingsCore.KEY_META_ACTION, configAction)
+        val withoutSlice = merged
+        val withSlice = if (!sliceUri.isNullOrEmpty() && !hasXmlTag(merged, KEY_HEARABLE_CONTROL_SLICE)) {
+            upsertXmlTag(merged, KEY_HEARABLE_CONTROL_SLICE, sliceUri)
         } else {
-            ""
+            merged
         }
-
-        val full = if (cleaned.isEmpty()) coreTags + sliceTag else cleaned + coreTags + sliceTag
-        if (full.toByteArray(Charsets.UTF_8).size <= MAX_METADATA_BYTES) {
-            return full
+        if (withSlice.toByteArray(Charsets.UTF_8).size <= MAX_METADATA_BYTES) {
+            return withSlice
         }
-
-        if (sliceTag.isNotEmpty()) {
-            val withoutSlice = if (cleaned.isEmpty()) coreTags else cleaned + coreTags
-            if (withoutSlice.toByteArray(Charsets.UTF_8).size <= MAX_METADATA_BYTES) {
-                return withoutSlice
-            }
+        if (withoutSlice.toByteArray(Charsets.UTF_8).size <= MAX_METADATA_BYTES) {
+            return withoutSlice
         }
         return null
     }
@@ -126,8 +167,9 @@ object BluetoothMetadataBridge {
             sliceUri = sliceUri,
             enableOfficial = enableOfficial,
         ) ?: return null
-        if (updated == existingXml.orEmpty()) return null
-        return updated.toByteArray(Charsets.UTF_8)
+        val updatedBytes = updated.toByteArray(Charsets.UTF_8)
+        if (existingBytes != null && updatedBytes.contentEquals(existingBytes)) return null
+        return updatedBytes
     }
 
     fun resolveTotalBattery(snapshot: MetaSnapshot): Int {
@@ -143,6 +185,12 @@ object BluetoothMetadataBridge {
         }
     }
 
+    fun resolveBatteryLevel(original: Int, snapshot: MetaSnapshot): Int? {
+        if (!snapshot.connected) return null
+        val total = resolveTotalBattery(snapshot)
+        return if (total in 0..100 && total != original) total else null
+    }
+
     fun resolveHeaderMetadata(
         key: Int,
         snapshot: MetaSnapshot,
@@ -152,24 +200,27 @@ object BluetoothMetadataBridge {
         val value: String? = if (snapshot.useUntetheredHeader) {
             when (key) {
                 METADATA_IS_UNTETHERED_HEADSET -> "true"
-                METADATA_DEVICE_TYPE -> "Untethered Headset"
+                METADATA_DEVICE_TYPE -> DEVICE_TYPE_UNTETHERED_HEADSET
                 METADATA_UNTETHERED_LEFT_ICON ->
-                    IconStore.uriForSlot(IconStore.Slot.LEFT, snapshot.iconVer)
+                    if (existing.isNullOrEmpty()) IconStore.uriForSlot(IconStore.Slot.LEFT, snapshot.iconVer) else null
                 METADATA_UNTETHERED_RIGHT_ICON ->
-                    IconStore.uriForSlot(IconStore.Slot.RIGHT, snapshot.iconVer)
+                    if (existing.isNullOrEmpty()) IconStore.uriForSlot(IconStore.Slot.RIGHT, snapshot.iconVer) else null
                 METADATA_UNTETHERED_CASE_ICON ->
-                    IconStore.uriForSlot(IconStore.Slot.CASE, snapshot.iconVer)
+                    if (existing.isNullOrEmpty()) IconStore.uriForSlot(IconStore.Slot.CASE, snapshot.iconVer) else null
                 METADATA_UNTETHERED_LEFT_BATTERY -> when {
+                    !snapshot.connected -> null
                     snapshot.left in 0..100 -> snapshot.left.toString()
                     snapshot.hasTwsBattery -> "-1"
                     else -> null
                 }
                 METADATA_UNTETHERED_RIGHT_BATTERY -> when {
+                    !snapshot.connected -> null
                     snapshot.right in 0..100 -> snapshot.right.toString()
                     snapshot.hasTwsBattery -> "-1"
                     else -> null
                 }
                 METADATA_UNTETHERED_CASE_BATTERY -> when {
+                    !snapshot.connected -> null
                     snapshot.caseBatt in 0..100 -> snapshot.caseBatt.toString()
                     snapshot.hasTwsBattery -> "-1"
                     else -> null
@@ -177,7 +228,7 @@ object BluetoothMetadataBridge {
                 METADATA_UNTETHERED_LEFT_CHARGING,
                 METADATA_UNTETHERED_RIGHT_CHARGING,
                 METADATA_UNTETHERED_CASE_CHARGING ->
-                    if (existing.isNullOrEmpty()) "false" else null
+                    if (snapshot.connected && existing.isNullOrEmpty()) "false" else null
                 else -> null
             }
         } else {
@@ -188,10 +239,26 @@ object BluetoothMetadataBridge {
                     } else {
                         null
                     }
-                METADATA_IS_UNTETHERED_HEADSET -> "false"
-                METADATA_DEVICE_TYPE -> "Default"
+                METADATA_IS_UNTETHERED_HEADSET ->
+                    if (!snapshot.untetheredHeader && existing.equals("true", ignoreCase = true)) {
+                        "false"
+                    } else {
+                        null
+                    }
+                METADATA_DEVICE_TYPE ->
+                    if (existing.isNullOrEmpty() ||
+                        (!snapshot.untetheredHeader && existing.equals(DEVICE_TYPE_UNTETHERED_HEADSET, ignoreCase = true))
+                    ) {
+                        DEVICE_TYPE_DEFAULT
+                    } else {
+                        null
+                    }
                 METADATA_MAIN_BATTERY ->
-                    resolveTotalBattery(snapshot).takeIf { it in 0..100 }?.toString()
+                    if (existing.isNullOrEmpty() && snapshot.connected) {
+                        resolveTotalBattery(snapshot).takeIf { it in 0..100 }?.toString()
+                    } else {
+                        null
+                    }
                 else -> null
             }
         }

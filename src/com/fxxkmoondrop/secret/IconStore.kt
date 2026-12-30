@@ -327,6 +327,7 @@ object IconStore {
     private fun bump(ctx: Context) {
         val sp = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
         sp.edit().putInt(KEY_VER, sp.getInt(KEY_VER, 0) + 1).apply()
+        runCatching { CtrlBus.postDcChanged() }
     }
 
     private val legacyExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->

@@ -37,6 +37,10 @@ import android.os.ParcelFileDescriptor
 class PrefsProvider : ContentProvider() {
 
     override fun onCreate(): Boolean {
+        context?.let {
+            AppLog.init(it)
+            DeviceMatcher.loadPersisted(it)
+        }
         CtrlBus.bind(context)
         return true
     }

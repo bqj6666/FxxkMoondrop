@@ -306,6 +306,7 @@ class SettingsFragment : Fragment() {
         if (!hookOff) {
             swDetail.setOnCheckedChangeListener { _, checked ->
                 getSP().edit().putBoolean("feat_detail_panel", checked).commit()
+                CtrlBus.postDcChanged()
             }
         }
         // 详情页用哪种降噪面板：官方面板（DeviceSettings/Slice）还是我们自绘（与概览页同款按钮）。

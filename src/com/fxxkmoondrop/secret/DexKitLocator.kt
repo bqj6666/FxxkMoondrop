@@ -332,21 +332,24 @@ object DexKitLocator {
     private fun findBtUtils(b: DexKitBridge): String? =
         b.findClass {
             matcher {
-                usingStrings("BluetoothUtils", "Untethered Headset")
+                usingStrings("isAdvancedDetailsHeader is true with main icon uri")
             }
         }.map { it.name }.let { pickOuterClass(it) }
 
     private fun findBtAdvHeader(b: DexKitBridge): String? =
         b.findClass {
             matcher {
-                usingStrings("AdvBtHeaderCtrl")
+                usingStrings(
+                    "Failed to take persistable permission for: ",
+                    "updateDisconnectLayout() iconUri : ",
+                )
             }
         }.map { it.name }.let { pickOuterClass(it) }
 
     private fun findBtConfigFrag(b: DexKitBridge): String? =
         b.findClass {
             matcher {
-                usingStrings("invisible_profile_category")
+                usingStrings("DEVICE_SETTING_CHAINED_WRAPPER_")
             }
         }.map { it.name }.let { pickOuterClass(it) }
 

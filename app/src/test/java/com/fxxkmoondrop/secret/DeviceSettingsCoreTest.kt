@@ -226,4 +226,89 @@ class DeviceSettingsCoreTest {
         // More than 500ms passed since last real ANC push; unrelated deduped DC events must not re-arm bounce.
         assertTrue(guard.checkAncUpdate(0, 2, ready = true, ancSupported = true, nowMs = 2600L).allowed)
     }
+
+    @Test
+    fun `shouldServeConfig and matchesDeviceAddress enforce caller and alias rules`() {
+        assertFalse(DeviceSettingsCore.shouldServeConfig(officialEnabled = false, selfDrawPanel = false, isSettingsCaller = false))
+        assertFalse(DeviceSettingsCore.shouldServeConfig(officialEnabled = true, selfDrawPanel = true, isSettingsCaller = true))
+        assertTrue(DeviceSettingsCore.shouldServeConfig(officialEnabled = true, selfDrawPanel = false, isSettingsCaller = true))
+        assertTrue(DeviceSettingsCore.shouldServeConfig(officialEnabled = true, selfDrawPanel = true, isSettingsCaller = false))
+
+        assertFalse(DeviceSettingsCore.matchesDeviceAddress("AA:BB:CC:DD:EE:FF", null))
+        assertTrue(DeviceSettingsCore.matchesDeviceAddress("", "AA:BB:CC:DD:EE:FF"))
+        assertTrue(DeviceSettingsCore.matchesDeviceAddress("aa:bb:cc:dd:ee:ff", "AA:BB:CC:DD:EE:FF"))
+        assertTrue(
+            DeviceSettingsCore.matchesDeviceAddress(
+                "11:22:33:44:55:66",
+                "AA:BB:CC:DD:EE:FF",
+                requestedName = "Golden Ages 2",
+                connectedName = "golden ages 2",
+            )
+        )
+        assertTrue(
+            DeviceSettingsCore.matchesDeviceAddress(
+                "AA:BB:CC:DD:11:22",
+                "AA:BB:CC:DD:EE:FF",
+                requestedName = null,
+                connectedName = "Golden Ages 2",
+            )
+        )
+        assertFalse(
+            DeviceSettingsCore.matchesDeviceAddress(
+                "AA:BB:CC:DD:11:22",
+                "AA:BB:CC:DD:EE:FF",
+                requestedName = "Other Headset",
+                connectedName = "Golden Ages 2",
+            )
+        )
+    }
+
+    @Test
+    fun `renderSignature tracks Open MoonEar target and language changes when disconnected`() {
+        val targetEn = DeviceSettingsCore.renderSignature(false, "Noise", null, emptyList(), "Open MoonEar", "Summary", isTarget = true)
+        val targetZh = DeviceSettingsCore.renderSignature(false, "Noise", null, emptyList(), "打开 MoonEar", "摘要", isTarget = true)
+        val nonTarget = DeviceSettingsCore.renderSignature(false, "Noise", null, emptyList(), "Open MoonEar", "Summary", isTarget = false)
+        val sysUi = DeviceSettingsCore.renderSignature(true, "Noise", null, emptyList(), "Open MoonEar", "Summary", isTarget = true)
+        assertNotEquals(targetEn, targetZh)
+        assertNotEquals(targetEn, nonTarget)
+        assertEquals(nonTarget, "settings|empty")
+        assertEquals(sysUi, "sysui|empty")
+    }
+
+    @Test
+    fun `UpdateGuard and AncIpcGuard handle nowMs=0L sentinel and prioritize already_in_mode and no_op`() {
+        val guard = DeviceSettingsCore.UpdateGuard()
+        guard.onPushAnc(0, force = true, nowMs = 0L)
+        assertEquals(
+            DeviceSettingsCore.GuardResult.Reject("already_in_mode"),
+            guard.checkAncUpdate(0, 0, ready = true, ancSupported = true, nowMs = 100L),
+        )
+        assertEquals(
+            DeviceSettingsCore.GuardResult.Reject("register_settle"),
+            guard.checkAncUpdate(1, 0, ready = true, ancSupported = true, nowMs = 100L),
+        )
+        assertEquals(
+            DeviceSettingsCore.GuardResult.Reject("no_op"),
+            guard.checkSwitchUpdate(10005, false, false, ready = true, nowMs = 100L),
+        )
+        assertEquals(
+            DeviceSettingsCore.GuardResult.Reject("register_settle"),
+            guard.checkSwitchUpdate(10005, true, false, ready = true, nowMs = 100L),
+        )
+
+        // justInserted carries forward within bounceWindowMs
+        guard.onSwitchPush(10005, present = true, checked = false, nowMs = 1000L)
+        guard.onSwitchPush(10005, present = true, checked = false, nowMs = 1100L)
+        assertEquals(
+            DeviceSettingsCore.GuardResult.Reject("just_inserted"),
+            guard.checkSwitchUpdate(10005, true, false, ready = true, nowMs = 1200L),
+        )
+
+        val ipc = DeviceSettingsCore.AncIpcGuard()
+        assertTrue(ipc.check(0, 0L).allowed)
+        assertTrue(ipc.check(1, 100L).allowed)
+        assertTrue(ipc.check(0, 200L).allowed)
+        assertTrue(ipc.check(1, 300L).allowed)
+        assertEquals(DeviceSettingsCore.GuardResult.Reject("ipc_oscillation_tripped"), ipc.check(0, 400L))
+    }
 }

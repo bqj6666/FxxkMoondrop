@@ -29,7 +29,13 @@ import androidx.slice.builders.SliceAction
  */
 class HearableSliceProvider : SliceProvider() {
 
-    override fun onCreate(): Boolean = true
+    override fun onCreate(): Boolean {
+        context?.let {
+            AppLog.init(it)
+            DeviceMatcher.loadPersisted(it)
+        }
+        return true
+    }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         val ctx = requireNotNull(context)
@@ -112,7 +118,7 @@ class HearableSliceProvider : SliceProvider() {
             val address = sliceUri.getQueryParameter("address")
             val name = sliceUri.getQueryParameter("name")
             val resolvedName = name?.takeIf { it.isNotEmpty() } ?: nameOf(address)
-            if (!isMoondropOrAlias(address, resolvedName)) return null
+            if (!isMoondropOrAlias(ctx, address, resolvedName)) return null
 
             val labels = AncProfileLib.modeNamesFull(ctx)
             val lb = ListBuilder(ctx, sliceUri)
@@ -157,8 +163,11 @@ class HearableSliceProvider : SliceProvider() {
             return built
         }
 
-        private fun isMoondropOrAlias(address: String?, name: String?): Boolean {
+        private fun isMoondropOrAlias(ctx: Context, address: String?, name: String?): Boolean {
             if (DeviceMatcher.isMoondrop(name)) return true
+            if (!address.isNullOrBlank() && DeviceSettingsConfigService.isTargetMoondropDevice(ctx, address)) {
+                return true
+            }
             val g = GaiaBleClient.getInstance()
             if (g.isConnected() && DeviceMatcher.isMoondrop(g.getConnectedDeviceName())) {
                 if (address.isNullOrEmpty() || address.equals(g.deviceAddress, ignoreCase = true)) {

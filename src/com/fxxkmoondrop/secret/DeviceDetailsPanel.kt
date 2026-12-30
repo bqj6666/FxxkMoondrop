@@ -42,7 +42,7 @@ object DeviceDetailsPanel {
         val profile = AncProfileLib.resolveDc(deviceName)
 
         // 未连接守卫：isEnabled 之外的双保险，避免断开时点击穿透仍发命令
-        val safeCommand: (Command) -> Unit = { cmd -> if (enabledByRoot[root] ?: true) onCommand(cmd) }
+        val safeCommand: (Command) -> Unit = { cmd -> if (enabledByRoot[root] == true) onCommand(cmd) }
         // 3.0.6: 撤掉「关闭/降噪/透传/抗风」四个大圆钮（降噪切换交给官方详情页自己的
         // 「耳机控制」切片），抗风改为与空间音频同款开关；空间音频/追踪/增益仍由下面那张卡提供。
         val windRow = ControlPanel.buildWindRow(ctx, pal) { on ->
@@ -99,7 +99,7 @@ object DeviceDetailsPanel {
             gainLevel = 0, ledOn = false,
             hasSpatial = profile.hasSpatial, hasGain = profile.hasGain, hasLed = profile.hasLed
         )
-        refresh(root, st)
+        refresh(root, latestState ?: st)
         root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {}
             override fun onViewDetachedFromWindow(v: View) { codecDialogs.remove(v)?.second?.dismiss() }
@@ -353,6 +353,7 @@ object DeviceDetailsPanel {
      * 会漏掉正在显示的那份（现象：状态已变、界面不动）。脱离视图树的旧实例顺手清掉。
      */
     fun refreshAll(treeRoot: View?, state: ControlPanel.State) {
+        latestState = state
         // 覆盖面必须够：详情页重排会挪行、旧行被回收，同一页可能同时存在多份面板，
         // 而"当前正在显示的那份"未必在闭包持有的视图树里。所以两头都收：
         //   1) 从页面窗口根遍历到的；
@@ -373,6 +374,9 @@ object DeviceDetailsPanel {
         for (d in dead) {
             nameByRoot.remove(d)
             enabledByRoot.remove(d)
+            stateByRoot.remove(d)
+            roots.remove(d)
+            codecDialogs.remove(d)?.second?.dismiss()
         }
         for (r in roots.keys) refresh(r, state)
     }

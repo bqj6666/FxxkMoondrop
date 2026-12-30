@@ -78,6 +78,50 @@ object SliceControllerBridge {
 
     fun shouldSkipOnChanged(slicePreference: Any?): Boolean = slicePreference == null
 
+    fun hasValidSliceView(slicePref: Any?): Boolean {
+        if (slicePref == null) return false
+        val field = findField(slicePref.javaClass) { f ->
+            f.name == "mSliceView" || f.type.simpleName == "SliceView"
+        } ?: return true
+        return runCatching {
+            field.isAccessible = true
+            field.get(slicePref) != null
+        }.getOrDefault(false)
+    }
+
+    fun findBoundSlicePreference(ctrl: Any?, slicePrefCls: Class<*>?): Any? {
+        if (ctrl == null) return null
+        val namedField = findField(ctrl.javaClass) { it.name == "mSlicePreference" }
+        if (namedField != null) {
+            val value = runCatching {
+                namedField.isAccessible = true
+                namedField.get(ctrl)
+            }.getOrNull() ?: return null
+            if (slicePrefCls != null && !slicePrefCls.isInstance(value)) return null
+            return value.takeIf { hasValidSliceView(it) }
+        }
+        val typedField = findField(ctrl.javaClass) { f ->
+            (slicePrefCls != null && slicePrefCls.isAssignableFrom(f.type)) ||
+                f.type.simpleName == "SlicePreference"
+        } ?: return null
+        val value = runCatching {
+            typedField.isAccessible = true
+            typedField.get(ctrl)
+        }.getOrNull() ?: return null
+        if (slicePrefCls != null && !slicePrefCls.isInstance(value)) return null
+        return value.takeIf { hasValidSliceView(it) }
+    }
+
+    private fun findField(cls: Class<*>, predicate: (java.lang.reflect.Field) -> Boolean): java.lang.reflect.Field? {
+        var cur: Class<*>? = cls
+        while (cur != null && cur != Any::class.java) {
+            val match = cur.declaredFields.firstOrNull(predicate)
+            if (match != null) return match
+            cur = cur.superclass
+        }
+        return null
+    }
+
     private val core = Core()
     @Volatile
     private var lastPort: HostPort? = null
@@ -92,14 +136,17 @@ object SliceControllerBridge {
                 DexKitLocator.BT_SLICE_CTRL,
                 "com.android.settings.slices.SlicePreferenceController",
             )
-            val methods = ctrlCls.declaredMethods.filter { it.name == "onChanged" }
+            val slicePrefCls = runCatching {
+                Class.forName("com.android.settings.slices.SlicePreference", true, cl)
+            }.getOrNull()
+            val methods = ctrlCls.declaredMethods.filter {
+                it.name == "onChanged" && !it.isBridge && !it.isSynthetic && it.parameterTypes.size == 1
+            }
             for (m in methods) {
+                m.isAccessible = true
                 module.hook(m).intercept { chain ->
-                    val boundPref = runCatching {
-                        HookHelper.getObjectField(chain.thisObject, "mSlicePreference")
-                    }.getOrNull()
-                    if (shouldSkipOnChanged(boundPref)) {
-                        return@intercept HookGuard.safe(chain, null)
+                    if (shouldSkipOnChanged(findBoundSlicePreference(chain.thisObject, slicePrefCls))) {
+                        return@intercept HookGuard.nullSafe(chain)
                     }
                     chain.proceed()
                 }
@@ -161,22 +208,29 @@ object SliceControllerBridge {
             runCatching { HookHelper.callMethod(screen, "findPreference", key) }.getOrNull()
 
         override fun createSlicePreference(key: String): Any? = runCatching {
-            val pref = slicePrefCls.getConstructor(Context::class.java).newInstance(ctx)
+            val prefCtx = (HookHelper.callMethod(screen, "getContext") as? Context) ?: ctx
+            val pref = runCatching {
+                val ctor = slicePrefCls.getDeclaredConstructor(
+                    Context::class.java,
+                    android.util.AttributeSet::class.java,
+                )
+                ctor.isAccessible = true
+                ctor.newInstance(prefCtx, null)
+            }.getOrElse {
+                val ctor = slicePrefCls.getDeclaredConstructor(Context::class.java)
+                ctor.isAccessible = true
+                ctor.newInstance(prefCtx)
+            }
             HookHelper.callMethod(pref, "setKey", key)
+            HookHelper.callMethod(pref, "setPersistent", false)
+            HookHelper.callMethod(pref, "setVisible", false)
             pref
         }.getOrNull()
 
         override fun isSlicePreference(pref: Any): Boolean = slicePrefCls.isInstance(pref)
 
-        override fun hasValidSliceView(pref: Any): Boolean {
-            return runCatching {
-                val sv = HookHelper.getObjectField(pref, "mSliceView")
-                if (sv != null) return@runCatching true
-                // Dynamically constructed SlicePreference initializes mSliceView on onBindViewHolder
-                // or in constructor on newer Settings; check constructor field first.
-                false
-            }.getOrDefault(false)
-        }
+        override fun hasValidSliceView(pref: Any): Boolean =
+            SliceControllerBridge.hasValidSliceView(pref)
 
         override fun isInInvisibleCategory(pref: Any): Boolean {
             val cat = invisibleCat ?: return false
@@ -199,7 +253,10 @@ object SliceControllerBridge {
         }
 
         override fun createController(key: String): Any? = runCatching {
-            ctrlCls.getConstructor(Context::class.java, String::class.java).newInstance(ctx, key)
+            val prefCtx = (HookHelper.callMethod(screen, "getContext") as? Context) ?: ctx
+            val ctor = ctrlCls.getDeclaredConstructor(Context::class.java, String::class.java)
+            ctor.isAccessible = true
+            ctor.newInstance(prefCtx, key)
         }.getOrNull()
 
         override fun setSliceUri(ctrl: Any, uri: String) {
@@ -210,10 +267,8 @@ object SliceControllerBridge {
             HookHelper.callMethod(ctrl, "displayPreference", screen)
         }
 
-        override fun isControllerBound(ctrl: Any): Boolean = runCatching {
-            val pref = HookHelper.getObjectField(ctrl, "mSlicePreference") ?: return@runCatching false
-            isSlicePreference(pref) && hasValidSliceView(pref)
-        }.getOrDefault(false)
+        override fun isControllerBound(ctrl: Any): Boolean =
+            findBoundSlicePreference(ctrl, slicePrefCls) != null
 
         override fun startController(ctrl: Any) {
             HookHelper.callMethod(ctrl, "onStart")
