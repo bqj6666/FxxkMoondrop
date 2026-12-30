@@ -1,3 +1,20 @@
+## 3.7.0 (470)
+
+> 接入 Android 16/17 原生 `DeviceSettings` AIDL 与 SystemUI 音量面板降噪控制，全面对齐设备详情 Hook 架构，并修复弹窗与连接边缘问题。
+
+### 新增
+- **原生 `DeviceSettings` AIDL 集成（Android 16/17）**：在系统蓝牙详情页与 SystemUI 音量面板提供原生 2–4 档动态降噪切换，并在详情页提供「打开 MoonEar」入口（含单色 Material 图标）。
+- **详情页头部样式与图标服务**：支持三图标电量 / 单图标圆环双样式切换，通过 `ContentResolver` 提供图标资源并实时响应图标与设置变更。
+- **Android 12–15 Slice 兜底与防崩溃守卫**：增强 `SlicePreferenceController` 反射绑定与 `onChanged` 空视图拦截，避免旧版系统或布局差异引发设置崩溃。
+
+### 优化
+- **设备详情与系统集成 Hook 架构对齐**：统一 `DashboardFragment` 生命周期管理（含 `onStop` 与可取消定时器）；按设备 MAC 独立隔离原生状态推送与 `UpdateGuard` / `AncIpcGuard` 防抖守卫；增强 DexKit 特征串与重入保护，移除冗余视图级观察者与死代码。
+- **精简作用域外代码**：移除未在 LSPosed 作用域内且永不执行的预留 Hook 链（`hookMoondrop` / `hookBluetooth`）。
+
+### 修复
+- **弹窗与连接稳定性**：修复断连幽灵弹窗、冷启动弹窗延迟与经典蓝牙 MAC 污染 LE 缓存问题；修复 Fast Pair 跨 GMS 子进程丢失 `EXTRA_DEVICE_NAME`。
+- **详情页与元数据边界**：修复断开状态下原生「打开 MoonEar」入口消失、设置页繁体中文语言识别、以及禁用官方集成时可能误清第三方 Fast Pair 元数据的问题。
+
 ## 3.6.0 (460)
 
 > 新增双设备连接、提示音控制、触控自定义、ANC 按键设置与概览卡片管理，并全面修缮 Material 3 Expressive 视觉交互与弹窗渲染。
